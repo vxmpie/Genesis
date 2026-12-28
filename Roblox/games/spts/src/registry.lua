@@ -1469,19 +1469,6 @@ function Registry.getQuestInfo()
     return rc and rc.Quest_INFO or nil
 end
 
-function Registry.getRankInfo()
-    local rc = Registry.getRemoteController()
-    if type(rc) == "table" then
-        if type(rc.DataStorage) == "table" and type(rc.DataStorage.Rank_INFO) == "table" then
-            return rc.DataStorage.Rank_INFO
-        end
-        if type(rc.Rank_INFO) == "table" then
-            return rc.Rank_INFO
-        end
-    end
-    return nil
-end
-
 function Registry.parseMainQuestReqs(q)
     local out = {}
     if type(q) ~= "table" or type(q.Req) ~= "table" then
@@ -2481,7 +2468,8 @@ function Registry.estimateStatRatePerSec(statCode)
                         if (tonumber(qty) or 0) > 0 then
                             local meta = itemsMeta[itemId] or itemsMeta[tostring(itemId)]
                             if type(meta) == "table" and meta.Type == "Aura" then
-                                local bonusTbl = (type(meta.Stats) == "table" and meta.Stats)
+                                local bonusTbl = (type(meta.Stat) == "table" and meta.Stat)
+                                    or (type(meta.Stats) == "table" and meta.Stats)
                                     or (type(meta.PassiveBonus) == "table" and meta.PassiveBonus)
                                     or (type(meta.Bonus) == "table" and meta.Bonus)
                                     or nil
@@ -2507,7 +2495,7 @@ function Registry.estimateStatRatePerSec(statCode)
         elseif stat == "JF" then
             cadence = useAfkPad and 1.50 or 0.50
         end
-        local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 25.0)
+        local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 50.0)
         estRate = math.max(1, curGive * mult * x2Mult * gearMult * cadence)
         cache.coldRateCache[stat] = { at = now, key = cacheKey, rate = estRate }
     end

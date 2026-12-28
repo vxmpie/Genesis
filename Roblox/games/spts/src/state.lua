@@ -5,7 +5,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 -- --- Constants ---
 local LocalPlayer = Players.LocalPlayer
-local AUTOSTART_PATH = "GenesisHub/autostart.json"
 
 local SUFFIXES = {
     "", "K", "M", "B", "T",
@@ -1268,69 +1267,6 @@ function State.getServerMovementStats()
         or (hum and tonumber(hum.JumpPower))
         or 50
     return eqW, ws, jp
-end
-
-function State.getAutoStartStatus()
-    if type(isfile) ~= "function" or type(readfile) ~= "function" then
-        return { mode = "Unknown", activeForSPTS = false, detail = "FS API unavailable" }
-    end
-    local okExists, exists = pcall(isfile, AUTOSTART_PATH)
-    if not okExists or not exists then
-        return { mode = "Off", activeForSPTS = false, detail = "autostart.json missing" }
-    end
-    local okRead, raw = pcall(readfile, AUTOSTART_PATH)
-    if not okRead or type(raw) ~= "string" or #raw == 0 then
-        return { mode = "Off", activeForSPTS = false, detail = "Empty autostart.json" }
-    end
-    local okDec, data = pcall(function()
-        return HttpService:JSONDecode(raw)
-    end)
-    if not okDec or type(data) ~= "table" then
-        return { mode = "Off", activeForSPTS = false, detail = "Invalid autostart.json" }
-    end
-    local modeStr = tostring(data.mode or "")
-    local modeLower = string.lower(modeStr)
-    local enabled = data.enabled ~= false
-    local pid = tonumber(data.placeId) or 0
-    if not enabled or modeLower == "off" or modeLower == "none" or modeLower == "" then
-        return { mode = "Off", activeForSPTS = false, detail = "Disabled" }
-    end
-    if modeLower == "all" or modeLower == "all games" then
-        return { mode = "All Games", activeForSPTS = true, detail = "Active for All Games" }
-    end
-    if pid == game.PlaceId then
-        return { mode = "SPTS", activeForSPTS = true, detail = "Active for SPTS (" .. tostring(pid) .. ")" }
-    end
-    return {
-        mode = "Other (" .. tostring(pid) .. ")",
-        activeForSPTS = false,
-        detail = "Bound to PlaceId " .. tostring(pid),
-    }
-end
-
-function State.setAutoStart(mode)
-    if type(writefile) ~= "function" then
-        return false, "writefile unavailable"
-    end
-    if type(makefolder) == "function" then
-        pcall(makefolder, "GenesisHub")
-    end
-    local payload
-    if mode == "All Games" then
-        payload = { enabled = true, mode = "All Games", placeId = 0 }
-    elseif mode == "This Game" or mode == "SPTS" then
-        payload = { enabled = true, mode = "This Game", placeId = game.PlaceId }
-    else
-        payload = { enabled = false, mode = "Off", placeId = 0 }
-    end
-    local okEnc, encoded = pcall(function()
-        return HttpService:JSONEncode(payload)
-    end)
-    if not okEnc or type(encoded) ~= "string" then
-        return false, "JSON encode failed"
-    end
-    local okWrite, err = pcall(writefile, AUTOSTART_PATH, encoded)
-    return okWrite, err
 end
 
 function State.getSquadPointsInfo()

@@ -581,7 +581,7 @@ function QuestService.claimMainNow(force)
             local refPos = (sathPart and sathPart:IsA("BasePart")) and sathPart.Position or sathNpc.position
             local distOk = (curHrp ~= nil and refPos ~= nil and (curHrp.Position - refPos).Magnitude <= 18)
             local touchOk = true
-            local rc = (type(Registry.getRC) == "function") and Registry.getRC() or nil
+            local rc = (type(Registry.getRemoteController) == "function") and Registry.getRemoteController() or nil
             local rcStorage = (type(rc) == "table" and type(rc.Storage) == "table") and rc.Storage or nil
             if rcStorage and rcStorage.TouchingQuestPart ~= nil then
                 touchOk = (rcStorage.TouchingQuestPart == true)
@@ -589,7 +589,7 @@ function QuestService.claimMainNow(force)
             if not touchOk then
                 local touchDeadline = os.clock() + 0.50
                 while os.clock() < touchDeadline and State.running and (not isSurvivalBusy()) do
-                    local liveRc = (type(Registry.getRC) == "function") and Registry.getRC() or nil
+                    local liveRc = (type(Registry.getRemoteController) == "function") and Registry.getRemoteController() or nil
                     local liveStorage = (type(liveRc) == "table" and type(liveRc.Storage) == "table") and liveRc.Storage or nil
                     if liveStorage and liveStorage.TouchingQuestPart == true then
                         touchOk = true

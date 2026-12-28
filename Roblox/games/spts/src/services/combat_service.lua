@@ -2809,7 +2809,7 @@ function v3State.resolveBestZeroDmgBtSpot()
         return nil
     end
     local bt = tonumber(State.getStat("BT")) or 0
-    local mq = tonumber(State.getMainQuestNo and State.getMainQuestNo() or State.getStat("MainQuestNo")) or 0
+    local mq = tonumber(State.getStat("MainQuestNo")) or 0
     local best = nil
     local bestGive = -1
     for _, area in ipairs(areas) do

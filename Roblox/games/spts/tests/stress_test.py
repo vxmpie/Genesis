@@ -8435,6 +8435,25 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         f"train={train_top_locals}, combat={combat_top_locals}, utab={utab_attach_locals}",
     )
 
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
+    check(
+        "v8.1.0 Bugfix & Dead-Code Prune: meta.Stat aura cold rate, getRemoteController, State fallbacks, 7 pruned symbols",
+        "type(meta.Stat) == \"table\" and meta.Stat" in est_rate_block
+        and "1.0, 50.0" in est_rate_block
+        and "Registry.getRC" not in quest_src
+        and "Registry.getRemoteController" in quest_src
+        and "State.getMainQuestNo" not in combat_src
+        and "State.getMobDodgeCount" not in dodge_src
+        and "applyComboWickStyling" not in ui_hub_src
+        and "function Registry.getRankInfo" not in reg_src
+        and "function RadarService.getSpectatingPlayer" not in radar_src
+        and "function TrainService.isDeathTraining" not in train_src
+        and "function State.getAutoStartStatus" not in state_src
+        and "function State.setAutoStart" not in state_src
+        and "AUTOSTART_PATH" not in state_src,
+    )
+
 
 def main() -> int:
     print("=== Genesis Hub SPTS v8.1.0 & Universal Dumper v2 Stress Test ===")

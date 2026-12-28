@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v8.1.0",
-    commit = "31f9aec",
-    builtAt = "2026-12-28 13:50",
+    commit = "50304a6",
+    builtAt = "2026-12-28 14:14",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "50304a6", date = "2026-12-28", message = "fix(spts): fix quest ETA rate poisoning, x2 dumbbell mob sync, weight-0 tp confirm, skill lvl backoff, and paired button wrapping" },
         { hash = "31f9aec", date = "2026-12-28", message = "fix(spts): tune ghost-step sniper perch, anti-ban telemetry, and cockpit labels" },
         { hash = "d23a628", date = "2026-12-28", message = "build(roblox): rebuild SPTS v8.1.0 and Warnetopia bundles at 84435d1" },
         { hash = "84435d1", date = "2026-12-28", message = "feat(spts): v8.1.0 sovereign cockpit v2, command/universal delta key, expert mode, and release parity" },
@@ -38,7 +39,6 @@ return {
         { hash = "d688801", date = "2026-12-28", message = "feat(spts): v8.1.0 wave 2 v1.38 mirrors, guardian/powersense/hero-rep, cpu caching, and orbit hotfix" },
         { hash = "2d8227e", date = "2026-12-28", message = "chore(spts): rebuild SPTS v8.0.2 and Warnetopia bundles for v8.1.0 wave 1 (d58a5d6)" },
         { hash = "d58a5d6", date = "2026-12-28", message = "fix(spts): v8.1.0 wave 1 universal tab resurrection, ghost-step anti-ban travel, and v1.38 cooldowns" },
-        { hash = "f8d5b05", date = "2026-12-28", message = "build(spts): rebuild v8.0.2 bundle from 21c5ee6" },
     },
 }
 end
@@ -804,10 +804,6 @@ local function hookLibraryChromeMethods(Library)
             end
         end
     end
-end
-
-local function applyComboWickStyling(Library, Window, floatingToggle)
-    applyGenesisChrome(Library, Library and Library._genesisTitle, floatingToggle)
 end
 
 local function escapeLuaPattern(str)
@@ -14517,19 +14513,6 @@ function Registry.getQuestInfo()
     return rc and rc.Quest_INFO or nil
 end
 
-function Registry.getRankInfo()
-    local rc = Registry.getRemoteController()
-    if type(rc) == "table" then
-        if type(rc.DataStorage) == "table" and type(rc.DataStorage.Rank_INFO) == "table" then
-            return rc.DataStorage.Rank_INFO
-        end
-        if type(rc.Rank_INFO) == "table" then
-            return rc.Rank_INFO
-        end
-    end
-    return nil
-end
-
 function Registry.parseMainQuestReqs(q)
     local out = {}
     if type(q) ~= "table" or type(q.Req) ~= "table" then
@@ -15529,7 +15512,8 @@ function Registry.estimateStatRatePerSec(statCode)
                         if (tonumber(qty) or 0) > 0 then
                             local meta = itemsMeta[itemId] or itemsMeta[tostring(itemId)]
                             if type(meta) == "table" and meta.Type == "Aura" then
-                                local bonusTbl = (type(meta.Stats) == "table" and meta.Stats)
+                                local bonusTbl = (type(meta.Stat) == "table" and meta.Stat)
+                                    or (type(meta.Stats) == "table" and meta.Stats)
                                     or (type(meta.PassiveBonus) == "table" and meta.PassiveBonus)
                                     or (type(meta.Bonus) == "table" and meta.Bonus)
                                     or nil
@@ -15555,7 +15539,7 @@ function Registry.estimateStatRatePerSec(statCode)
         elseif stat == "JF" then
             cadence = useAfkPad and 1.50 or 0.50
         end
-        local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 25.0)
+        local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 50.0)
         estRate = math.max(1, curGive * mult * x2Mult * gearMult * cadence)
         cache.coldRateCache[stat] = { at = now, key = cacheKey, rate = estRate }
     end
@@ -18599,7 +18583,7 @@ function v3State.resolveBestZeroDmgBtSpot()
         return nil
     end
     local bt = tonumber(State.getStat("BT")) or 0
-    local mq = tonumber(State.getMainQuestNo and State.getMainQuestNo() or State.getStat("MainQuestNo")) or 0
+    local mq = tonumber(State.getStat("MainQuestNo")) or 0
     local best = nil
     local bestGive = -1
     for _, area in ipairs(areas) do
@@ -22397,7 +22381,7 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
         local dx = myPos.X - tx
         local dz = myPos.Z - tz
         local horizMag = math.sqrt(dx * dx + dz * dz)
-        local dodgeCount = (type(State.getMobDodgeCount) == "function" and tonumber(State.getMobDodgeCount())) or (tonumber(State.mobDodgeCount) or 0)
+        local dodgeCount = tonumber(State.mobDodgeCount) or 0
         local sign = (dodgeCount % 2 == 0) and 1 or -1
         local perp
         if horizMag < 1 then
@@ -27986,7 +27970,7 @@ function QuestService.claimMainNow(force)
             local refPos = (sathPart and sathPart:IsA("BasePart")) and sathPart.Position or sathNpc.position
             local distOk = (curHrp ~= nil and refPos ~= nil and (curHrp.Position - refPos).Magnitude <= 18)
             local touchOk = true
-            local rc = (type(Registry.getRC) == "function") and Registry.getRC() or nil
+            local rc = (type(Registry.getRemoteController) == "function") and Registry.getRemoteController() or nil
             local rcStorage = (type(rc) == "table" and type(rc.Storage) == "table") and rc.Storage or nil
             if rcStorage and rcStorage.TouchingQuestPart ~= nil then
                 touchOk = (rcStorage.TouchingQuestPart == true)
@@ -27994,7 +27978,7 @@ function QuestService.claimMainNow(force)
             if not touchOk then
                 local touchDeadline = os.clock() + 0.50
                 while os.clock() < touchDeadline and State.running and (not isSurvivalBusy()) do
-                    local liveRc = (type(Registry.getRC) == "function") and Registry.getRC() or nil
+                    local liveRc = (type(Registry.getRemoteController) == "function") and Registry.getRemoteController() or nil
                     local liveStorage = (type(liveRc) == "table" and type(liveRc.Storage) == "table") and liveRc.Storage or nil
                     if liveStorage and liveStorage.TouchingQuestPart == true then
                         touchOk = true
@@ -29816,10 +29800,6 @@ function RadarService.stopSpectate()
     end
 end
 
-function RadarService.getSpectatingPlayer()
-    return spectatingPlayer
-end
-
 function RadarService.tpToPlayer(plr)
     if not plr or not plr.Character then
         return false
@@ -31523,10 +31503,6 @@ end
 
 function TrainService.setNotifier(fn)
     notifier = fn
-end
-
-function TrainService.isDeathTraining()
-    return currentDeathTrainActive == true
 end
 
 function TrainService.getWeightCapStatus()
@@ -36842,7 +36818,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 -- --- Constants ---
 local LocalPlayer = Players.LocalPlayer
-local AUTOSTART_PATH = "GenesisHub/autostart.json"
 
 local SUFFIXES = {
     "", "K", "M", "B", "T",
@@ -38105,69 +38080,6 @@ function State.getServerMovementStats()
         or (hum and tonumber(hum.JumpPower))
         or 50
     return eqW, ws, jp
-end
-
-function State.getAutoStartStatus()
-    if type(isfile) ~= "function" or type(readfile) ~= "function" then
-        return { mode = "Unknown", activeForSPTS = false, detail = "FS API unavailable" }
-    end
-    local okExists, exists = pcall(isfile, AUTOSTART_PATH)
-    if not okExists or not exists then
-        return { mode = "Off", activeForSPTS = false, detail = "autostart.json missing" }
-    end
-    local okRead, raw = pcall(readfile, AUTOSTART_PATH)
-    if not okRead or type(raw) ~= "string" or #raw == 0 then
-        return { mode = "Off", activeForSPTS = false, detail = "Empty autostart.json" }
-    end
-    local okDec, data = pcall(function()
-        return HttpService:JSONDecode(raw)
-    end)
-    if not okDec or type(data) ~= "table" then
-        return { mode = "Off", activeForSPTS = false, detail = "Invalid autostart.json" }
-    end
-    local modeStr = tostring(data.mode or "")
-    local modeLower = string.lower(modeStr)
-    local enabled = data.enabled ~= false
-    local pid = tonumber(data.placeId) or 0
-    if not enabled or modeLower == "off" or modeLower == "none" or modeLower == "" then
-        return { mode = "Off", activeForSPTS = false, detail = "Disabled" }
-    end
-    if modeLower == "all" or modeLower == "all games" then
-        return { mode = "All Games", activeForSPTS = true, detail = "Active for All Games" }
-    end
-    if pid == game.PlaceId then
-        return { mode = "SPTS", activeForSPTS = true, detail = "Active for SPTS (" .. tostring(pid) .. ")" }
-    end
-    return {
-        mode = "Other (" .. tostring(pid) .. ")",
-        activeForSPTS = false,
-        detail = "Bound to PlaceId " .. tostring(pid),
-    }
-end
-
-function State.setAutoStart(mode)
-    if type(writefile) ~= "function" then
-        return false, "writefile unavailable"
-    end
-    if type(makefolder) == "function" then
-        pcall(makefolder, "GenesisHub")
-    end
-    local payload
-    if mode == "All Games" then
-        payload = { enabled = true, mode = "All Games", placeId = 0 }
-    elseif mode == "This Game" or mode == "SPTS" then
-        payload = { enabled = true, mode = "This Game", placeId = game.PlaceId }
-    else
-        payload = { enabled = false, mode = "Off", placeId = 0 }
-    end
-    local okEnc, encoded = pcall(function()
-        return HttpService:JSONEncode(payload)
-    end)
-    if not okEnc or type(encoded) ~= "string" then
-        return false, "JSON encode failed"
-    end
-    local okWrite, err = pcall(writefile, AUTOSTART_PATH, encoded)
-    return okWrite, err
 end
 
 function State.getSquadPointsInfo()

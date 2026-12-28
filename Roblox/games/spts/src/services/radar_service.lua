@@ -373,10 +373,6 @@ function RadarService.stopSpectate()
     end
 end
 
-function RadarService.getSpectatingPlayer()
-    return spectatingPlayer
-end
-
 function RadarService.tpToPlayer(plr)
     if not plr or not plr.Character then
         return false

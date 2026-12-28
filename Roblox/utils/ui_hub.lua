@@ -759,10 +759,6 @@ local function hookLibraryChromeMethods(Library)
     end
 end
 
-local function applyComboWickStyling(Library, Window, floatingToggle)
-    applyGenesisChrome(Library, Library and Library._genesisTitle, floatingToggle)
-end
-
 local function escapeLuaPattern(str)
     return (string.gsub(str, "([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"))
 end

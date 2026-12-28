@@ -564,10 +564,6 @@ function TrainService.setNotifier(fn)
     notifier = fn
 end
 
-function TrainService.isDeathTraining()
-    return currentDeathTrainActive == true
-end
-
 function TrainService.getWeightCapStatus()
     local liveW, ws, jp = State.getServerMovementStats()
     if sessionMaxWeightTier ~= nil then

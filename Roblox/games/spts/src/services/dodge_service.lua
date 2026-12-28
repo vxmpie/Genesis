@@ -437,7 +437,7 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
         local dx = myPos.X - tx
         local dz = myPos.Z - tz
         local horizMag = math.sqrt(dx * dx + dz * dz)
-        local dodgeCount = (type(State.getMobDodgeCount) == "function" and tonumber(State.getMobDodgeCount())) or (tonumber(State.mobDodgeCount) or 0)
+        local dodgeCount = tonumber(State.mobDodgeCount) or 0
         local sign = (dodgeCount % 2 == 0) and 1 or -1
         local perp
         if horizMag < 1 then
