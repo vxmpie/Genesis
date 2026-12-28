@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v8.1.0",
-    commit = "84435d1",
-    builtAt = "2026-12-28 12:55",
+    commit = "d23a628",
+    builtAt = "2026-12-28 13:31",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "d23a628", date = "2026-12-28", message = "build(roblox): rebuild SPTS v8.1.0 and Warnetopia bundles at 84435d1" },
         { hash = "84435d1", date = "2026-12-28", message = "feat(spts): v8.1.0 sovereign cockpit v2, command/universal delta key, expert mode, and release parity" },
         { hash = "8e602e8", date = "2026-12-28", message = "chore(spts): rebuild v8.0.2 bundle for v8.1.0 wave 2 (d688801)" },
         { hash = "d688801", date = "2026-12-28", message = "feat(spts): v8.1.0 wave 2 v1.38 mirrors, guardian/powersense/hero-rep, cpu caching, and orbit hotfix" },
@@ -38,7 +39,6 @@ return {
         { hash = "d58a5d6", date = "2026-12-28", message = "fix(spts): v8.1.0 wave 1 universal tab resurrection, ghost-step anti-ban travel, and v1.38 cooldowns" },
         { hash = "f8d5b05", date = "2026-12-28", message = "build(spts): rebuild v8.0.2 bundle from 21c5ee6" },
         { hash = "21c5ee6", date = "2026-12-28", message = "fix(spts): v8.0.2 wave 2 audit fixes for MK1-4 quests, cold-stat aura rate, and x2 hunt deferral" },
-        { hash = "432801a", date = "2026-12-28", message = "chore(spts): rebuild main.lua bundle v8.0.1 (5d2cd32)" },
     },
 }
 end
@@ -8926,7 +8926,7 @@ local function attachDeltaKeySection(hub, box, opts)
     end
 
     local resetBtn = {
-        Text = "Reset 24h Key",
+        Text = "Reset Key",
         Tooltip = "Mark Delta key renewed now (saves 24h timer to delta_key_state.json)",
         Func = function()
             if type(opts.onResetDeltaKey) ~= "function" then
@@ -8944,7 +8944,7 @@ local function attachDeltaKeySection(hub, box, opts)
         end,
     }
     local syncBtn = {
-        Text = "Sync Key File",
+        Text = "Sync Key",
         Tooltip = "Reload delta_key_state.json from disk",
         Func = function()
             local dk = nil
@@ -12472,8 +12472,8 @@ local function runFlyGlide(targetPos, restoreAirborne)
     local startAt = os.clock()
     local arrived = false
     pcall(function()
-        while (os.clock() - startAt) < 1.6 do
-            if State.isDead or State.paused or State.isEvading then
+        while (os.clock() - startAt) < 1.85 do
+            if State.isDead or State.paused or State.isEvading or State.isCombatRetreating then
                 break
             end
             local curHrp = State.getHRP()
@@ -12758,7 +12758,7 @@ function Movement.tpTo(targetCFrame, opts)
 
             if maxNativeRange > 0 then
                 ghostAttempted = true
-                local maxHops = nonBlocking and 1 or 3
+                local maxHops = nonBlocking and 1 or 2
                 pcall(function()
                     for hop = 1, maxHops do
                         local curHrp = State.getHRP()
@@ -12774,10 +12774,34 @@ function Movement.tpTo(targetCFrame, opts)
                             if nonBlocking then
                                 break
                             end
-                            if hop == 1 and cdRem > 0.55 then
+                            if remDist < 300 and cdRem > 0.25 then
                                 break
                             end
-                            task.wait(cdRem)
+                            if cdRem > 1.05 then
+                                break
+                            end
+                            local waitLeft = cdRem
+                            local aborted = false
+                            while waitLeft > 0 do
+                                if State.isDead or State.paused or State.isEvading then
+                                    aborted = true
+                                    break
+                                end
+                                local slice = math.min(0.05, waitLeft)
+                                task.wait(slice)
+                                waitLeft = waitLeft - slice
+                            end
+                            if aborted then
+                                break
+                            end
+                            curHrp = State.getHRP()
+                            if not curHrp then
+                                break
+                            end
+                            remDist = (curHrp.Position - safeCf.Position).Magnitude
+                            if remDist <= 22 then
+                                break
+                            end
                         end
                         local hopDist = math.min(remDist, maxNativeRange)
                         if hopDist <= 0 then
@@ -12786,6 +12810,8 @@ function Movement.tpTo(targetCFrame, opts)
                         local hopPos = (remDist <= maxNativeRange)
                             and safeCf.Position
                             or (curHrp.Position + (safeCf.Position - curHrp.Position).Unit * hopDist)
+                        local beforePos = curHrp.Position
+                        local beforeRem = (beforePos - safeCf.Position).Magnitude
                         lastNativeSkillTpAt = os.clock()
                         local tpPayload = useSky
                             and { "Skill_Teleport", hopPos, true }
@@ -12799,7 +12825,14 @@ function Movement.tpTo(targetCFrame, opts)
                         if arrived then
                             State.recordTravelMetric("native_tp", hopDist)
                         else
-                            break
+                            local checkHrp = State.getHRP()
+                            local afterRem = checkHrp and (checkHrp.Position - safeCf.Position).Magnitude or beforeRem
+                            local progressed = beforeRem - afterRem
+                            if progressed >= math.min(60, hopDist * 0.45) then
+                                State.recordTravelMetric("native_tp", progressed)
+                            else
+                                break
+                            end
                         end
                     end
                 end)
@@ -12819,7 +12852,7 @@ function Movement.tpTo(targetCFrame, opts)
         local remDist = curHrp and (curHrp.Position - safeCf.Position).Magnitude or dist
         if (not nonBlocking)
             and remDist >= 35
-            and remDist <= 750
+            and remDist <= 1150
             and Config.get("surv_ghost_fly_glide") == true
             and Registry.getUnlockedSkills().Fly == true
             and (type(opts) ~= "table" or opts.allowFlyGlide ~= false)
@@ -20281,6 +20314,21 @@ local function resolveDualPerchCandidate(safeZones, activeZone, unlocked, isManu
     return best
 end
 
+v3State.tpToSniperLocalPerch = function(zone)
+    if not (zone and zone.position) then
+        return Movement.tpToSkyPerch({ emergency = false })
+    end
+    local perchPos = zone.position + Vector3.new(0, 620, 0)
+    if type(Movement.clampToWorldBounds) == "function" then
+        perchPos = Movement.clampToWorldBounds(CFrame.new(perchPos)).Position
+    end
+    local hrp = State.getHRP()
+    if hrp and (hrp.Position - perchPos).Magnitude <= 28 then
+        return true
+    end
+    return Movement.tpTo(CFrame.new(perchPos), { skyPlatform = true })
+end
+
 local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazards)
     endSoulAttack()
     endKillingIntent()
@@ -20297,7 +20345,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         sniper.phase = "Bailout"
         combatRetreating = true
         State.isCombatRetreating = true
-        Movement.tpToSkyPerch()
+        Movement.tpToSkyPerch({ emergency = true })
         State.setCombatTarget("Sniper Bailout Sky Perch")
         State.setDoing(string.format("Sniper: Bailout HP %.0f%% < 85%%", hpPct), "Combat")
         Watcher.recordAction("SNIPER", string.format("Safety bailout on Zone %s (HP %.0f%% < 85%%)", tostring(zone and zone.id), hpPct))
@@ -20311,7 +20359,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
             sniper.lastInvisAt = now
             State.fireRemote({ "Skill_Invisible" })
         end
-        Movement.tpToSkyPerch()
+        v3State.tpToSniperLocalPerch(zone)
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Cloaking")
         State.setDoing("Sniper: Cloaking for " .. zone.label, "Combat")
@@ -20323,7 +20371,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         and hasVisualWitness(zone.position, Config.get("cb_stealth_witness_radius"))
     then
         sniper.phase = "WitnessHold"
-        Movement.tpToSkyPerch()
+        Movement.tpToSkyPerch({ emergency = true })
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Witness Hold")
         State.setDoing("Sniper: Holding perch (witness in " .. zone.label .. ")", "Combat")
@@ -20332,7 +20380,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
 
     if not v3State.isSniperSkillReady(sniperSkillId, meta, now) then
         sniper.phase = "CooldownPerch"
-        Movement.tpToSkyPerch()
+        v3State.tpToSniperLocalPerch(zone)
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Cooldown Perch")
         State.setDoing("Sniper: Cooldown perch (" .. zone.label .. ")", "Combat")
@@ -20362,7 +20410,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
             end
         end
         sniper.phase = "WaitRespawn"
-        Movement.tpToSkyPerch()
+        v3State.tpToSniperLocalPerch(zone)
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Wait Respawn")
         State.setDoing("Sniper: Waiting in " .. zone.label, "Combat")
@@ -20380,7 +20428,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
     end
     if allSoftDead then
         sniper.phase = "CooldownPerch"
-        Movement.tpToSkyPerch()
+        v3State.tpToSniperLocalPerch(zone)
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Confirming Kill")
         State.setDoing("Sniper: Confirming kill (" .. zone.label .. ")", "Combat")
@@ -20391,7 +20439,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
     local targetMob = pickBestSafeMob(freshMobs, State.getHRP(), now, hazards, hasUnsafeNeighbor)
     if not targetMob or not targetMob.hrp or not targetMob.hrp.Parent then
         sniper.phase = "WaitRespawn"
-        Movement.tpToSkyPerch()
+        v3State.tpToSniperLocalPerch(zone)
         return true
     end
 
@@ -20488,7 +20536,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
             end
         end
     end
-    Movement.tpToSkyPerch()
+    v3State.tpToSniperLocalPerch(zone)
     sniper.retreats = (sniper.retreats or 0) + 1
     sniper.phase = "Retreated"
     State.setCurrentZone(zone.label)
@@ -21181,11 +21229,25 @@ function CombatService.step()
                 return true
             end
             if Config.get("cb_train_during_respawn") == true and Config.get("tr_enabled") == true then
-                Movement.setNoclip(false)
-                zoneArrivedAt = 0
-                State.setCombatTarget("Respawning (Training)")
-                TrainService.step()
-                return true
+                if isBlitzMode and reason == "shard_blitz_idle" and Config.get("cb_blitz_idle_bt_dip") ~= true then
+                    local idleStat = select(1, TrainService.resolveTargetStat())
+                    if idleStat == "FS" and TrainService.hasUnlockedDumbbell() then
+                        Movement.setNoclip(false)
+                        zoneArrivedAt = 0
+                        maintainCombatDumbbell()
+                        positionNearTarget(zone.position, nil, stance, hazards, nil, holdSkyPerch)
+                        State.setCurrentZone(zone.label)
+                        State.setCombatTarget("Respawning (Dumbbell FS)")
+                        State.setDoing("Blitz Idle: Dumbbell FS (" .. zone.label .. ")", "Combat")
+                        return true
+                    end
+                else
+                    Movement.setNoclip(false)
+                    zoneArrivedAt = 0
+                    State.setCombatTarget("Respawning (Training)")
+                    TrainService.step()
+                    return true
+                end
             end
         end
         maintainCombatDumbbell()
@@ -36843,6 +36905,7 @@ local antiBanStats = {
     emergencyCframeCount = 0,
     punchReachBlockedCount = 0,
     maxRawCframeStuds = 0,
+    maxEmergencyStuds = 0,
     lastRawCframeAt = 0,
 }
 local cachedGuiStats = {}
@@ -38788,8 +38851,8 @@ function State.recordTravelMetric(kind, distStuds)
     elseif kind == "emergency_cframe" then
         antiBanStats.emergencyCframeCount = antiBanStats.emergencyCframeCount + 1
         antiBanStats.lastRawCframeAt = os.clock()
-        if d > antiBanStats.maxRawCframeStuds then
-            antiBanStats.maxRawCframeStuds = d
+        if d > antiBanStats.maxEmergencyStuds then
+            antiBanStats.maxEmergencyStuds = d
         end
     end
 end
@@ -38804,6 +38867,7 @@ function State.getAntiBanTelemetry()
     local denom = ghostTotal + rawTotal
     local ghostRatioPct = denom > 0 and (math.floor((ghostTotal / denom) * 1000 + 0.5) / 10) or 100.0
     local maxRaw = math.floor(antiBanStats.maxRawCframeStuds * 10 + 0.5) / 10
+    local maxEmergency = math.floor(antiBanStats.maxEmergencyStuds * 10 + 0.5) / 10
     local watchlistRisk = "SAFE"
     if rawTotal >= 5 and (ghostRatioPct < 50 or maxRaw > 1000) then
         watchlistRisk = "ELEVATED"
@@ -38817,6 +38881,7 @@ function State.getAntiBanTelemetry()
         emergencyCframeCount = antiBanStats.emergencyCframeCount,
         punchReachBlockedCount = antiBanStats.punchReachBlockedCount,
         maxRawCframeStuds = maxRaw,
+        maxEmergencyStuds = maxEmergency,
         lastRawCframeAt = antiBanStats.lastRawCframeAt,
         ghostRatioPct = ghostRatioPct,
         watchlistRisk = watchlistRisk,
@@ -39631,6 +39696,7 @@ function State.init()
         emergencyCframeCount = 0,
         punchReachBlockedCount = 0,
         maxRawCframeStuds = 0,
+        maxEmergencyStuds = 0,
         lastRawCframeAt = 0,
     }
     State.loadVisitedServers()
@@ -39770,6 +39836,7 @@ function State.destroy()
         emergencyCframeCount = 0,
         punchReachBlockedCount = 0,
         maxRawCframeStuds = 0,
+        maxEmergencyStuds = 0,
         lastRawCframeAt = 0,
     }
     v138State = createV138State()
@@ -40482,6 +40549,8 @@ function TabCommand.getLiveGoalSnapshot()
 
     if snap.isCombat then
         local zoneLabel = tostring(State.currentZone or "Mob Farm")
+        zoneLabel = string.gsub(zoneLabel, " %([^)]*%)$", "")
+        zoneLabel = string.gsub(zoneLabel, " %- .*$", "")
         snap.goalLabel = "Combat: " .. zoneLabel
         snap.progressPct = hpPct
         snap.valText = string.format("HP %d%%", hpPct)
@@ -41075,7 +41144,7 @@ local function buildHeroAndControls(ctx, tab)
     ctx.cmdKpiGrid = hub:addKpiGrid(opsBox, {})
     updateKpiGrid(ctx, initSnap)
     hub:addPairedButtons(opsBox, {
-        Text = "Reset 24h Key",
+        Text = "Reset Key",
         Tooltip = "Mark Delta key renewed now (saves 24h timer to delta_key_state.json)",
         Func = function()
             local ok, status = State.resetDeltaKeyTimer(86400, "manual_reset")
@@ -41089,7 +41158,7 @@ local function buildHeroAndControls(ctx, tab)
             )
         end,
     }, {
-        Text = "Sync Key File",
+        Text = "Sync Key",
         Tooltip = "Reload delta_key_state.json from disk (synced by PC Watchdog ADB)",
         Func = function()
             local status = State.getDeltaKeyStatus(true)

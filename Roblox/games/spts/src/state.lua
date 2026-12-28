@@ -118,6 +118,7 @@ local antiBanStats = {
     emergencyCframeCount = 0,
     punchReachBlockedCount = 0,
     maxRawCframeStuds = 0,
+    maxEmergencyStuds = 0,
     lastRawCframeAt = 0,
 }
 local cachedGuiStats = {}
@@ -2063,8 +2064,8 @@ function State.recordTravelMetric(kind, distStuds)
     elseif kind == "emergency_cframe" then
         antiBanStats.emergencyCframeCount = antiBanStats.emergencyCframeCount + 1
         antiBanStats.lastRawCframeAt = os.clock()
-        if d > antiBanStats.maxRawCframeStuds then
-            antiBanStats.maxRawCframeStuds = d
+        if d > antiBanStats.maxEmergencyStuds then
+            antiBanStats.maxEmergencyStuds = d
         end
     end
 end
@@ -2079,6 +2080,7 @@ function State.getAntiBanTelemetry()
     local denom = ghostTotal + rawTotal
     local ghostRatioPct = denom > 0 and (math.floor((ghostTotal / denom) * 1000 + 0.5) / 10) or 100.0
     local maxRaw = math.floor(antiBanStats.maxRawCframeStuds * 10 + 0.5) / 10
+    local maxEmergency = math.floor(antiBanStats.maxEmergencyStuds * 10 + 0.5) / 10
     local watchlistRisk = "SAFE"
     if rawTotal >= 5 and (ghostRatioPct < 50 or maxRaw > 1000) then
         watchlistRisk = "ELEVATED"
@@ -2092,6 +2094,7 @@ function State.getAntiBanTelemetry()
         emergencyCframeCount = antiBanStats.emergencyCframeCount,
         punchReachBlockedCount = antiBanStats.punchReachBlockedCount,
         maxRawCframeStuds = maxRaw,
+        maxEmergencyStuds = maxEmergency,
         lastRawCframeAt = antiBanStats.lastRawCframeAt,
         ghostRatioPct = ghostRatioPct,
         watchlistRisk = watchlistRisk,
@@ -2906,6 +2909,7 @@ function State.init()
         emergencyCframeCount = 0,
         punchReachBlockedCount = 0,
         maxRawCframeStuds = 0,
+        maxEmergencyStuds = 0,
         lastRawCframeAt = 0,
     }
     State.loadVisitedServers()
@@ -3045,6 +3049,7 @@ function State.destroy()
         emergencyCframeCount = 0,
         punchReachBlockedCount = 0,
         maxRawCframeStuds = 0,
+        maxEmergencyStuds = 0,
         lastRawCframeAt = 0,
     }
     v138State = createV138State()

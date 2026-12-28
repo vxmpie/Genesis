@@ -1426,7 +1426,7 @@ local function attachDeltaKeySection(hub, box, opts)
     end
 
     local resetBtn = {
-        Text = "Reset 24h Key",
+        Text = "Reset Key",
         Tooltip = "Mark Delta key renewed now (saves 24h timer to delta_key_state.json)",
         Func = function()
             if type(opts.onResetDeltaKey) ~= "function" then
@@ -1444,7 +1444,7 @@ local function attachDeltaKeySection(hub, box, opts)
         end,
     }
     local syncBtn = {
-        Text = "Sync Key File",
+        Text = "Sync Key",
         Tooltip = "Reload delta_key_state.json from disk",
         Func = function()
             local dk = nil

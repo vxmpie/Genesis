@@ -4563,6 +4563,21 @@ local function resolveDualPerchCandidate(safeZones, activeZone, unlocked, isManu
     return best
 end
 
+v3State.tpToSniperLocalPerch = function(zone)
+    if not (zone and zone.position) then
+        return Movement.tpToSkyPerch({ emergency = false })
+    end
+    local perchPos = zone.position + Vector3.new(0, 620, 0)
+    if type(Movement.clampToWorldBounds) == "function" then
+        perchPos = Movement.clampToWorldBounds(CFrame.new(perchPos)).Position
+    end
+    local hrp = State.getHRP()
+    if hrp and (hrp.Position - perchPos).Magnitude <= 28 then
+        return true
+    end
+    return Movement.tpTo(CFrame.new(perchPos), { skyPlatform = true })
+end
+
 local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazards)
     endSoulAttack()
     endKillingIntent()
@@ -4579,7 +4594,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         sniper.phase = "Bailout"
         combatRetreating = true
         State.isCombatRetreating = true
-        Movement.tpToSkyPerch()
+        Movement.tpToSkyPerch({ emergency = true })
         State.setCombatTarget("Sniper Bailout Sky Perch")
         State.setDoing(string.format("Sniper: Bailout HP %.0f%% < 85%%", hpPct), "Combat")
         Watcher.recordAction("SNIPER", string.format("Safety bailout on Zone %s (HP %.0f%% < 85%%)", tostring(zone and zone.id), hpPct))
@@ -4593,7 +4608,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
             sniper.lastInvisAt = now
             State.fireRemote({ "Skill_Invisible" })
         end
-        Movement.tpToSkyPerch()
+        v3State.tpToSniperLocalPerch(zone)
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Cloaking")
         State.setDoing("Sniper: Cloaking for " .. zone.label, "Combat")
@@ -4605,7 +4620,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         and hasVisualWitness(zone.position, Config.get("cb_stealth_witness_radius"))
     then
         sniper.phase = "WitnessHold"
-        Movement.tpToSkyPerch()
+        Movement.tpToSkyPerch({ emergency = true })
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Witness Hold")
         State.setDoing("Sniper: Holding perch (witness in " .. zone.label .. ")", "Combat")
@@ -4614,7 +4629,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
 
     if not v3State.isSniperSkillReady(sniperSkillId, meta, now) then
         sniper.phase = "CooldownPerch"
-        Movement.tpToSkyPerch()
+        v3State.tpToSniperLocalPerch(zone)
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Cooldown Perch")
         State.setDoing("Sniper: Cooldown perch (" .. zone.label .. ")", "Combat")
@@ -4644,7 +4659,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
             end
         end
         sniper.phase = "WaitRespawn"
-        Movement.tpToSkyPerch()
+        v3State.tpToSniperLocalPerch(zone)
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Wait Respawn")
         State.setDoing("Sniper: Waiting in " .. zone.label, "Combat")
@@ -4662,7 +4677,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
     end
     if allSoftDead then
         sniper.phase = "CooldownPerch"
-        Movement.tpToSkyPerch()
+        v3State.tpToSniperLocalPerch(zone)
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Confirming Kill")
         State.setDoing("Sniper: Confirming kill (" .. zone.label .. ")", "Combat")
@@ -4673,7 +4688,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
     local targetMob = pickBestSafeMob(freshMobs, State.getHRP(), now, hazards, hasUnsafeNeighbor)
     if not targetMob or not targetMob.hrp or not targetMob.hrp.Parent then
         sniper.phase = "WaitRespawn"
-        Movement.tpToSkyPerch()
+        v3State.tpToSniperLocalPerch(zone)
         return true
     end
 
@@ -4770,7 +4785,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
             end
         end
     end
-    Movement.tpToSkyPerch()
+    v3State.tpToSniperLocalPerch(zone)
     sniper.retreats = (sniper.retreats or 0) + 1
     sniper.phase = "Retreated"
     State.setCurrentZone(zone.label)
@@ -5463,11 +5478,25 @@ function CombatService.step()
                 return true
             end
             if Config.get("cb_train_during_respawn") == true and Config.get("tr_enabled") == true then
-                Movement.setNoclip(false)
-                zoneArrivedAt = 0
-                State.setCombatTarget("Respawning (Training)")
-                TrainService.step()
-                return true
+                if isBlitzMode and reason == "shard_blitz_idle" and Config.get("cb_blitz_idle_bt_dip") ~= true then
+                    local idleStat = select(1, TrainService.resolveTargetStat())
+                    if idleStat == "FS" and TrainService.hasUnlockedDumbbell() then
+                        Movement.setNoclip(false)
+                        zoneArrivedAt = 0
+                        maintainCombatDumbbell()
+                        positionNearTarget(zone.position, nil, stance, hazards, nil, holdSkyPerch)
+                        State.setCurrentZone(zone.label)
+                        State.setCombatTarget("Respawning (Dumbbell FS)")
+                        State.setDoing("Blitz Idle: Dumbbell FS (" .. zone.label .. ")", "Combat")
+                        return true
+                    end
+                else
+                    Movement.setNoclip(false)
+                    zoneArrivedAt = 0
+                    State.setCombatTarget("Respawning (Training)")
+                    TrainService.step()
+                    return true
+                end
             end
         end
         maintainCombatDumbbell()

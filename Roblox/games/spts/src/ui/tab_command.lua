@@ -217,6 +217,8 @@ function TabCommand.getLiveGoalSnapshot()
 
     if snap.isCombat then
         local zoneLabel = tostring(State.currentZone or "Mob Farm")
+        zoneLabel = string.gsub(zoneLabel, " %([^)]*%)$", "")
+        zoneLabel = string.gsub(zoneLabel, " %- .*$", "")
         snap.goalLabel = "Combat: " .. zoneLabel
         snap.progressPct = hpPct
         snap.valText = string.format("HP %d%%", hpPct)
@@ -810,7 +812,7 @@ local function buildHeroAndControls(ctx, tab)
     ctx.cmdKpiGrid = hub:addKpiGrid(opsBox, {})
     updateKpiGrid(ctx, initSnap)
     hub:addPairedButtons(opsBox, {
-        Text = "Reset 24h Key",
+        Text = "Reset Key",
         Tooltip = "Mark Delta key renewed now (saves 24h timer to delta_key_state.json)",
         Func = function()
             local ok, status = State.resetDeltaKeyTimer(86400, "manual_reset")
@@ -824,7 +826,7 @@ local function buildHeroAndControls(ctx, tab)
             )
         end,
     }, {
-        Text = "Sync Key File",
+        Text = "Sync Key",
         Tooltip = "Reload delta_key_state.json from disk (synced by PC Watchdog ADB)",
         Func = function()
             local status = State.getDeltaKeyStatus(true)

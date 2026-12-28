@@ -142,8 +142,8 @@ local function runFlyGlide(targetPos, restoreAirborne)
     local startAt = os.clock()
     local arrived = false
     pcall(function()
-        while (os.clock() - startAt) < 1.6 do
-            if State.isDead or State.paused or State.isEvading then
+        while (os.clock() - startAt) < 1.85 do
+            if State.isDead or State.paused or State.isEvading or State.isCombatRetreating then
                 break
             end
             local curHrp = State.getHRP()
@@ -428,7 +428,7 @@ function Movement.tpTo(targetCFrame, opts)
 
             if maxNativeRange > 0 then
                 ghostAttempted = true
-                local maxHops = nonBlocking and 1 or 3
+                local maxHops = nonBlocking and 1 or 2
                 pcall(function()
                     for hop = 1, maxHops do
                         local curHrp = State.getHRP()
@@ -444,10 +444,34 @@ function Movement.tpTo(targetCFrame, opts)
                             if nonBlocking then
                                 break
                             end
-                            if hop == 1 and cdRem > 0.55 then
+                            if remDist < 300 and cdRem > 0.25 then
                                 break
                             end
-                            task.wait(cdRem)
+                            if cdRem > 1.05 then
+                                break
+                            end
+                            local waitLeft = cdRem
+                            local aborted = false
+                            while waitLeft > 0 do
+                                if State.isDead or State.paused or State.isEvading then
+                                    aborted = true
+                                    break
+                                end
+                                local slice = math.min(0.05, waitLeft)
+                                task.wait(slice)
+                                waitLeft = waitLeft - slice
+                            end
+                            if aborted then
+                                break
+                            end
+                            curHrp = State.getHRP()
+                            if not curHrp then
+                                break
+                            end
+                            remDist = (curHrp.Position - safeCf.Position).Magnitude
+                            if remDist <= 22 then
+                                break
+                            end
                         end
                         local hopDist = math.min(remDist, maxNativeRange)
                         if hopDist <= 0 then
@@ -456,6 +480,8 @@ function Movement.tpTo(targetCFrame, opts)
                         local hopPos = (remDist <= maxNativeRange)
                             and safeCf.Position
                             or (curHrp.Position + (safeCf.Position - curHrp.Position).Unit * hopDist)
+                        local beforePos = curHrp.Position
+                        local beforeRem = (beforePos - safeCf.Position).Magnitude
                         lastNativeSkillTpAt = os.clock()
                         local tpPayload = useSky
                             and { "Skill_Teleport", hopPos, true }
@@ -469,7 +495,14 @@ function Movement.tpTo(targetCFrame, opts)
                         if arrived then
                             State.recordTravelMetric("native_tp", hopDist)
                         else
-                            break
+                            local checkHrp = State.getHRP()
+                            local afterRem = checkHrp and (checkHrp.Position - safeCf.Position).Magnitude or beforeRem
+                            local progressed = beforeRem - afterRem
+                            if progressed >= math.min(60, hopDist * 0.45) then
+                                State.recordTravelMetric("native_tp", progressed)
+                            else
+                                break
+                            end
                         end
                     end
                 end)
@@ -489,7 +522,7 @@ function Movement.tpTo(targetCFrame, opts)
         local remDist = curHrp and (curHrp.Position - safeCf.Position).Magnitude or dist
         if (not nonBlocking)
             and remDist >= 35
-            and remDist <= 750
+            and remDist <= 1150
             and Config.get("surv_ghost_fly_glide") == true
             and Registry.getUnlockedSkills().Fly == true
             and (type(opts) ~= "table" or opts.allowFlyGlide ~= false)

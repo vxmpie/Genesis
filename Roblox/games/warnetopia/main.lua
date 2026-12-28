@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v33",
-    commit = "84435d1",
-    builtAt = "2026-12-28 12:55",
+    commit = "d23a628",
+    builtAt = "2026-12-28 13:31",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "d23a628", date = "2026-12-28", message = "build(roblox): rebuild SPTS v8.1.0 and Warnetopia bundles at 84435d1" },
         { hash = "84435d1", date = "2026-12-28", message = "feat(spts): v8.1.0 sovereign cockpit v2, command/universal delta key, expert mode, and release parity" },
         { hash = "8e602e8", date = "2026-12-28", message = "chore(spts): rebuild v8.0.2 bundle for v8.1.0 wave 2 (d688801)" },
         { hash = "d688801", date = "2026-12-28", message = "feat(spts): v8.1.0 wave 2 v1.38 mirrors, guardian/powersense/hero-rep, cpu caching, and orbit hotfix" },
@@ -38,7 +39,6 @@ return {
         { hash = "d58a5d6", date = "2026-12-28", message = "fix(spts): v8.1.0 wave 1 universal tab resurrection, ghost-step anti-ban travel, and v1.38 cooldowns" },
         { hash = "f8d5b05", date = "2026-12-28", message = "build(spts): rebuild v8.0.2 bundle from 21c5ee6" },
         { hash = "21c5ee6", date = "2026-12-28", message = "fix(spts): v8.0.2 wave 2 audit fixes for MK1-4 quests, cold-stat aura rate, and x2 hunt deferral" },
-        { hash = "432801a", date = "2026-12-28", message = "chore(spts): rebuild main.lua bundle v8.0.1 (5d2cd32)" },
     },
 }
 end
@@ -8926,7 +8926,7 @@ local function attachDeltaKeySection(hub, box, opts)
     end
 
     local resetBtn = {
-        Text = "Reset 24h Key",
+        Text = "Reset Key",
         Tooltip = "Mark Delta key renewed now (saves 24h timer to delta_key_state.json)",
         Func = function()
             if type(opts.onResetDeltaKey) ~= "function" then
@@ -8944,7 +8944,7 @@ local function attachDeltaKeySection(hub, box, opts)
         end,
     }
     local syncBtn = {
-        Text = "Sync Key File",
+        Text = "Sync Key",
         Tooltip = "Reload delta_key_state.json from disk",
         Func = function()
             local dk = nil

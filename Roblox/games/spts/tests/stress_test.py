@@ -5367,7 +5367,8 @@ def test_phase5_v1_35_predictive_and_sniper() -> None:
         and '{ "Skill_Invisible" }' in sniper_block
         and "hpPct < 85" in sniper_block
         and '"Skill_Special", sniperSkillId, aimArg' in sniper_block
-        and "Movement.tpToSkyPerch()" in sniper_block
+        and "Movement.tpToSkyPerch({ emergency = true })" in sniper_block
+        and "v3State.tpToSniperLocalPerch(zone)" in sniper_block
         and "sniper.retreats = (sniper.retreats or 0) + 1" in sniper_block
         and "Skill_KillingIntent_Start" not in sniper_block
         and "Skill_Punch" not in sniper_block
@@ -6778,7 +6779,7 @@ def test_v7_9_2_apex_polish_and_xp_split() -> None:
         'if (not skySiege) and mob ~= nil and mode == "FS Orbit (Close)" then' in combat_src
         and 'elseif (not skySiege) and mob ~= nil and mode == "Melee Dip" then' in combat_src
         and "local holdSkyPerch = v3State.skySiegeActive and (bt < (tonumber(zone.fs) or 0))" in combat_src
-        and combat_src.count("positionNearTarget(zone.position, nil, stance, hazards, nil, holdSkyPerch)") == 6
+        and combat_src.count("positionNearTarget(zone.position, nil, stance, hazards, nil, holdSkyPerch)") == 7
         and combat_src.count("local safeMult = math.max(10, rh * 2.0)") >= 3
         and "bt > zoneFs * safeMult" in combat_src
         and "State.getStat(\"BT\") <= zoneFs * safeMult" in combat_src,
@@ -8311,8 +8312,8 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         "local function attachDeltaKeySection(" in utab_src
         and "pro.deltaKey = attachDeltaKeySection(" in utab_src
         and "pro.deltaKey.refresh" in utab_src
-        and "Reset 24h Key" in utab_src
-        and "Sync Key File" in utab_src
+        and "Reset Key" in utab_src
+        and "Sync Key" in utab_src
         and 0 <= utab_attach_locals < 125,
         f"UniversalTab.attach={utab_attach_locals}",
     )
@@ -8327,8 +8328,8 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         "v8.1.0 W3 TabCommand: 2x2 KPI Grid, Advisor, Key buttons, Expert Mode, and shared liveSnap",
         "ctx.cmdKpiGrid = hub:addKpiGrid(" in cmd_src
         and "function TabCommand.resolveNextBestAction(" in cmd_src
-        and "Reset 24h Key" in cmd_src
-        and "Sync Key File" in cmd_src
+        and "Reset Key" in cmd_src
+        and "Sync Key" in cmd_src
         and '"ui_expert_mode"' in cmd_src
         and "pcall(TabCommand.formatQuestEtaRichText, snap)" in cmd_src
         and "pcall(TabCommand.formatCharacterRichText, snap)" in cmd_src
@@ -8368,6 +8369,30 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         and 'record("universalAlive"' in verify_src
         and "kpiGridReady" in verify_src
         and "VERIFY_V810" in pull_src,
+    )
+
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    move_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
+    combat_funcs = dict(analyze_luau_function_locals(SPTS_SRC / "services" / "combat_service.lua"))
+    combat_top_locals = combat_funcs.get("<chunk>", -1)
+    emerg_branch = ""
+    if 'elseif kind == "emergency_cframe" then' in state_src:
+        emerg_branch = state_src.split('elseif kind == "emergency_cframe" then', 1)[1].split("end\n", 1)[0]
+    check(
+        "v8.1.0 Hotfix: Sniper local perch, Ghost-Step tuning, emergency telemetry isolation, Blitz idle FS, and label cleanup",
+        "v3State.tpToSniperLocalPerch = function(zone)" in combat_src
+        and "v3State.tpToSniperLocalPerch(zone)" in combat_src
+        and "Blitz Idle: Dumbbell FS (" in combat_src
+        and 0 <= combat_top_locals <= 139
+        and "maxEmergencyStuds" in state_src
+        and "maxEmergencyStuds" in emerg_branch
+        and "maxRawCframeStuds" not in emerg_branch
+        and "maxHops = nonBlocking and 1 or 2" in move_src
+        and "remDist <= 1150" in move_src
+        and "(os.clock() - startAt) < 1.85" in move_src
+        and 'string.gsub(zoneLabel, " %([^)]*%)$", "")' in cmd_src
+        and 'string.gsub(zoneLabel, " %- .*$", "")' in cmd_src,
+        f"combat_service.<chunk>={combat_top_locals}",
     )
 
 
