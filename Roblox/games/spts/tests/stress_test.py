@@ -8459,6 +8459,21 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         and "AUTOSTART_PATH" not in state_src,
     )
 
+    dodge_funcs = dict(analyze_luau_function_locals(SPTS_SRC / "services" / "dodge_service.lua"))
+    dodge_top_locals = dodge_funcs.get("<chunk>", -1)
+    check(
+        "v8.1.0 Dodge Hop Guard: known attacker or nearby exposed player within 750 studs, CreateNPCDamage stamp, and post-death HealthChanged guard",
+        "local isKnownAttacker = type(attackerName) == \"string\" and #attackerName > 0 and attackerName ~= \"Unknown\"" in dodge_src
+        and "local hasPlayerThreat = isKnownAttacker or hasNearbyNonAllyPlayer(myHrp.Position, 750, true)" in dodge_src
+        and "local wantHop = hasPlayerThreat" in dodge_src
+        and "remoteBindState.lastNpcDamageAt = os.clock()" in dodge_src
+        and "if not prevHp or newHp <= 0 or newHp >= prevHp or hum.MaxHealth <= 0 then" in dodge_src
+        and "local likelyPlayerHit = nearClosePlayer" in dodge_src
+        and "elseif nearMob or recentNpcDmg then" in dodge_src
+        and 0 <= dodge_top_locals <= 59,
+        f"dodge_service.<chunk>={dodge_top_locals}",
+    )
+
 
 def main() -> int:
     print("=== Genesis Hub SPTS v8.1.0 & Universal Dumper v2 Stress Test ===")

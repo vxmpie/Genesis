@@ -505,7 +505,12 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
 
     local isFarm = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
     local proxAction = tostring(Config.get(isFarm and "surv_prox_farm_action" or "surv_prox_train_action") or "")
-    local wantHop = (not isRepOrCounterActive()) and (proxAction == "Server Hop") and (not State.isDeltaKeyLocked())
+    local isKnownAttacker = type(attackerName) == "string" and #attackerName > 0 and attackerName ~= "Unknown"
+    local hasPlayerThreat = isKnownAttacker or hasNearbyNonAllyPlayer(myHrp.Position, 750, true)
+    local wantHop = hasPlayerThreat
+        and (not isRepOrCounterActive())
+        and (proxAction == "Server Hop")
+        and (not State.isDeltaKeyLocked())
     if wantHop then
         State.uiDodgeHopRequested = true
         State.uiDodgeHopReason = "UI Dodge Hop (" .. tostring(attackerName or "Unknown") .. ")"
@@ -1080,18 +1085,18 @@ local function handleRemoteClientEvent(...)
                 isSignificant = (iconId == 2429890961 or iconId == 2429890438)
             end
             local nearMob, nearMobName = hasNearbyDamagingMob(myHrp.Position, hoverMobRad)
+            local recentNpcDmg = (os.clock() - (tonumber(remoteBindState.lastNpcDamageAt) or 0)) <= 3.0
             local nearExposedPlayer = hasNearbyNonAllyPlayer(myHrp.Position, 650, true)
             local nearClosePlayer = hasNearbyNonAllyPlayer(myHrp.Position, 300, true)
-            local likelyPlayerHit = (not nearMob)
-                or nearClosePlayer
-                or (nearExposedPlayer and maxHp > 0 and dmgAmount >= (maxHp * 0.18))
+            local likelyPlayerHit = nearClosePlayer
+                or (nearExposedPlayer and ((not nearMob and not recentNpcDmg) or (maxHp > 0 and dmgAmount >= (maxHp * 0.18))))
             if (not State.isBtDamaging) and isSignificant then
                 if likelyPlayerHit then
                     local attacker = resolveProjectileAttacker(myHrp.Position, nil)
                     if attacker ~= LocalPlayer then
                         tryCounterOrDodgePlayer(attacker, nil, "BurstDamage", 0)
                     end
-                elseif nearMob then
+                elseif nearMob or recentNpcDmg then
                     remoteBindState.lastMobName = tostring(nearMobName or "Mob")
                     triggerMobMicroBlink(myHrp.Position, "MobDamageBbGui", false)
                 end
@@ -1099,6 +1104,9 @@ local function handleRemoteClientEvent(...)
         end
     elseif evt == "CreateNPCDamage" then
         local info = args[2]
+        if type(info) == "table" then
+            remoteBindState.lastNpcDamageAt = os.clock()
+        end
         if type(info) == "table" and info.reflect == true then
             local dmgAmt = tonumber(info.damage or info.Damage or info.amount or info.Amount or info.dmg) or 0
             local maxHp = State.getEffectiveMaxHp()
@@ -1368,7 +1376,7 @@ local function bindCharacterHealth(char)
     charHealthConn = hum.HealthChanged:Connect(function(newHp)
         local prevHp = lastHealth
         lastHealth = newHp
-        if not prevHp or newHp >= prevHp or hum.MaxHealth <= 0 then
+        if not prevHp or newHp <= 0 or newHp >= prevHp or hum.MaxHealth <= 0 then
             return
         end
         if State.paused or State.isQuestTalking then
@@ -1435,6 +1443,15 @@ local function bindCharacterHealth(char)
                 Movement.tpToSkyPerch({ emergency = true })
             else
                 triggerMobMicroBlink(myHrp.Position, preWarpReason, false)
+            end
+            return
+        end
+        local recentNpcDmg = (os.clock() - (tonumber(remoteBindState.lastNpcDamageAt) or 0)) <= 3.0
+        if recentNpcDmg and (not nearestThreat) then
+            if hpPctNow <= 35 then
+                Movement.tpToSkyPerch({ emergency = true })
+            else
+                triggerMobMicroBlink(myHrp.Position, "MobNpcBurst", false)
             end
             return
         end

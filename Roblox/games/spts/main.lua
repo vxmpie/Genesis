@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v8.1.0",
-    commit = "cf50e1a",
-    builtAt = "2026-12-28 14:26",
+    commit = "c54b441",
+    builtAt = "2026-12-28 14:55",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "c54b441", date = "2026-12-28", message = "fix(spts): restore 0ms instant TP default, Y=4200 sky perch sniper, and monotonic rate floor" },
         { hash = "cf50e1a", date = "2026-12-28", message = "fix(spts): fix singular meta.Stat aura cold rate, Registry.getRemoteController typo, and prune dead code" },
         { hash = "50304a6", date = "2026-12-28", message = "fix(spts): fix quest ETA rate poisoning, x2 dumbbell mob sync, weight-0 tp confirm, skill lvl backoff, and paired button wrapping" },
         { hash = "31f9aec", date = "2026-12-28", message = "fix(spts): tune ghost-step sniper perch, anti-ban telemetry, and cockpit labels" },
@@ -38,7 +39,6 @@ return {
         { hash = "84435d1", date = "2026-12-28", message = "feat(spts): v8.1.0 sovereign cockpit v2, command/universal delta key, expert mode, and release parity" },
         { hash = "8e602e8", date = "2026-12-28", message = "chore(spts): rebuild v8.0.2 bundle for v8.1.0 wave 2 (d688801)" },
         { hash = "d688801", date = "2026-12-28", message = "feat(spts): v8.1.0 wave 2 v1.38 mirrors, guardian/powersense/hero-rep, cpu caching, and orbit hotfix" },
-        { hash = "2d8227e", date = "2026-12-28", message = "chore(spts): rebuild SPTS v8.0.2 and Warnetopia bundles for v8.1.0 wave 1 (d58a5d6)" },
     },
 }
 end
@@ -22440,7 +22440,12 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
 
     local isFarm = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
     local proxAction = tostring(Config.get(isFarm and "surv_prox_farm_action" or "surv_prox_train_action") or "")
-    local wantHop = (not isRepOrCounterActive()) and (proxAction == "Server Hop") and (not State.isDeltaKeyLocked())
+    local isKnownAttacker = type(attackerName) == "string" and #attackerName > 0 and attackerName ~= "Unknown"
+    local hasPlayerThreat = isKnownAttacker or hasNearbyNonAllyPlayer(myHrp.Position, 750, true)
+    local wantHop = hasPlayerThreat
+        and (not isRepOrCounterActive())
+        and (proxAction == "Server Hop")
+        and (not State.isDeltaKeyLocked())
     if wantHop then
         State.uiDodgeHopRequested = true
         State.uiDodgeHopReason = "UI Dodge Hop (" .. tostring(attackerName or "Unknown") .. ")"
@@ -23015,18 +23020,18 @@ local function handleRemoteClientEvent(...)
                 isSignificant = (iconId == 2429890961 or iconId == 2429890438)
             end
             local nearMob, nearMobName = hasNearbyDamagingMob(myHrp.Position, hoverMobRad)
+            local recentNpcDmg = (os.clock() - (tonumber(remoteBindState.lastNpcDamageAt) or 0)) <= 3.0
             local nearExposedPlayer = hasNearbyNonAllyPlayer(myHrp.Position, 650, true)
             local nearClosePlayer = hasNearbyNonAllyPlayer(myHrp.Position, 300, true)
-            local likelyPlayerHit = (not nearMob)
-                or nearClosePlayer
-                or (nearExposedPlayer and maxHp > 0 and dmgAmount >= (maxHp * 0.18))
+            local likelyPlayerHit = nearClosePlayer
+                or (nearExposedPlayer and ((not nearMob and not recentNpcDmg) or (maxHp > 0 and dmgAmount >= (maxHp * 0.18))))
             if (not State.isBtDamaging) and isSignificant then
                 if likelyPlayerHit then
                     local attacker = resolveProjectileAttacker(myHrp.Position, nil)
                     if attacker ~= LocalPlayer then
                         tryCounterOrDodgePlayer(attacker, nil, "BurstDamage", 0)
                     end
-                elseif nearMob then
+                elseif nearMob or recentNpcDmg then
                     remoteBindState.lastMobName = tostring(nearMobName or "Mob")
                     triggerMobMicroBlink(myHrp.Position, "MobDamageBbGui", false)
                 end
@@ -23034,6 +23039,9 @@ local function handleRemoteClientEvent(...)
         end
     elseif evt == "CreateNPCDamage" then
         local info = args[2]
+        if type(info) == "table" then
+            remoteBindState.lastNpcDamageAt = os.clock()
+        end
         if type(info) == "table" and info.reflect == true then
             local dmgAmt = tonumber(info.damage or info.Damage or info.amount or info.Amount or info.dmg) or 0
             local maxHp = State.getEffectiveMaxHp()
@@ -23303,7 +23311,7 @@ local function bindCharacterHealth(char)
     charHealthConn = hum.HealthChanged:Connect(function(newHp)
         local prevHp = lastHealth
         lastHealth = newHp
-        if not prevHp or newHp >= prevHp or hum.MaxHealth <= 0 then
+        if not prevHp or newHp <= 0 or newHp >= prevHp or hum.MaxHealth <= 0 then
             return
         end
         if State.paused or State.isQuestTalking then
@@ -23370,6 +23378,15 @@ local function bindCharacterHealth(char)
                 Movement.tpToSkyPerch({ emergency = true })
             else
                 triggerMobMicroBlink(myHrp.Position, preWarpReason, false)
+            end
+            return
+        end
+        local recentNpcDmg = (os.clock() - (tonumber(remoteBindState.lastNpcDamageAt) or 0)) <= 3.0
+        if recentNpcDmg and (not nearestThreat) then
+            if hpPctNow <= 35 then
+                Movement.tpToSkyPerch({ emergency = true })
+            else
+                triggerMobMicroBlink(myHrp.Position, "MobNpcBurst", false)
             end
             return
         end
