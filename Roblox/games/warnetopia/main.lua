@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v33",
-    commit = "51eb001",
-    builtAt = "2026-12-27 12:04",
+    commit = "d58a5d6",
+    builtAt = "2026-12-28 12:20",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "d58a5d6", date = "2026-12-28", message = "fix(spts): v8.1.0 wave 1 universal tab resurrection, ghost-step anti-ban travel, and v1.38 cooldowns" },
+        { hash = "f8d5b05", date = "2026-12-28", message = "build(spts): rebuild v8.0.2 bundle from 21c5ee6" },
+        { hash = "21c5ee6", date = "2026-12-28", message = "fix(spts): v8.0.2 wave 2 audit fixes for MK1-4 quests, cold-stat aura rate, and x2 hunt deferral" },
+        { hash = "432801a", date = "2026-12-28", message = "chore(spts): rebuild main.lua bundle v8.0.1 (5d2cd32)" },
+        { hash = "5d2cd32", date = "2026-12-28", message = "feat(spts): v8.0.1 Update 1.38 adaptation (periodic ETA filter, SkillTops, 24h rep CD, dumper canonical name)" },
+        { hash = "2c05aa8", date = "2026-12-27", message = "build(spts): rebuild v8.0.0 main.lua and warnetopia bundle" },
         { hash = "51eb001", date = "2026-12-27", message = "fix(spts): v8.0.0 wave 4.1 final polish (offer f2p guard, oled layout, delta identity, fps cap, verify audit)" },
         { hash = "588a77a", date = "2026-12-27", message = "build(spts): rebuild v8.0.0 main.lua and warnetopia bundle" },
-        { hash = "aa47ebe", date = "2026-12-27", message = "feat(spts): v8.0.0 sovereign ui/ux mobile overhaul, live visualizers, and release parity" },
-        { hash = "65a673e", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 3.1" },
-        { hash = "cda94f5", date = "2026-12-27", message = "fix(spts): v8.0 wave 3.1 audit blockers (specialnpc path, offer-setbuy handshake, sticky leg weight cap, rc touchingquestpart)" },
-        { hash = "0d3fdb0", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 3" },
-        { hash = "0fe11b8", date = "2026-12-27", message = "feat(spts): v8.0 wave 3 training continuity, real lootbox odds, smart roi, and f2p-safe timecoins" },
-        { hash = "edc87a2", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 2.1" },
     },
 }
 end
@@ -5128,6 +5128,46 @@ local function isRemoteEventLike(inst)
     return inst:IsA("RemoteEvent") or inst:IsA("UnreliableRemoteEvent")
 end
 
+local function stripEventTitlePrefixes(rawName)
+    local s = tostring(rawName or "")
+    local changed = true
+    while changed do
+        changed = false
+        local stripped = string.gsub(s, "^%s*%b[]%s*", "")
+        if stripped ~= s then
+            s = stripped
+            changed = true
+        end
+        stripped = string.gsub(s, "^%s*%b()%s*", "")
+        if stripped ~= s then
+            s = stripped
+            changed = true
+        end
+    end
+    return s
+end
+
+local function readJson(path)
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return nil
+    end
+    local okExists, exists = pcall(isfile, path)
+    if not okExists or not exists then
+        return nil
+    end
+    local okRead, raw = pcall(readfile, path)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then
+        return nil
+    end
+    local okDec, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if okDec and type(decoded) == "table" then
+        return decoded
+    end
+    return nil
+end
+
 local function resolveGameNames()
     local fallbackClean = "Place_" .. tostring(game.PlaceId)
     if cachedGameName and cachedCleanName then
@@ -5154,16 +5194,32 @@ local function resolveGameNames()
         end
     end)
 
-    local clean = string.gsub(rawName, "[^%w_%- ]", "")
-    clean = string.gsub(clean, "%s+", "_")
-    clean = string.gsub(clean, "_+", "_")
-    clean = string.gsub(clean, "^_+", "")
-    clean = string.gsub(clean, "_+$", "")
-    if #clean == 0 then
-        clean = fallbackClean
+    local canonical = nil
+    local guardCfg = readJson(UPDATE_GUARD_PATH)
+    if type(guardCfg) == "table" and type(guardCfg.places) == "table" then
+        local placeEntry = guardCfg.places[tostring(game.PlaceId)]
+        if type(placeEntry) == "table" then
+            local cand = placeEntry.canonicalCleanName or placeEntry.cleanName
+            if type(cand) == "string" and #cand > 0 and string.sub(cand, 1, 6) ~= "Place_" then
+                canonical = cand
+            end
+        end
     end
-    if #clean > 48 then
-        clean = string.sub(clean, 1, 48)
+
+    local clean = canonical
+    if not clean then
+        clean = stripEventTitlePrefixes(rawName)
+        clean = string.gsub(clean, "[^%w_%- ]", "")
+        clean = string.gsub(clean, "%s+", "_")
+        clean = string.gsub(clean, "_+", "_")
+        clean = string.gsub(clean, "^_+", "")
+        clean = string.gsub(clean, "_+$", "")
+        if #clean == 0 then
+            clean = fallbackClean
+        end
+        if #clean > 48 then
+            clean = string.sub(clean, 1, 48)
+        end
     end
 
     cachedGameName = rawName
@@ -5218,27 +5274,6 @@ function UniversalDumper.getVersionedDumpDir(placeVersion)
     local verDir = baseDir .. "/v" .. tostring(ver)
     ensureDir(verDir)
     return verDir
-end
-
-local function readJson(path)
-    if type(isfile) ~= "function" or type(readfile) ~= "function" then
-        return nil
-    end
-    local okExists, exists = pcall(isfile, path)
-    if not okExists or not exists then
-        return nil
-    end
-    local okRead, raw = pcall(readfile, path)
-    if not okRead or type(raw) ~= "string" or #raw == 0 then
-        return nil
-    end
-    local okDec, decoded = pcall(function()
-        return HttpService:JSONDecode(raw)
-    end)
-    if okDec and type(decoded) == "table" then
-        return decoded
-    end
-    return nil
 end
 
 local function fnv1a32(str)
@@ -6820,6 +6855,13 @@ function UniversalDumper.runFullDump(onStatus, opts)
         if prevVer and prevVer ~= info.placeVersion then
             prevSig = readJson(baseDir .. "/v" .. tostring(prevVer) .. "/Signature.json")
         end
+        if type(prevSig) ~= "table" then
+            local guardCfg = readJson(UPDATE_GUARD_PATH)
+            local pEntry = type(guardCfg) == "table" and type(guardCfg.places) == "table" and guardCfg.places[tostring(info.placeId)] or nil
+            if type(pEntry) == "table" and type(pEntry.lastDumpDir) == "string" and #pEntry.lastDumpDir > 0 then
+                prevSig = readJson(pEntry.lastDumpDir .. "/Signature.json")
+            end
+        end
 
         local diffData = nil
         local changedScriptsPath = nil
@@ -7099,6 +7141,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         cfg.places[placeKey] = {
             gameName = info.gameName,
             cleanName = info.cleanName,
+            canonicalCleanName = info.cleanName,
             lastPlaceVersion = curVer,
             updatedIso = info.updatedIso,
             lastCheckedAt = os.date("%Y-%m-%d %X"),
@@ -7121,7 +7164,8 @@ function UniversalDumper.checkAndGuardUpdate(opts)
     if curVer <= 0 or not cfg.enabled or curVer <= prevVer then
         entry.lastCheckedAt = os.date("%Y-%m-%d %X")
         entry.gameName = info.gameName
-        entry.cleanName = info.cleanName
+        entry.canonicalCleanName = entry.canonicalCleanName or entry.cleanName or info.cleanName
+        entry.cleanName = entry.canonicalCleanName
         UniversalDumper.saveGuardConfig(cfg)
         if cfg.enabled == true and entry.pendingAudit == true and cfg.autoPause == true and type(opts.onUpdateDetected) == "function" then
             pcall(opts.onUpdateDetected, {

@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v8.0.2",
-    commit = "21c5ee6",
-    builtAt = "2026-12-28 10:41",
+    commit = "d58a5d6",
+    builtAt = "2026-12-28 12:20",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "d58a5d6", date = "2026-12-28", message = "fix(spts): v8.1.0 wave 1 universal tab resurrection, ghost-step anti-ban travel, and v1.38 cooldowns" },
+        { hash = "f8d5b05", date = "2026-12-28", message = "build(spts): rebuild v8.0.2 bundle from 21c5ee6" },
         { hash = "21c5ee6", date = "2026-12-28", message = "fix(spts): v8.0.2 wave 2 audit fixes for MK1-4 quests, cold-stat aura rate, and x2 hunt deferral" },
         { hash = "432801a", date = "2026-12-28", message = "chore(spts): rebuild main.lua bundle v8.0.1 (5d2cd32)" },
         { hash = "5d2cd32", date = "2026-12-28", message = "feat(spts): v8.0.1 Update 1.38 adaptation (periodic ETA filter, SkillTops, 24h rep CD, dumper canonical name)" },
         { hash = "2c05aa8", date = "2026-12-27", message = "build(spts): rebuild v8.0.0 main.lua and warnetopia bundle" },
         { hash = "51eb001", date = "2026-12-27", message = "fix(spts): v8.0.0 wave 4.1 final polish (offer f2p guard, oled layout, delta identity, fps cap, verify audit)" },
         { hash = "588a77a", date = "2026-12-27", message = "build(spts): rebuild v8.0.0 main.lua and warnetopia bundle" },
-        { hash = "aa47ebe", date = "2026-12-27", message = "feat(spts): v8.0.0 sovereign ui/ux mobile overhaul, live visualizers, and release parity" },
-        { hash = "65a673e", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 3.1" },
     },
 }
 end
@@ -5147,6 +5147,27 @@ local function stripEventTitlePrefixes(rawName)
     return s
 end
 
+local function readJson(path)
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return nil
+    end
+    local okExists, exists = pcall(isfile, path)
+    if not okExists or not exists then
+        return nil
+    end
+    local okRead, raw = pcall(readfile, path)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then
+        return nil
+    end
+    local okDec, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if okDec and type(decoded) == "table" then
+        return decoded
+    end
+    return nil
+end
+
 local function resolveGameNames()
     local fallbackClean = "Place_" .. tostring(game.PlaceId)
     if cachedGameName and cachedCleanName then
@@ -5253,27 +5274,6 @@ function UniversalDumper.getVersionedDumpDir(placeVersion)
     local verDir = baseDir .. "/v" .. tostring(ver)
     ensureDir(verDir)
     return verDir
-end
-
-local function readJson(path)
-    if type(isfile) ~= "function" or type(readfile) ~= "function" then
-        return nil
-    end
-    local okExists, exists = pcall(isfile, path)
-    if not okExists or not exists then
-        return nil
-    end
-    local okRead, raw = pcall(readfile, path)
-    if not okRead or type(raw) ~= "string" or #raw == 0 then
-        return nil
-    end
-    local okDec, decoded = pcall(function()
-        return HttpService:JSONDecode(raw)
-    end)
-    if okDec and type(decoded) == "table" then
-        return decoded
-    end
-    return nil
 end
 
 local function fnv1a32(str)
@@ -11318,6 +11318,9 @@ local DEFAULTS = {
     surv_auto_respawn = true,
     surv_auto_rejoin = true,
     surv_native_skill_tp = true,
+    surv_travel_mode = "Ghost-Step (Safe)",
+    surv_ghost_temp_unequip_weight = true,
+    surv_ghost_fly_glide = true,
     surv_private_auto_rejoin = true,
     surv_private_suppress_hops = true,
     surv_private_auto_fortress = false,
@@ -12056,6 +12059,7 @@ local cachedBoundsAt = 0
 local lastNativeSkillTpAt = 0
 local airborneFlySyncHandler = nil
 local lastAirborneFlyActive = false
+local tempWeightHandler = nil
 
 local function getSafeFloorY()
     local fpdh = tonumber(Workspace.FallenPartsDestroyHeight)
@@ -12076,7 +12080,7 @@ local function notifyAirborneFlySync(active)
     end
 end
 
-local function computeMaxNativeSkillTpRange(ms)
+local function computeMaxNativeSkillTpRange(ms, overrideWeight)
     local baseRange = 0
     if ms >= 10e6 then
         baseRange = 1850
@@ -12088,9 +12092,13 @@ local function computeMaxNativeSkillTpRange(ms)
         return 0
     end
     local eqW = 0
-    local okW, wVal = pcall(State.getServerMovementStats)
-    if okW and type(wVal) == "number" then
-        eqW = wVal
+    if type(overrideWeight) == "number" then
+        eqW = overrideWeight
+    else
+        local okW, wVal = pcall(State.getServerMovementStats)
+        if okW and type(wVal) == "number" then
+            eqW = wVal
+        end
     end
     local weightScale = 1.0
     if eqW > 0 then
@@ -12102,6 +12110,94 @@ end
 function Movement.setAirborneFlySyncHandler(fn)
     airborneFlySyncHandler = type(fn) == "function" and fn or nil
     lastAirborneFlyActive = false
+end
+
+function Movement.setTempWeightHandler(fn)
+    tempWeightHandler = type(fn) == "function" and fn or nil
+end
+
+function Movement.isEmergencyCall(opts)
+    return type(opts) == "table" and opts.emergency == true
+end
+
+local function rawCframeSnap(hrp, safeCf)
+    pcall(function()
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+        hrp.CFrame = safeCf
+    end)
+end
+
+local function pollArrival(targetPos, maxWaitSec, tol)
+    local deadline = os.clock() + (tonumber(maxWaitSec) or 0.32)
+    local arrivalTol = tonumber(tol) or 22
+    while true do
+        local curHrp = State.getHRP()
+        if curHrp and (curHrp.Position - targetPos).Magnitude <= arrivalTol then
+            return true, curHrp
+        end
+        if os.clock() >= deadline then
+            return false, curHrp
+        end
+        task.wait(0.04)
+    end
+end
+
+local function runFlyGlide(targetPos, restoreAirborne)
+    local hrp = State.getHRP()
+    local hum = State.getHumanoid()
+    if not hrp or not hum or hum.Health <= 0 then
+        return false
+    end
+    local clientData = State.getClientData()
+    local serverFlySpeed = (type(clientData) == "table" and tonumber(clientData.FlySpeed)) or 300
+    local glideSpeed = math.min(690, math.max(120, serverFlySpeed * 0.96))
+    notifyAirborneFlySync(true)
+    local bv = nil
+    local okMake = pcall(function()
+        bv = Instance.new("BodyVelocity")
+        bv.Name = "GenesisGhostGlide"
+        bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+        bv.P = 5000
+        bv.Velocity = Vector3.zero
+        bv.Parent = hrp
+    end)
+    if not okMake or not bv then
+        notifyAirborneFlySync(restoreAirborne)
+        return false
+    end
+    local startAt = os.clock()
+    local arrived = false
+    pcall(function()
+        while (os.clock() - startAt) < 1.6 do
+            if State.isDead or State.paused or State.isEvading then
+                break
+            end
+            local curHrp = State.getHRP()
+            local curHum = State.getHumanoid()
+            if not curHrp or not curHum or curHum.Health <= 0 then
+                break
+            end
+            local delta = targetPos - curHrp.Position
+            local rem = delta.Magnitude
+            if rem <= 16 then
+                arrived = true
+                break
+            end
+            bv.Velocity = (delta / rem) * glideSpeed
+            task.wait(0.04)
+        end
+    end)
+    pcall(function()
+        bv.Velocity = Vector3.zero
+        bv:Destroy()
+    end)
+    notifyAirborneFlySync(restoreAirborne)
+    local endHrp = State.getHRP()
+    if endHrp and (endHrp.Position - targetPos).Magnitude <= 22 then
+        arrived = true
+    end
+    return arrived
 end
 
 -- --- Noclip Management ---
@@ -12313,47 +12409,143 @@ function Movement.tpTo(targetCFrame, opts)
     end
 
     local dist = (hrp.Position - safeCf.Position).Magnitude
-    local now = os.clock()
-    local ms = State.getStat("MS")
-    local maxNativeRange = computeMaxNativeSkillTpRange(ms)
-    local nativeCd = State.hasFastSkillSpeed() and 0.45 or 0.95
-    local canNativeTp = Config.get("surv_native_skill_tp") == true
-        and type(opts) == "table"
-        and opts.allowNativeSkillTp == true
-        and dist >= 80
-        and maxNativeRange > 0
-        and dist <= maxNativeRange
-        and ms >= 100e3
-        and State.getStat("MainQuestNo") >= 9
-        and not State.isSoulAttacking
-        and not State.isKillingIntentActive
-        and (now - lastNativeSkillTpAt) >= nativeCd
-
-    if canNativeTp then
-        lastNativeSkillTpAt = now
-        local tpPayload = useSky
-            and { "Skill_Teleport", safeCf.Position, true }
-            or { "Skill_Teleport", safeCf.Position }
-        State.fireRemote(tpPayload, { priority = true })
-        if opts.nonBlocking ~= true then
-            task.wait(0.06)
-        end
-        local curHrp = State.getHRP()
-        if curHrp and (curHrp.Position - safeCf.Position).Magnitude > 18 then
-            pcall(function()
-                curHrp.AssemblyLinearVelocity = Vector3.zero
-                curHrp.AssemblyAngularVelocity = Vector3.zero
-                curHrp.CFrame = safeCf
-            end)
-        end
+    local isEmergency = Movement.isEmergencyCall(opts)
+    if isEmergency then
+        rawCframeSnap(hrp, safeCf)
+        State.recordTravelMetric("emergency_cframe", dist)
         return true
     end
 
-    pcall(function()
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.AssemblyAngularVelocity = Vector3.zero
-        hrp.CFrame = safeCf
-    end)
+    local useGhostStep = Config.get("surv_travel_mode") ~= "Instant (Fast)"
+        and Config.get("surv_native_skill_tp") == true
+        and (type(opts) ~= "table" or opts.allowNativeSkillTp ~= false)
+    local nonBlocking = type(opts) == "table" and opts.nonBlocking == true
+    local ghostAttempted = false
+
+    if useGhostStep then
+        local ms = State.getStat("MS")
+        local nativeCd = State.hasFastSkillSpeed() and 0.50 or 1.00
+        local unlockedNativeTp = ms >= 100e3
+            and State.getStat("MainQuestNo") >= 9
+            and not State.isSoulAttacking
+            and not State.isKillingIntentActive
+
+        if unlockedNativeTp and dist >= 80 then
+            local eqW = 0
+            local okW, wVal = pcall(State.getServerMovementStats)
+            if okW and type(wVal) == "number" then
+                eqW = wVal
+            end
+            local maxNativeRange = computeMaxNativeSkillTpRange(ms, eqW)
+            local unequippedTemp = false
+            local prevW = eqW
+            if (not nonBlocking)
+                and dist > maxNativeRange
+                and eqW > 0
+                and Config.get("surv_ghost_temp_unequip_weight") == true
+                and type(tempWeightHandler) == "function"
+            then
+                local okTmp = pcall(tempWeightHandler, 0)
+                if okTmp then
+                    unequippedTemp = true
+                    task.wait(0.08)
+                    maxNativeRange = computeMaxNativeSkillTpRange(ms, 0)
+                end
+            end
+
+            if maxNativeRange > 0 then
+                ghostAttempted = true
+                local maxHops = nonBlocking and 1 or 3
+                pcall(function()
+                    for hop = 1, maxHops do
+                        local curHrp = State.getHRP()
+                        if not curHrp then
+                            break
+                        end
+                        local remDist = (curHrp.Position - safeCf.Position).Magnitude
+                        if remDist <= 22 then
+                            break
+                        end
+                        local cdRem = nativeCd - (os.clock() - lastNativeSkillTpAt)
+                        if cdRem > 0 then
+                            if nonBlocking then
+                                break
+                            end
+                            if hop == 1 and cdRem > 0.55 then
+                                break
+                            end
+                            task.wait(cdRem)
+                        end
+                        local hopDist = math.min(remDist, maxNativeRange)
+                        if hopDist <= 0 then
+                            break
+                        end
+                        local hopPos = (remDist <= maxNativeRange)
+                            and safeCf.Position
+                            or (curHrp.Position + (safeCf.Position - curHrp.Position).Unit * hopDist)
+                        lastNativeSkillTpAt = os.clock()
+                        local tpPayload = useSky
+                            and { "Skill_Teleport", hopPos, true }
+                            or { "Skill_Teleport", hopPos }
+                        State.fireRemote(tpPayload, { priority = true })
+                        if nonBlocking then
+                            State.recordTravelMetric("native_tp", hopDist)
+                            break
+                        end
+                        local arrived = pollArrival(hopPos, 0.32, 22)
+                        if arrived then
+                            State.recordTravelMetric("native_tp", hopDist)
+                        else
+                            break
+                        end
+                    end
+                end)
+            end
+
+            if unequippedTemp and type(tempWeightHandler) == "function" then
+                pcall(tempWeightHandler, prevW)
+            end
+
+            local postTpHrp = State.getHRP()
+            if postTpHrp and (postTpHrp.Position - safeCf.Position).Magnitude <= 22 then
+                return true
+            end
+        end
+
+        local curHrp = State.getHRP()
+        local remDist = curHrp and (curHrp.Position - safeCf.Position).Magnitude or dist
+        if (not nonBlocking)
+            and remDist >= 35
+            and remDist <= 750
+            and Config.get("surv_ghost_fly_glide") == true
+            and Registry.getUnlockedSkills().Fly == true
+            and (type(opts) ~= "table" or opts.allowFlyGlide ~= false)
+        then
+            ghostAttempted = true
+            local glideOk = runFlyGlide(safeCf.Position, useSky)
+            local afterHrp = State.getHRP()
+            local afterDist = afterHrp and (afterHrp.Position - safeCf.Position).Magnitude or remDist
+            if glideOk or afterDist < (remDist - 12) then
+                State.recordTravelMetric("fly_glide", math.max(0, remDist - afterDist))
+            end
+            if afterHrp and afterDist <= 22 then
+                return true
+            end
+        end
+    end
+
+    local finalHrp = State.getHRP()
+    if not finalHrp then
+        return false
+    end
+    local finalDist = (finalHrp.Position - safeCf.Position).Magnitude
+    if ghostAttempted and finalDist <= 22 then
+        return true
+    end
+    if finalDist > 0.5 then
+        rawCframeSnap(finalHrp, safeCf)
+        State.recordTravelMetric("raw_cframe", finalDist)
+    end
     return true
 end
 
@@ -12367,9 +12559,10 @@ function Movement.hoverAbove(pos, height)
     return Movement.tpTo(CFrame.new(hoverPos), { skyPlatform = true })
 end
 
-function Movement.tpToSkyPerch()
+function Movement.tpToSkyPerch(opts)
     Movement.setNoclip(false)
-    return Movement.tpTo(CFrame.new(Movement.getSkyPerchPos()), { skyPlatform = true })
+    local isEmergency = (type(opts) == "table" and opts.emergency == true) or (opts == nil)
+    return Movement.tpTo(CFrame.new(Movement.getSkyPerchPos()), { skyPlatform = true, emergency = isEmergency })
 end
 
 function Movement.isAtSkyPerch(tol)
@@ -12380,13 +12573,14 @@ function Movement.isAtSkyPerch(tol)
     return (hrp.Position - Movement.getSkyPerchPos()).Magnitude <= (tonumber(tol) or 80)
 end
 
-function Movement.tpToSafeZone()
+function Movement.tpToSafeZone(opts)
     Movement.setNoclip(false)
+    local isEmergency = (type(opts) == "table" and opts.emergency == true) or (opts == nil)
     local sz = Registry.getSafeZonePart()
     if sz and sz:IsA("BasePart") then
-        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false })
+        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false, emergency = isEmergency })
     end
-    return Movement.tpToSkyPerch()
+    return Movement.tpToSkyPerch({ emergency = isEmergency })
 end
 
 function Movement.tpToOutsideSafeZone()
@@ -12418,7 +12612,7 @@ function Movement.recoverFromFling()
             hum.PlatformStand = false
             hum:ChangeState(Enum.HumanoidStateType.GettingUp)
         end)
-        Movement.tpToSkyPerch()
+        Movement.tpToSkyPerch({ emergency = true })
         return true
     end
     return false
@@ -12465,6 +12659,7 @@ function Movement.cleanup()
     lastNativeSkillTpAt = 0
     notifyAirborneFlySync(false)
     airborneFlySyncHandler = nil
+    tempWeightHandler = nil
     if skyPad then
         pcall(function()
             skyPad:Destroy()
@@ -13921,12 +14116,12 @@ local SKILL_BASE_COOLDOWNS = {
     PoisonBubble = 1.02,
     Hellfire = 1.05,
     SoulReap = 1.05,
-    KillingIntent = 0.25,
+    KillingIntent = 0.20,
     Special = 2.0,
-    SoulAttack = 0.52,
-    SpherePunch = 0.78,
-    BulletPunch = 0.52,
-    Punch = 0.52,
+    SoulAttack = 1.00,
+    SpherePunch = 1.00,
+    BulletPunch = 0.505,
+    Punch = 0.505,
 }
 
 function Registry.getSkillCooldown(skillName)
@@ -18613,6 +18808,13 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     if myChar and myChar:FindFirstChildOfClass("ForceField") then
         return 0, false
     end
+    if Config.get("surv_travel_mode") ~= "Instant (Fast)" then
+        local antiBan = State.getAntiBanTelemetry()
+        local lastRawAt = tonumber(antiBan and antiBan.lastRawCframeAt) or 0
+        if lastRawAt > 0 and (os.clock() - lastRawAt) < 0.18 then
+            return 0, false
+        end
+    end
     local engagedNow = os.clock()
     if Config.get("cb_predictive_combat") == true and type(liveMobs) == "table" and #liveMobs > 0 then
         local hasFresh = false
@@ -18954,12 +19156,18 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     then
         if posMode == "Melee Dip" and skillsFired == 0 and (not DodgeService.isMobBlinking()) and myHrp then
             Movement.tpTo(CFrame.new(targetPart.Position + Vector3.new(0, 4, 3)), { skyPlatform = true })
+            myHrp = State.getHRP()
+            mobDist = (myHrp and targetPart and targetPart.Parent) and (myHrp.Position - targetPart.Position).Magnitude or 999
         end
-        local nextHand = (punchHand == "Left") and "Right" or "Left"
-        if fireCombatSkillRemote({ "Skill_Punch", nextHand }) then
-            punchHand = nextHand
-            markSkillUsed("Punch")
-            skillsFired = skillsFired + 1
+        if mobDist <= 13 then
+            local nextHand = (punchHand == "Left") and "Right" or "Left"
+            if fireCombatSkillRemote({ "Skill_Punch", nextHand }) then
+                punchHand = nextHand
+                markSkillUsed("Punch")
+                skillsFired = skillsFired + 1
+            end
+        else
+            State.recordPunchReachBlocked()
         end
     end
     return skillsFired, (skillsFired == 0 and hazardVetoed)
@@ -21797,7 +22005,7 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
     if type(Movement.clampToWorldBounds) == "function" then
         evadeCf = Movement.clampToWorldBounds(evadeCf)
     end
-    Movement.tpTo(evadeCf, { skyPlatform = true })
+    Movement.tpTo(evadeCf, { skyPlatform = true, emergency = true })
 end
 
 local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
@@ -21842,7 +22050,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
             })
         end
         if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
         end
     else
         if threatPart then
@@ -21851,7 +22059,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
         if wantHop then
             savedReturnCFrame = nil
             if not Movement.isAtSkyPerch(80) then
-                Movement.tpToSkyPerch()
+                Movement.tpToSkyPerch({ emergency = true })
             end
         end
         dodgeReturnAt = math.min(dodgeHardCapAt, math.max(dodgeReturnAt, now + returnDelay * 0.5))
@@ -22426,7 +22634,7 @@ local function handleRemoteClientEvent(...)
             end
             if maxHp > 0 and dmgAmt > maxHp * 0.15 then
                 if State.getHpPercent() <= 35 then
-                    Movement.tpToSkyPerch()
+                    Movement.tpToSkyPerch({ emergency = true })
                 else
                     triggerMobMicroBlink(myHrp.Position, "ReflectDamage", true)
                 end
@@ -22716,7 +22924,7 @@ local function bindCharacterHealth(char)
         if hasDmgMob and (not hasNearbyNonAllyPlayer(myHrp.Position, 650)) then
             remoteBindState.lastMobName = tostring(dmgMobName or "Mob")
             if hpPctNow <= 35 then
-                Movement.tpToSkyPerch()
+                Movement.tpToSkyPerch({ emergency = true })
             else
                 triggerMobMicroBlink(myHrp.Position, "MobBurst", false)
             end
@@ -22747,7 +22955,7 @@ local function bindCharacterHealth(char)
                 Watcher.recordAction("DODGE", preWarpReason)
             end
             if hpPctNow <= 35 then
-                Movement.tpToSkyPerch()
+                Movement.tpToSkyPerch({ emergency = true })
             else
                 triggerMobMicroBlink(myHrp.Position, preWarpReason, false)
             end
@@ -22852,7 +23060,7 @@ function DodgeService.step()
             return false
         end
         if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
         end
         return true
     end
@@ -22883,7 +23091,7 @@ function DodgeService.step()
             if now < dodgeHardCapAt then
                 dodgeReturnAt = math.min(dodgeHardCapAt, now + 0.35)
                 if not Movement.isAtSkyPerch(80) then
-                    Movement.tpToSkyPerch()
+                    Movement.tpToSkyPerch({ emergency = true })
                 end
                 return true
             end
@@ -22897,7 +23105,7 @@ function DodgeService.step()
                 State.uiDodgeHopReason = "UI Dodge Spot Camped"
             else
                 if not Movement.isAtSkyPerch(80) then
-                    Movement.tpToSkyPerch()
+                    Movement.tpToSkyPerch({ emergency = true })
                 end
                 if type(campHoldHandler) == "function" then
                     pcall(campHoldHandler, 6.0, State.isDeltaKeyLocked() and "UI Dodge Key-Lock Sky Hold" or "UI Dodge Camp Hold")
@@ -22910,7 +23118,7 @@ function DodgeService.step()
         savedReturnCFrame = nil
         trackedThreatPart = nil
         if retCf then
-            Movement.tpTo(retCf, { skyPlatform = true })
+            Movement.tpTo(retCf, { skyPlatform = true, allowNativeSkillTp = true })
         end
         return false
     end
@@ -29690,16 +29898,19 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
     local isHoverStance = tostring(Config.get("rep_position_mode") or "Auto") == "Hover Above"
         or State.combatStance == "Hover Above"
     if skillsFired < MAX_SKILLS_PER_TICK
-        and dist <= 16
         and unlocked.Punch
         and (not isHoverStance)
         and (not soulAttacking)
         and (not State.isSoulAttacking)
         and isSkillReady("Punch")
     then
-        punchHand = (punchHand == "Left") and "Right" or "Left"
-        if firePvpRemote({ "Skill_Punch", punchHand }, false) then
-            markSkillUsed("Punch")
+        if dist <= 13 then
+            punchHand = (punchHand == "Left") and "Right" or "Left"
+            if firePvpRemote({ "Skill_Punch", punchHand }, false) then
+                markSkillUsed("Punch")
+            end
+        else
+            State.recordPunchReachBlocked()
         end
     end
 end
@@ -30693,6 +30904,17 @@ function TrainService.ensureWarnWatcher()
     if type(tsState.syncAirborneFly) == "function" then
         Movement.setAirborneFlySyncHandler(tsState.syncAirborneFly)
     end
+    if type(tsState.tempWeightSwitch) ~= "function" then
+        tsState.tempWeightSwitch = function(targetTier)
+            local target = math.max(0, math.floor(tonumber(targetTier) or 0))
+            local curWeight = select(1, State.getServerMovementStats())
+            if curWeight == target then
+                return true
+            end
+            return State.fireRemote({ "EquipWeight_Request", target }, { priority = true })
+        end
+    end
+    Movement.setTempWeightHandler(tsState.tempWeightSwitch)
     if tsState.warnConn then
         return
     end
@@ -31860,7 +32082,7 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
     if isHpRetreat == true then
         State.setActiveTrainStats("FS", nil)
         if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
         end
         if State.isDumbbellMobSync == true or TrainService.shouldCombatDumbbellFallback() then
             TrainService.ensureCombatDumbbellNonBlocking()
@@ -31897,7 +32119,7 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
 
     if spot == "Sky Perch (In-Bounds)" then
         if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
         end
         TrainService.ensureCombatDumbbellNonBlocking()
         TrainService.syncActiveTrainMetadata("FS", nil)
@@ -32235,7 +32457,7 @@ local function trainBT()
                     State.setDoing(tierLabel .. " (" .. baseArea.label .. ")", "Train BT")
                 else
                     if not Movement.isAtSkyPerch(80) then
-                        Movement.tpToSkyPerch()
+                        Movement.tpToSkyPerch({ emergency = true })
                     end
                     State.setCurrentZone("Sky Perch (BT Regen)")
                     State.setDoing(tierLabel .. " (Sky Perch Regen)", "Train BT")
@@ -32526,7 +32748,7 @@ function TrainService.stepSafeHpRegenTrain()
     elseif stat == "MS" or stat == "JF" then
         if Movement.isInSafeZone() then
             if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
-                Movement.tpToSkyPerch()
+                Movement.tpToSkyPerch({ emergency = true })
             else
                 Movement.tpToOutsideSafeZone()
             end
@@ -32995,7 +33217,7 @@ function TrainService.triggerServerHop(reason, opts)
     Watcher.recordAction("HOP", label .. " triggered")
     notify("Server Hop", label .. ": scanning servers...", 4, "shield-alert")
     if opts.isCrowdHop ~= true and not State.isDead and not Movement.isAtSkyPerch(80) then
-        Movement.tpToSkyPerch()
+        Movement.tpToSkyPerch({ emergency = true })
     end
 
     task.spawn(function()
@@ -33172,7 +33394,7 @@ end
 function TrainService.panicSafeZone()
     Config.set("pause_all", true)
     State.setPaused(true)
-    Movement.tpToSafeZone()
+    Movement.tpToSafeZone({ emergency = true })
     State.setDoing("Panic SafeZone (Paused)", "Panic")
     Watcher.recordAction("PANIC", "Emergency Panic SafeZone triggered")
     notify("Panic SafeZone", "Automation paused & warped to SafeZone", 3, "shield")
@@ -33301,14 +33523,14 @@ local function checkProximityThreat()
                                 proxWaitStartedAt = 0
                             else
                                 if not Movement.isAtSkyPerch(80) then
-                                    Movement.tpToSkyPerch()
+                                    Movement.tpToSkyPerch({ emergency = true })
                                 end
                                 proxDodgeUntil = os.clock() + 4.0
                                 if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                             end
                         else
                             Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> Sky Perch (In-Bounds)", prof.tag, plr.Name, dist))
-                            Movement.tpToSkyPerch()
+                            Movement.tpToSkyPerch({ emergency = true })
                             proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                             if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                         end
@@ -33960,7 +34182,7 @@ local function checkKillLogThreat()
             evadeState.reason = "KillLogThreat"
             evadeState.killLogUntil = now + 8.0
             State.isEvading = true
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
             State.setDoing("Evading KillLog Threat", "Evade")
             Watcher.recordAction("THREAT", "KillLog threat evade: " .. detail)
             notify("Threat Alert", "Evading (" .. detail .. ")", 4)
@@ -34119,14 +34341,14 @@ function TrainService.stepSurvival()
                     })
                     if hopped ~= true then
                         if not Movement.isAtSkyPerch(80) then
-                            Movement.tpToSkyPerch()
+                            Movement.tpToSkyPerch({ emergency = true })
                         end
                         proxDodgeUntil = os.clock() + 4.0
                         if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                     end
                 else
                     if not Movement.isAtSkyPerch(80) then
-                        Movement.tpToSkyPerch()
+                        Movement.tpToSkyPerch({ emergency = true })
                     end
                     proxDodgeUntil = os.clock() + 4.0
                     if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
@@ -34161,7 +34383,7 @@ function TrainService.stepSurvival()
     State.isProxDodgeActive = proxDodgeUntil > 0 and nowSurv < proxDodgeUntil
     if activeHopHold then
         if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
         end
         State.setDoing("Server Hopping (Instant)", "Evade")
         return true
@@ -34187,7 +34409,7 @@ function TrainService.stepSurvival()
         State.uiDodgeHopReason = nil
         State.isUltraInstinctDodging = false
         if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
         end
         local hopped = TrainService.triggerServerHop(hopReason, {
             isCrowdHop = false,
@@ -34210,7 +34432,7 @@ function TrainService.stepSurvival()
         local isFarmHold = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
         if nowProx < proxDodgeUntil then
             if not Movement.isAtSkyPerch(80) then
-                Movement.tpToSkyPerch()
+                Movement.tpToSkyPerch({ emergency = true })
             end
             State.setDoing("Proximity Dodge Hold", "Evade")
             return true
@@ -34235,7 +34457,7 @@ function TrainService.stepSurvival()
                         proxDodgeUntil = nowProx + 6.0
                         proxWaitStartedAt = nowProx
                         if not Movement.isAtSkyPerch(80) then
-                            Movement.tpToSkyPerch()
+                            Movement.tpToSkyPerch({ emergency = true })
                         end
                         State.setDoing("Key-Lock Sky Hold (" .. camperName .. ")", "Evade")
                         return true
@@ -34300,7 +34522,7 @@ function TrainService.stepSurvival()
             evadeState.lowHpUntil = os.clock() + 12.0
             State.isEvading = true
             if not Movement.isAtSkyPerch(80) then
-                Movement.tpToSkyPerch()
+                Movement.tpToSkyPerch({ emergency = true })
             end
             State.setDoing("Evading Low HP (" .. tostring(math.floor(hpPct)) .. "%)", "Evade")
             Watcher.recordAction("EVADE", "Low HP evade triggered at " .. tostring(math.floor(hpPct)) .. "%")
@@ -34669,6 +34891,7 @@ function TrainService.destroy()
         tsState.staffAddedConn = nil
     end
     Movement.setAirborneFlySyncHandler(nil)
+    Movement.setTempWeightHandler(nil)
     tsState.flySyncManaged = false
     tsState.lastSyncedFlyVal = nil
     tsState.staffRetryAt = {}
@@ -35854,6 +36077,15 @@ local actionLockState = {
 }
 local cachedRankInfo = nil
 local lastGuiFallbackAt = 0
+local antiBanStats = {
+    nativeTpCount = 0,
+    flyGlideCount = 0,
+    rawCframeCount = 0,
+    emergencyCframeCount = 0,
+    punchReachBlockedCount = 0,
+    maxRawCframeStuds = 0,
+    lastRawCframeAt = 0,
+}
 local cachedGuiStats = {}
 local mirroredData = {}
 local mirroredSkins = {}
@@ -37626,6 +37858,56 @@ function State.recordMobDodge()
     State.mobDodgeCount = State.mobDodgeCount + 1
 end
 
+function State.recordTravelMetric(kind, distStuds)
+    local d = math.max(0, tonumber(distStuds) or 0)
+    if kind == "native_tp" then
+        antiBanStats.nativeTpCount = antiBanStats.nativeTpCount + 1
+    elseif kind == "fly_glide" then
+        antiBanStats.flyGlideCount = antiBanStats.flyGlideCount + 1
+    elseif kind == "raw_cframe" then
+        antiBanStats.rawCframeCount = antiBanStats.rawCframeCount + 1
+        antiBanStats.lastRawCframeAt = os.clock()
+        if d > antiBanStats.maxRawCframeStuds then
+            antiBanStats.maxRawCframeStuds = d
+        end
+    elseif kind == "emergency_cframe" then
+        antiBanStats.emergencyCframeCount = antiBanStats.emergencyCframeCount + 1
+        antiBanStats.lastRawCframeAt = os.clock()
+        if d > antiBanStats.maxRawCframeStuds then
+            antiBanStats.maxRawCframeStuds = d
+        end
+    end
+end
+
+function State.recordPunchReachBlocked()
+    antiBanStats.punchReachBlockedCount = antiBanStats.punchReachBlockedCount + 1
+end
+
+function State.getAntiBanTelemetry()
+    local ghostTotal = antiBanStats.nativeTpCount + antiBanStats.flyGlideCount
+    local rawTotal = antiBanStats.rawCframeCount
+    local denom = ghostTotal + rawTotal
+    local ghostRatioPct = denom > 0 and (math.floor((ghostTotal / denom) * 1000 + 0.5) / 10) or 100.0
+    local maxRaw = math.floor(antiBanStats.maxRawCframeStuds * 10 + 0.5) / 10
+    local watchlistRisk = "SAFE"
+    if rawTotal >= 5 and (ghostRatioPct < 50 or maxRaw > 1000) then
+        watchlistRisk = "ELEVATED"
+    elseif rawTotal > 0 and (ghostRatioPct < 85 or maxRaw > 600) then
+        watchlistRisk = "LOW"
+    end
+    return {
+        nativeTpCount = antiBanStats.nativeTpCount,
+        flyGlideCount = antiBanStats.flyGlideCount,
+        rawCframeCount = antiBanStats.rawCframeCount,
+        emergencyCframeCount = antiBanStats.emergencyCframeCount,
+        punchReachBlockedCount = antiBanStats.punchReachBlockedCount,
+        maxRawCframeStuds = maxRaw,
+        lastRawCframeAt = antiBanStats.lastRawCframeAt,
+        ghostRatioPct = ghostRatioPct,
+        watchlistRisk = watchlistRisk,
+    }
+end
+
 function State.recordDeath(isDeathTrain)
     State.deaths = State.deaths + 1
     if not isDeathTrain then
@@ -38329,6 +38611,15 @@ function State.init()
     State.proxDodgeCount = 0
     State.uiDodgeCount = 0
     State.mobDodgeCount = 0
+    antiBanStats = {
+        nativeTpCount = 0,
+        flyGlideCount = 0,
+        rawCframeCount = 0,
+        emergencyCframeCount = 0,
+        punchReachBlockedCount = 0,
+        maxRawCframeStuds = 0,
+        lastRawCframeAt = 0,
+    }
     State.loadVisitedServers()
     deathTimestamps = {}
     remoteCooldowns = {}
@@ -38458,6 +38749,15 @@ function State.destroy()
     powerIntelCache.boardCounts = { tp = 0, fs = 0, bt = 0, pp = 0 }
     powerIntelCache.lbRefreshedAt = 0
     powerIntelCache.lbCount = 0
+    antiBanStats = {
+        nativeTpCount = 0,
+        flyGlideCount = 0,
+        rawCframeCount = 0,
+        emergencyCframeCount = 0,
+        punchReachBlockedCount = 0,
+        maxRawCframeStuds = 0,
+        lastRawCframeAt = 0,
+    }
     State.resetRollingSamples()
 end
 
@@ -43588,6 +43888,7 @@ local function bindServices(hub)
         return {
             uiVisible = type(hub.isVisible) == "function" and hub:isVisible() or false,
             uiRefresh = UI.getRefreshHealth(),
+            universalAlive = UI.universalCtrl ~= nil,
             perf = PerfService.getStats(),
         }
     end)
@@ -43664,6 +43965,10 @@ local function attachUniversalTab(hub, ctx)
         if univCtrl and type(univCtrl.setAutoRejoin) == "function" then
             pcall(univCtrl.setAutoRejoin, Config.get("surv_auto_rejoin") == true)
         end
+    else
+        Watcher.recordAction("UI_ERR", "UniversalTab: " .. tostring(univCtrl))
+        Watcher.recordRuntimeError("universal_tab", univCtrl)
+        pcall(hub.notify, hub, "Universal Tab Error", tostring(univCtrl), 6, "alert-triangle")
     end
 end
 
@@ -46406,6 +46711,7 @@ function Watcher.dumpNow()
         blitzYield = blitzYield,
         nextZoneReadiness = nextZoneReadiness,
         combatPhase5 = combatPhase5,
+        antiBan = State.getAntiBanTelemetry(),
         perfStats = perfStats,
         killLogSummary = {
             available = KillLogService.isAvailable(),
@@ -46737,9 +47043,12 @@ function Watcher.runSelfTest(services)
 
     local uiVisible = true
     local uiRefresh = nil
+    local perfMeta = nil
+    local isFallbackHub = false
     if type(perfMetaProvider) == "function" then
         local okMeta, meta = pcall(perfMetaProvider)
         if okMeta and type(meta) == "table" then
+            perfMeta = meta
             uiVisible = meta.uiVisible == true
             if type(meta.uiRefresh) == "table" then
                 uiRefresh = meta.uiRefresh
@@ -46751,6 +47060,7 @@ function Watcher.runSelfTest(services)
         local okChrome, chrome = pcall(svc.getChromeDiagnostics)
         if okChrome and type(chrome) == "table" then
             if chrome.isFallback == true then
+                isFallbackHub = true
                 record("UI.ChromeSanity", true, { skipped = "fallback_hub", uiVisible = uiVisible })
             else
                 local rimOk = (not uiVisible) or (chrome.goldRimVisible == true)
@@ -46777,6 +47087,11 @@ function Watcher.runSelfTest(services)
         local rfHasErr = uiRefresh.lastErr ~= nil
         local rfOk = (not rfHasErr) and ((not uiVisible) or rfCount > 0)
         record("UI.RefreshAlive", rfOk, uiRefresh)
+    end
+    if not isFallbackHub and type(perfMeta) == "table" then
+        record("UI.UniversalAlive", perfMeta.universalAlive == true, {
+            universalAlive = perfMeta.universalAlive == true,
+        })
     end
 
     local elapsedSec = math.max(0, os.clock() - (State.startedAt or os.clock()))
