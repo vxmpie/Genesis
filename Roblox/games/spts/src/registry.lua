@@ -2442,7 +2442,45 @@ function Registry.estimateStatRatePerSec(statCode)
     end
     local mult = math.max(1, tonumber(State.getMultiplier(stat)) or 1)
     local x2Mult = (Registry.detectWeekendStatsStatus() == "Active (x2)") and 2 or 1
-    return math.max(1, curGive * mult * x2Mult), "estimated"
+    local fullFieldMap = {
+        FS = "FistStrength",
+        BT = "BodyToughness",
+        PP = "PsychicPower",
+        MS = "MovementSpeed",
+        JF = "JumpForce",
+    }
+    local fullField = fullFieldMap[stat] or stat
+    local passPct = 0
+    local bestAuraPct = 0
+    local data = State.getClientData()
+    if type(data) == "table" then
+        if type(data.PassiveBonus) == "table" then
+            passPct = tonumber(data.PassiveBonus[fullField] or data.PassiveBonus[stat]) or 0
+        end
+        local itemCfg = Registry.getItemConfig()
+        local itemsMeta = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+        if type(data.Items) == "table" and itemsMeta then
+            for itemId, qty in pairs(data.Items) do
+                if (tonumber(qty) or 0) > 0 then
+                    local meta = itemsMeta[itemId] or itemsMeta[tostring(itemId)]
+                    if type(meta) == "table" and meta.Type == "Aura" then
+                        local bonusTbl = (type(meta.Stats) == "table" and meta.Stats)
+                            or (type(meta.PassiveBonus) == "table" and meta.PassiveBonus)
+                            or (type(meta.Bonus) == "table" and meta.Bonus)
+                            or nil
+                        if bonusTbl then
+                            local auraPct = tonumber(bonusTbl[fullField] or bonusTbl[stat]) or 0
+                            if auraPct > bestAuraPct then
+                                bestAuraPct = auraPct
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 25.0)
+    return math.max(1, curGive * mult * x2Mult * gearMult), "estimated"
 end
 
 function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)

@@ -1323,30 +1323,28 @@ local function isMobQuestHintText(txt)
 end
 
 function CombatService.getQuestMobZoneId()
+    local zones = Registry.getMonsterZones()
     local qInfo = Registry.getQuestInfo()
     local nextNo = State.getStat("MainQuestNo") + 1
     local q = type(qInfo) == "table" and (qInfo[nextNo] or qInfo[tostring(nextNo)]) or nil
-    if type(q) ~= "table" then
-        return nil
-    end
-    local reqs = Registry.parseMainQuestReqs(q)
-    if #reqs == 0 then
-        return nil
-    end
-    local zones = Registry.getMonsterZones()
-    for _, r in ipairs(reqs) do
-        if r.kind == "extra" and not r.met then
-            local kLower = string.lower(tostring(r.key or ""))
-            local hLower = string.lower(tostring(r.headerTxt or ""))
-            local combined = kLower .. " " .. hLower
-            for _, z in ipairs(zones) do
-                local zLower = string.lower(tostring(z.name or ""))
-                if (#zLower > 0) and (string.find(zLower, kLower, 1, true) or string.find(kLower, zLower, 1, true) or string.find(hLower, zLower, 1, true)) then
-                    return z.id
+    if type(q) == "table" then
+        local reqs = Registry.parseMainQuestReqs(q)
+        if #reqs > 0 then
+            for _, r in ipairs(reqs) do
+                if r.kind == "extra" and not r.met then
+                    local kLower = string.lower(tostring(r.key or ""))
+                    local hLower = string.lower(tostring(r.headerTxt or ""))
+                    local combined = kLower .. " " .. hLower
+                    for _, z in ipairs(zones) do
+                        local zLower = string.lower(tostring(z.name or ""))
+                        if (#zLower > 0) and (string.find(zLower, kLower, 1, true) or string.find(kLower, zLower, 1, true) or string.find(hLower, zLower, 1, true)) then
+                            return z.id
+                        end
+                    end
+                    if #zones > 0 and (not isNonMobQuestText(combined)) and isMobQuestHintText(combined) then
+                        return zones[1].id
+                    end
                 end
-            end
-            if #zones > 0 and (not isNonMobQuestText(combined)) and isMobQuestHintText(combined) then
-                return zones[1].id
             end
         end
     end
@@ -4879,6 +4877,7 @@ function CombatService.step()
     if Config.get("cb_hunt_index_enabled") == true
         and Config.get("cb_enabled") ~= true
         and Config.get("tr_enabled") == true
+        and Config.get("tr_weekend_x2_pivot") == true
     then
         local snap = Registry.getLiveEventsSnapshot and Registry.getLiveEventsSnapshot() or nil
         if snap and snap.weekendStatus == "Active (x2)" then

@@ -2605,6 +2605,10 @@ function State.init()
         updatedAt = 0,
         loaded = false,
         passes = {},
+        rows = {},
+        sells = {},
+        offers = {},
+        lastOfferAt = 0,
     }
     State.captureBaseline()
 
