@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,9 @@ SPTS_BUILD_PY = ROBLOX_ROOT / "games" / "spts" / "build.py"
 SPTS_STRESS_PY = ROBLOX_ROOT / "games" / "spts" / "tests" / "stress_test.py"
 PULL_AUDIT_PY = ROBLOX_ROOT / "tools" / "pull_and_audit.py"
 SELF_PY = Path(__file__).resolve()
+E2E_HISTORY_JSONL = DASHBOARD_DIR / "data" / "e2e_history.jsonl"
+BRIDGE_BENCHMARK_MD = Path(r"G:\My Drive\AGY-Bridge\General\Genesis\00_STATE\E2E_BENCHMARK_LATEST.md")
+LIVE_SPTS_DIAG_FALLBACK = Path(r"G:\My Drive\AGY-Bridge\General\Genesis\01_LIVE_SPTS\spts_diag.json")
 
 DEFAULT_ADB_BIN = Path(r"C:\Program Files\Netease\MuMuPlayer\nx_main\adb.exe")
 DEFAULT_ADB_SERIAL = "127.0.0.1:16416"
@@ -146,6 +150,125 @@ def _extract_summary_line(output: str) -> str:
     return lines[-1][:140]
 
 
+def _get_git_commit_short() -> str:
+    try:
+        proc = _run_subprocess(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT, timeout=10)
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except Exception:
+        pass
+    return "unknown"
+
+
+def _extract_live_perf(diag: dict[str, Any] | None) -> tuple[float | None, float | None]:
+    if not isinstance(diag, dict):
+        return None, None
+    perf = diag.get("perf")
+    if not isinstance(perf, dict):
+        return None, None
+    raw_fps = perf.get("fps")
+    raw_ram = perf.get("ramMB")
+    fps = round(float(raw_fps), 2) if isinstance(raw_fps, (int, float)) else None
+    ram_mb = round(float(raw_ram), 1) if isinstance(raw_ram, (int, float)) else None
+    return fps, ram_mb
+
+
+def _read_previous_ledger_entry(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        lines = [ln.strip() for ln in path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+        if not lines:
+            return None
+        parsed = json.loads(lines[-1])
+        return parsed if isinstance(parsed, dict) else None
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+
+
+def _fmt_delta(cur: float | None, prev: float | None, unit: str = "") -> str:
+    if cur is None or prev is None:
+        return "n/a"
+    diff = cur - prev
+    sign = "+" if diff >= 0 else ""
+    return f"{sign}{diff:.2f}{unit}"
+
+
+def _write_benchmark_ledger(
+    results: list[CheckResult],
+    duration_sec: float,
+    live_fps: float | None,
+    live_ram_mb: float | None,
+    history_path: Path = E2E_HISTORY_JSONL,
+    markdown_path: Path = BRIDGE_BENCHMARK_MD,
+) -> dict[str, Any]:
+    prev = _read_previous_ledger_entry(history_path)
+    prev_dur = float(prev["duration_sec"]) if prev and isinstance(prev.get("duration_sec"), (int, float)) else None
+    prev_fps = float(prev["live_fps"]) if prev and isinstance(prev.get("live_fps"), (int, float)) else None
+    prev_ram = float(prev["live_ram_mb"]) if prev and isinstance(prev.get("live_ram_mb"), (int, float)) else None
+
+    delta_dur = round(duration_sec - prev_dur, 2) if prev_dur is not None else None
+    passed_count = sum(1 for r in results if r.status == "PASS")
+    failed_count = sum(1 for r in results if r.status == "FAIL")
+    skipped_count = sum(1 for r in results if r.status == "SKIP")
+
+    entry: dict[str, Any] = {
+        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "commit": _get_git_commit_short(),
+        "duration_sec": round(duration_sec, 2),
+        "suites": {
+            "passed": passed_count,
+            "failed": failed_count,
+            "skipped": skipped_count,
+            "checks": {r.name: r.status for r in results},
+        },
+        "live_fps": live_fps,
+        "live_ram_mb": live_ram_mb,
+        "delta_duration_sec": delta_dur,
+    }
+
+    history_path.parent.mkdir(parents=True, exist_ok=True)
+    with history_path.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    lines = [
+        "# Genesis E2E Benchmark Latest",
+        "",
+        f"- Timestamp: `{entry['timestamp']}`",
+        f"- Commit: `{entry['commit']}`",
+        f"- Duration: `{entry['duration_sec']:.2f}s` (delta vs prev: `{_fmt_delta(entry['duration_sec'], prev_dur, 's')}`)",
+        f"- Suites: `{passed_count}` passed, `{failed_count}` failed, `{skipped_count}` skipped",
+        f"- Live FPS: `{live_fps if live_fps is not None else 'n/a'}` (delta: `{_fmt_delta(live_fps, prev_fps)}`)",
+        f"- Live RAM (MB): `{live_ram_mb if live_ram_mb is not None else 'n/a'}` (delta: `{_fmt_delta(live_ram_mb, prev_ram, ' MB')}`)",
+        "",
+        "## Suite Results",
+        "",
+        "| Suite | Status | Duration | Detail |",
+        "| --- | --- | --- | --- |",
+    ]
+    for r in results:
+        safe_detail = r.detail.replace("|", "/").replace("\n", " ")[:120]
+        lines.append(f"| {r.name} | {r.status} | {r.duration_s:.2f}s | {safe_detail} |")
+
+    if prev:
+        prev_suites = prev.get("suites") if isinstance(prev.get("suites"), dict) else {}
+        lines.extend(
+            [
+                "",
+                "## Previous Run",
+                "",
+                f"- Timestamp: `{prev.get('timestamp', 'n/a')}`",
+                f"- Commit: `{prev.get('commit', 'n/a')}`",
+                f"- Duration: `{prev.get('duration_sec', 'n/a')}s`",
+                f"- Suites: `{prev_suites.get('passed', 'n/a')}` passed, `{prev_suites.get('failed', 'n/a')}` failed, `{prev_suites.get('skipped', 'n/a')}` skipped",
+            ]
+        )
+
+    markdown_path.parent.mkdir(parents=True, exist_ok=True)
+    markdown_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    return entry
+
+
 # --- Audit Checks ---
 def check_spts_stress_suite() -> CheckResult:
     t0 = time.monotonic()
@@ -196,7 +319,10 @@ def check_frontend_typecheck(skip_frontend: bool) -> CheckResult:
     return CheckResult("Dashboard Frontend TypeCheck", "FAIL", dt, _extract_summary_line(proc.stdout + "\n" + proc.stderr))
 
 
-def check_live_mumu_audit(offline_only: bool) -> CheckResult:
+def check_live_mumu_audit(
+    offline_only: bool,
+    perf_out: dict[str, float | None] | None = None,
+) -> CheckResult:
     if offline_only:
         return CheckResult("Live MuMu ADB & Contract Audit", "SKIP", 0.0, "--offline-only specified")
 
@@ -251,6 +377,10 @@ def check_live_mumu_audit(offline_only: bool) -> CheckResult:
     if diag_mtime is None or diag is None:
         failures.append("spts_diag.json missing or unreadable")
     else:
+        fps, ram_mb = _extract_live_perf(diag)
+        if perf_out is not None:
+            perf_out["fps"] = fps
+            perf_out["ram_mb"] = ram_mb
         diag_age = max(0, now_epoch - diag_mtime)
         diag_ver = str(diag.get("version") or "unknown")
         if isinstance(diag.get("runtimeErrors"), list):
@@ -399,14 +529,37 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary")
     args = parser.parse_args()
 
+    t_start = time.monotonic()
+    perf_out: dict[str, float | None] = {"fps": None, "ram_mb": None}
     results = [
         check_spts_stress_suite(),
         check_tools_syntax(),
         check_dashboard_unit_tests(),
         check_frontend_typecheck(args.skip_frontend),
-        check_live_mumu_audit(args.offline_only),
+        check_live_mumu_audit(args.offline_only, perf_out=perf_out),
         check_discord_screenshot_e2e(args.test_discord_screenshot, args.offline_only),
     ]
+    total_duration = time.monotonic() - t_start
+
+    live_fps = perf_out["fps"]
+    live_ram_mb = perf_out["ram_mb"]
+    if (live_fps is None or live_ram_mb is None) and not args.offline_only and LIVE_SPTS_DIAG_FALLBACK.is_file():
+        try:
+            fallback_diag = json.loads(LIVE_SPTS_DIAG_FALLBACK.read_text(encoding="utf-8", errors="replace"))
+            fb_fps, fb_ram = _extract_live_perf(fallback_diag)
+            if live_fps is None:
+                live_fps = fb_fps
+            if live_ram_mb is None:
+                live_ram_mb = fb_ram
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+
+    ledger_entry: dict[str, Any] | None = None
+    try:
+        ledger_entry = _write_benchmark_ledger(results, total_duration, live_fps, live_ram_mb)
+    except OSError as exc:
+        if not args.json:
+            print(f"[WARN] Failed to update E2E benchmark ledger: {exc}")
 
     failed = [r for r in results if r.status == "FAIL"]
     passed = [r for r in results if r.status == "PASS"]
@@ -418,6 +571,8 @@ def main() -> int:
             "passed": len(passed),
             "failed": len(failed),
             "skipped": len(skipped),
+            "duration_sec": round(total_duration, 2),
+            "ledger": ledger_entry,
             "checks": [
                 {
                     "name": r.name,
@@ -434,7 +589,9 @@ def main() -> int:
         print("=== Genesis Full-Stack E2E Audit ===")
         for r in results:
             print(f"[{r.status}] {r.name:<36} ({r.duration_s:5.2f}s) {r.detail}")
-        print(f"Summary: {len(passed)} passed, {len(failed)} failed, {len(skipped)} skipped")
+        print(f"Summary: {len(passed)} passed, {len(failed)} failed, {len(skipped)} skipped ({total_duration:.2f}s)")
+        if ledger_entry is not None:
+            print(f"Ledger: {E2E_HISTORY_JSONL} | {BRIDGE_BENCHMARK_MD}")
 
     return 0 if not failed else 1
 
