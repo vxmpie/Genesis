@@ -75,7 +75,10 @@ _FONT_5X7: dict[str, tuple[str, ...]] = {
     "#": ("01010", "11111", "01010", "01010", "11111", "01010", "00000"),
 }
 
-_SHORT_SUFFIXES = ("", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc")
+_SHORT_SUFFIXES = (
+    "", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc",
+    "Ud", "Dd", "Td", "Qad", "Qid", "Sxd", "Spd", "Ocd", "Nod", "Vg",
+)
 
 
 # --- Pixel Canvas & PNG Encoder ---
@@ -463,8 +466,9 @@ def render_spts_growth_chart_png(
 
     shards_start = _extract_entry_stat(valid_entries[0], "shards")
     shards_end = _extract_entry_stat(valid_entries[-1], "shards")
-    kills_start = _extract_entry_stat(valid_entries[0], "kills")
-    kills_end = _extract_entry_stat(valid_entries[-1], "kills")
+    kill_series = [
+        k for k in (_extract_entry_stat(e, "kills") for e in valid_entries) if k is not None
+    ]
 
     shards_txt = "N/A"
     if shards_end is not None:
@@ -472,9 +476,15 @@ def render_spts_growth_chart_png(
         shards_txt = f"{_format_compact(shards_end)} ({'+' if sd >= 0 else ''}{_format_compact(sd)})"
 
     kills_txt = "N/A"
-    if kills_end is not None:
-        kd = kills_end - (kills_start or 0.0)
-        kills_txt = f"{_format_compact(kills_end)} ({'+' if kd >= 0 else ''}{_format_compact(kd)})"
+    if kill_series:
+        kills_end = kill_series[-1]
+        kd = 0.0
+        for prev_k, curr_k in zip(kill_series, kill_series[1:]):
+            if curr_k >= prev_k:
+                kd += curr_k - prev_k
+            else:
+                kd += max(0.0, curr_k)
+        kills_txt = f"{_format_compact(kills_end)} (+{_format_compact(kd)})"
 
     sum_y = height - 74
     c.fill_rect(34, sum_y, width - 68, 50, COLOR_BG)

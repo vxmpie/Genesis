@@ -621,9 +621,9 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
     }
 
     remote_options = [
-        {"label": "Auto Best Setting", "value": "auto_best:auto_optimal", "description": "Let Genesis pick optimal training/farm config", "emoji": _emoji("star")},
+        {"label": "Best AFK Farm", "value": "auto_best:best_afk", "description": "Let Genesis pick optimal training/farm config", "emoji": _emoji("star")},
         {"label": "Max Shards Blitz", "value": "auto_best:max_shards", "description": "Switch to maximum shard blitz farm preset", "emoji": _emoji("fire")},
-        {"label": "Pure 2x Stat Grind", "value": "auto_best:pure_2x_grind", "description": "Optimize purely for 2x stat gain", "emoji": _emoji("bolt")},
+        {"label": "Quest Priority Auto", "value": "set_mode:quest_auto", "description": "Auto-route training by Daily/Main/Weekly/Special quest priority", "emoji": _emoji("bolt")},
         {"label": "Ultra-Stealth AFK", "value": "auto_best:ultra_stealth", "description": "Low-profile remote rate stealth mode", "emoji": _emoji("shield")},
         {"label": "Train PP (Catch-Up)", "value": "set_mode:train_pp", "description": "Switch active training mode to Psychic Power", "emoji": _emoji("start")},
         {"label": "Train BT (Death-Train)", "value": "set_mode:train_bt", "description": "Switch active training mode to Body Toughness", "emoji": _emoji("swords")},
@@ -1102,10 +1102,10 @@ def build_server_blueprint_markdown(state: dict | None = None, slash_commands: l
             "Commands are written atomically to `spts_cmd.json` over ADB and polled against `spts_cmd_ack.json`.",
             "| Select Option | Action | Args |",
             "| --- | --- | --- |",
-            "| Auto Best Setting | `auto_best` | `preset=auto_optimal` |",
-            "| Max Shards Blitz | `auto_best` | `preset=max_shards` |",
-            "| Pure 2x Stat Grind | `auto_best` | `preset=pure_2x_grind` |",
-            "| Ultra-Stealth AFK | `auto_best` | `preset=ultra_stealth` |",
+            "| Best AFK Farm | `auto_best` | `profile=best_afk` |",
+            "| Max Shards Blitz | `auto_best` | `profile=max_shards` |",
+            "| Quest Priority Auto | `set_mode` | `mode=quest_auto` |",
+            "| Ultra-Stealth AFK | `auto_best` | `profile=ultra_stealth` |",
             "| Train PP (Catch-Up) | `set_mode` | `mode=train_pp` |",
             "| Train BT (Death-Train) | `set_mode` | `mode=train_bt` |",
             "| Toggle Pause / Resume | `toggle_pause` | `{}` |",

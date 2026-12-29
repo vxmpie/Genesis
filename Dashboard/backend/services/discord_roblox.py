@@ -42,7 +42,10 @@ ALLOWED_REMOTE_ACTIONS: frozenset[str] = frozenset(
     {"auto_best", "set_mode", "toggle_pause", "toggle_extreme_afk", "toggle_3d", "run_selftest"}
 )
 
-_SHORT_NUM_SUFFIXES = ("", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc")
+_SHORT_NUM_SUFFIXES = (
+    "", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc",
+    "Ud", "Dd", "Td", "Qad", "Qid", "Sxd", "Spd", "Ocd", "Nod", "Vg",
+)
 _CONTROL_AND_SHELL_META_RE = re.compile(r"[\x00-\x1f\x7f;&|`$<>\"'\\]")
 _MAX_DELTA_KEY_LEN = 256
 
@@ -1069,20 +1072,36 @@ def send_spts_remote_command_adb(
     budget = max(0.0, float(wait_ack_sec))
     deadline = time.monotonic() + budget
     acked = False
+    ack_succeeded = True
     ack_detail = ""
 
     while True:
         ack_data = read_adb_json_file(adb, serial, SPTS_CMD_ACK_REMOTE_PATH)
         if isinstance(ack_data, dict) and str(ack_data.get("id") or "") == cmd_id:
             acked = True
+            ack_ok_raw = ack_data.get("ok")
             ack_status = str(ack_data.get("status") or "ok")
             ack_msg = str(ack_data.get("message") or ack_data.get("detail") or "").strip()
-            ack_detail = f"Acked ({ack_status})" + (f": {ack_msg}" if ack_msg else "")
+            if ack_ok_raw is False or ack_status.lower() in ("error", "fail", "failed", "rejected"):
+                ack_succeeded = False
+                ack_detail = f"Rejected: {ack_msg}" if ack_msg else "Rejected by device"
+            else:
+                ack_succeeded = True
+                ack_detail = f"Acked ({ack_status})" + (f": {ack_msg}" if ack_msg else "")
             break
         remaining = deadline - time.monotonic()
         if remaining <= 0.0:
             break
         time.sleep(min(0.6, remaining))
+
+    if acked and not ack_succeeded:
+        return {
+            "ok": False,
+            "acked": True,
+            "id": cmd_id,
+            "serial": serial,
+            "detail": ack_detail,
+        }
 
     return {
         "ok": True,

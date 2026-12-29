@@ -961,7 +961,7 @@ class TestDiscordV52PortfolioEdition(unittest.IsolatedAsyncioTestCase):
                 },
                 "FAKE_TOK",
             )
-            mock_remote.assert_called_once_with("auto_best", {"preset": "max_shards"})
+            mock_remote.assert_called_once_with("auto_best", {"profile": "max_shards"})
             await asyncio.sleep(0)
             mock_ref_spts.assert_awaited()
 
@@ -1037,6 +1037,69 @@ class TestDiscordV52PortfolioEdition(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
         for m in (r_w, r_pc, r_cg, r_sp, r_wn, r_dk, r_ah, r_vh, r_in):
             m.assert_awaited_once()
+
+    def test_v521_contract_fixes_and_resilience(self) -> None:
+        self.assertEqual(
+            discord_bot._parse_spts_remote_selection("auto_best:max_shards"),
+            ("auto_best", {"profile": "max_shards"}),
+        )
+
+        pushed_payloads: list[dict] = []
+
+        def fake_run(cmd, **_kw):
+            if "push" in cmd:
+                src_file = Path(cmd[cmd.index("push") + 1])
+                pushed_payloads.append(json.loads(src_file.read_text(encoding="utf-8")))
+            return MagicMock(returncode=0, stdout="ok")
+
+        def fake_read_reject(_adb, _serial, remote_path):
+            if remote_path == discord_roblox.SPTS_CMD_ACK_REMOTE_PATH and pushed_payloads:
+                return {"id": pushed_payloads[-1]["id"], "ok": False, "detail": "unknown_profile"}
+            return None
+
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
+            discord_roblox, "_ensure_adb_connected"
+        ), patch.object(discord_roblox.subprocess, "run", side_effect=fake_run), patch.object(
+            discord_roblox, "read_adb_json_file", side_effect=fake_read_reject
+        ):
+            rej = discord_roblox.send_spts_remote_command_adb("auto_best", {"profile": "bad_one"}, wait_ack_sec=1.0)
+
+        self.assertFalse(rej["ok"])
+        self.assertTrue(rej["acked"])
+        self.assertIn("Rejected", rej["detail"])
+        self.assertIn("unknown_profile", rej["detail"])
+
+        board = discord_templates.build_spts_board_payload({"online": True}, "dual")
+        remote_opts = board["components"][1]["components"][0]["options"]
+        opt_values = {opt["value"] for opt in remote_opts}
+        self.assertIn("auto_best:best_afk", opt_values)
+        self.assertIn("set_mode:quest_auto", opt_values)
+        self.assertNotIn("auto_best:pure_2x_grind", opt_values)
+        self.assertNotIn("auto_best:auto_optimal", opt_values)
+
+        self.assertEqual(discord_roblox.format_short_num(1.5e36), "1.50Ud")
+
+        now_ts = 1_800_000_000.0
+        entries = [
+            {"epoch": now_ts - 100_000, "tp": 1.0},
+            {"epoch": now_ts - 90_000, "tp": 2.0},
+            {"epoch": now_ts - 7_200, "tp": 3.0},
+            {"epoch": now_ts - 3_600, "tp": 4.0},
+        ]
+        filtered = discord_bot._filter_growth_entries_24h(entries, now_ts=now_ts)
+        self.assertEqual(len(filtered), 2)
+        self.assertEqual([e["tp"] for e in filtered], [3.0, 4.0])
+
+        reset_entries = [
+            {"tp": 100.0, "shards": 10, "kills": 0},
+            {"tp": 200.0, "shards": 20, "kills": 12},
+            {"tp": 300.0, "shards": 30, "kills": 3},
+        ]
+        png_reset = discord_charts.render_spts_growth_chart_png(reset_entries, stat="tp")
+        self.assertTrue(png_reset.startswith(b"\x89PNG\r\n\x1a\n"))
+        kill_series = [0.0, 12.0, 3.0]
+        total_kills = sum(curr - prev if curr >= prev else max(0.0, curr) for prev, curr in zip(kill_series, kill_series[1:]))
+        self.assertEqual(total_kills, 15.0)
 
 
 if __name__ == "__main__":

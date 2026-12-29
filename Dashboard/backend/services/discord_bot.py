@@ -2173,11 +2173,33 @@ def _parse_spts_remote_selection(raw_value: str) -> tuple[str, dict]:
     if ":" in val:
         action, param = val.split(":", 1)
         if action == "auto_best":
-            return action, {"preset": param}
+            return action, {"profile": param}
         if action == "set_mode":
             return action, {"mode": param}
         return action, {"value": param}
     return val, {}
+
+
+def _filter_growth_entries_24h(entries: list[dict], now_ts: float | None = None) -> list[dict]:
+    clean = [e for e in (entries or []) if isinstance(e, dict)]
+    if not clean:
+        return []
+    now = float(now_ts if now_ts is not None else time.time())
+    cutoff = now - 86400.0
+    recent: list[dict] = []
+    for entry in clean:
+        raw_epoch = entry.get("epoch")
+        if raw_epoch is None or isinstance(raw_epoch, bool):
+            continue
+        try:
+            ep = float(raw_epoch)
+        except (TypeError, ValueError):
+            continue
+        if cutoff <= ep <= (now + 300.0):
+            recent.append(entry)
+    if len(recent) >= 2:
+        return recent
+    return clean[-48:]
 
 
 async def _execute_command_action(
@@ -2237,7 +2259,8 @@ async def _execute_command_action(
         }, [("files[0]", fname, md_bytes, "text/markdown; charset=utf-8")]
 
     if action == "spts_chart":
-        entries = await asyncio.to_thread(get_spts_growth_history_adb)
+        raw_entries = await asyncio.to_thread(get_spts_growth_history_adb)
+        entries = _filter_growth_entries_24h(raw_entries)
         png_bytes = await asyncio.to_thread(render_spts_growth_chart_png, entries, "tp", "SPTS GROWTH (24H)")
         fname = f"spts_growth_{int(time.time())}.png"
         return {
@@ -2426,6 +2449,8 @@ async def _execute_command_action(
         acked = bool(res.get("acked"))
         if ok and acked:
             title_icon, color, status_txt = UI_ICONS["green"], 0x10B981, "ACKED"
+        elif acked and not ok:
+            title_icon, color, status_txt = UI_ICONS["red"], 0xEF4444, "REJECTED"
         elif ok:
             title_icon, color, status_txt = UI_ICONS["yellow"], 0xF59E0B, "SENT (PENDING ACK)"
         else:
@@ -3807,6 +3832,12 @@ class DiscordBotService:
         while True:
             try:
                 await self.update_hud_once()
+                token = self._get_bot_token()
+                if token:
+                    try:
+                        await refresh_pc_console(token)
+                    except Exception:
+                        pass
                 await asyncio.sleep(360)
             except asyncio.CancelledError:
                 break
@@ -3889,7 +3920,8 @@ class DiscordBotService:
                     token = self._get_bot_token()
                     roblox_alerts_cid = _get_channel_id(state, "roblox_alerts")
                     if token and roblox_alerts_cid and state.get("last_midnight_recap_date") != today_str:
-                        entries = await asyncio.to_thread(get_spts_growth_history_adb)
+                        raw_entries = await asyncio.to_thread(get_spts_growth_history_adb)
+                        entries = _filter_growth_entries_24h(raw_entries)
                         png_bytes = await asyncio.to_thread(
                             render_spts_growth_chart_png, entries, "tp", f"SPTS 24H RECAP ({today_str})"
                         )
