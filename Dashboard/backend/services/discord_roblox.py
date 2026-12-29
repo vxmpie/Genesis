@@ -354,15 +354,6 @@ def _extract_top_yields(blitz_raw: object) -> list[str]:
     return []
 
 
-def get_spts_last_death_adb(instance_idx: int | None = None) -> dict | None:
-    adb, serial = _resolve_adb_serial(instance_idx)
-    if not adb or not serial:
-        return None
-    _ensure_adb_connected(adb, serial)
-    raw = read_adb_json_file(adb, serial, SPTS_LAST_DEATH_REMOTE_PATH)
-    return raw if isinstance(raw, dict) else None
-
-
 def _extract_top_shard_rate_short(blitz_raw: object) -> str:
     if isinstance(blitz_raw, list):
         zone_rows = [
@@ -401,8 +392,8 @@ def _format_next_breakpoint(bt_ladder: dict, eta: dict, active_stat: str = "") -
         pct = max(0.0, min(100.0, _safe_float(bp.get("progressPct"), 0.0)))
         jump = _safe_float(bp.get("jumpMult"), 0.0)
         if jump > 0:
-            return f"{label} ({pct:.0f}% | x{format_short_num(jump)})"[:64]
-        return f"{label} ({pct:.0f}%)"[:64]
+            return f"{label} ({format_pct(pct)} | x{format_short_num(jump)})"[:64]
+        return f"{label} ({format_pct(pct)})"[:64]
     if isinstance(bp, str) and bp.strip():
         return bp.strip()[:64]
     for fallback_key in ("currentStep", "summaryText"):
@@ -471,6 +462,8 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "ram_mb": 0.0,
             "remotes_min": 0.0,
             "deaths": 0,
+            "grief_deaths": 0,
+            "bt_retreating": False,
             "stealth": False,
             "watchdog_status": "OFFLINE",
             "update_guard_paused": False,
@@ -530,6 +523,8 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "ram_mb": 0.0,
             "remotes_min": 0.0,
             "deaths": 0,
+            "grief_deaths": 0,
+            "bt_retreating": False,
             "stealth": False,
             "watchdog_status": "NO_DIAG",
             "update_guard_paused": False,
@@ -816,6 +811,8 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         "ram_mb": ram_mb,
         "remotes_min": round(_safe_float(diag.get("remotesPerMin"), 0.0), 1),
         "deaths": _safe_int(diag.get("deaths"), 0),
+        "grief_deaths": _safe_int(diag.get("griefDeaths"), 0),
+        "bt_retreating": bool(_as_dict(diag.get("btRetreat")).get("active")),
         "stealth": bool(diag.get("strictStealth")),
         "watchdog_status": str(rate_health.get("status") or "OK")[:20],
         "update_guard_paused": bool(update_guard.get("paused")),
@@ -1224,21 +1221,34 @@ def send_spts_remote_command_adb(
     }
 
 
+def _read_adb_json_any(adb: Path, serial: str, remote_path: str) -> object:
+    quoted_path = shlex.quote(remote_path)
+    try:
+        res = subprocess.run(
+            [str(adb), "-s", serial, "shell", f"cat {quoted_path}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=6,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if res.returncode != 0 or not res.stdout or not res.stdout.strip():
+        return None
+    try:
+        return json.loads(res.stdout)
+    except (ValueError, json.JSONDecodeError):
+        return None
+
+
 def get_spts_growth_history_adb(instance_idx: int | None = None) -> list[dict]:
     adb, serial = _resolve_adb_serial(instance_idx)
     if not adb or not serial:
         return []
-
-
-def get_spts_last_death_adb(instance_idx: int | None = None) -> dict | None:
-    adb, serial = _resolve_adb_serial(instance_idx)
-    if not adb or not serial:
-        return None
     _ensure_adb_connected(adb, serial)
-    raw = read_adb_json_file(adb, serial, SPTS_LAST_DEATH_REMOTE_PATH)
-    return raw if isinstance(raw, dict) else None
-    _ensure_adb_connected(adb, serial)
-    raw = read_adb_json_file(adb, serial, SPTS_GROWTH_REMOTE_PATH)
+    raw = _read_adb_json_any(adb, serial, SPTS_GROWTH_REMOTE_PATH)
     if isinstance(raw, list):
         return [item for item in raw if isinstance(item, dict)]
     if isinstance(raw, dict):

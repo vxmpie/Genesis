@@ -255,7 +255,7 @@ class TestDiscordRobloxBridgeV51(unittest.TestCase):
         self.assertEqual(sp["active_quest"], "BT Training Goal")
         self.assertAlmostEqual(sp["progress_pct"], 75.0, places=1)
         self.assertEqual(sp["eta_text"], "12m")
-        self.assertEqual(sp["next_bp"], "Titan IV (64% | x10)")
+        self.assertEqual(sp["next_bp"], "Titan IV (64.2% | x10)")
         self.assertNotIn("{", sp["next_bp"])
         self.assertEqual(
             sp["top_yields"],
@@ -814,7 +814,7 @@ class TestDiscordV52PortfolioEdition(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sp["bt_hr"], "39.2Oc")
         self.assertEqual(sp["pp_hr"], "240Sx")
         self.assertEqual(sp["spts_hud_rate_str"], "BT 39.2Oc/h")
-        self.assertEqual(sp["next_bp"], "Death Zone (40% | x10)")
+        self.assertEqual(sp["next_bp"], "Death Zone (40.0% | x10)")
 
         board = discord_templates.build_spts_board_payload(sp, "dual")
         self.assertIn("Active (BT): `39.2Oc/h`", json.dumps(board))
@@ -1300,6 +1300,142 @@ class TestDiscordV53Phase3(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(alerts5[0]["severity"], "info")
         self.assertIn("Hero", alerts5[0]["description"])
         self.assertIn("+30% Tokens/min", alerts5[0]["description"])
+
+    def test_discord_roblox_no_duplicate_defs_and_adb_helpers(self) -> None:
+        import ast
+        import subprocess
+
+        src_path = Path(discord_roblox.__file__)
+        tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
+        top_defs = [node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        duplicates = sorted({name for name in top_defs if top_defs.count(name) > 1})
+        self.assertEqual(duplicates, [], f"Duplicate top-level defs in discord_roblox.py: {duplicates}")
+
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(None, None)):
+            self.assertEqual(discord_roblox.get_spts_growth_history_adb(), [])
+            self.assertIsNone(discord_roblox.get_spts_last_death_adb())
+
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
+            discord_roblox, "_ensure_adb_connected"
+        ), patch.object(
+            discord_roblox, "_read_adb_json_any", return_value=[{"tp": 10}, "bad", {"tp": 20}]
+        ):
+            rows = discord_roblox.get_spts_growth_history_adb()
+            self.assertEqual(rows, [{"tp": 10}, {"tp": 20}])
+
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
+            discord_roblox, "_ensure_adb_connected"
+        ), patch.object(
+            discord_roblox, "_read_adb_json_any", return_value={"entries": [{"tp": 30}, {"tp": 40}]}
+        ):
+            rows_wrapped = discord_roblox.get_spts_growth_history_adb()
+            self.assertEqual(rows_wrapped, [{"tp": 30}, {"tp": 40}])
+
+        fake_proc = subprocess.CompletedProcess(
+            args=["adb"], returncode=0, stdout='[{"tp": 50}, {"tp": 60}]', stderr=""
+        )
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
+            discord_roblox, "_ensure_adb_connected"
+        ), patch.object(discord_roblox.subprocess, "run", return_value=fake_proc):
+            rows_real = discord_roblox.get_spts_growth_history_adb()
+            self.assertEqual(rows_real, [{"tp": 50}, {"tp": 60}])
+
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
+            discord_roblox, "_ensure_adb_connected"
+        ), patch.object(
+            discord_roblox, "read_adb_json_file", return_value={"doing": "Train BT"}
+        ):
+            death = discord_roblox.get_spts_last_death_adb()
+            self.assertEqual(death, {"doing": "Train BT"})
+
+        bp_txt = discord_roblox._format_next_breakpoint(
+            {"nextBreakpoint": {"label": "Hellfire", "progressPct": 0.456, "jumpMult": 10}},
+            {},
+            active_stat="BT",
+        )
+        self.assertIn("0.456%", bp_txt)
+
+    def test_v531_grief_death_stale_report_and_oscillator_guards(self) -> None:
+        from datetime import datetime
+
+        self.assertIn("death_forensics", discord_notifier.CRITICAL_PING_EVENTS)
+
+        base = {
+            "online": True,
+            "deaths": 0,
+            "grief_deaths": 0,
+            "bt_retreating": False,
+            "mode": "Train BT",
+            "zone": "Fire Pit",
+            "active_stat": "BT",
+            "rep_tier": 0,
+            "rep_bonus_pct": 0,
+            "doing": "Training BT (Death-Train)",
+            "last_death_report": {},
+        }
+        alerts0, st0 = discord_bot.evaluate_spts_milestone_alerts({}, base, now_ts=1000.0)
+        self.assertEqual(alerts0, [])
+        self.assertEqual(st0["grief_deaths"], 0)
+        self.assertEqual(st0["seen_zones_by_stat"], {"BT": ["Fire Pit"]})
+
+        # Normal BT Death-Train increment must NOT emit critical death forensics
+        bt_death = dict(base, deaths=1, grief_deaths=0)
+        alerts_bt, st_bt = discord_bot.evaluate_spts_milestone_alerts(st0, bt_death, now_ts=1020.0)
+        self.assertEqual(alerts_bt, [])
+        self.assertEqual(st_bt["deaths"], 1)
+        self.assertEqual(st_bt["grief_deaths"], 0)
+
+        # Real grief death triggers critical alert and ignores stale (>900s) last_death.json
+        now_dt = datetime(2026, 12, 29, 19, 0, 0)
+        stale_dt = datetime(2026, 12, 29, 18, 30, 0)
+        grief_snap = dict(
+            bt_death,
+            deaths=2,
+            grief_deaths=1,
+            doing="Training BT",
+            last_death_report={
+                "timestamp": stale_dt.strftime("%Y-%m-%d %H:%M:%S"),
+                "recentDefeats": [{"name": "OldAttacker", "aliveLostMin": 99}],
+            },
+        )
+        alerts_grief, st_grief = discord_bot.evaluate_spts_milestone_alerts(
+            st_bt, grief_snap, now_ts=now_dt.timestamp()
+        )
+        self.assertEqual(len(alerts_grief), 1)
+        self.assertEqual(alerts_grief[0]["kind"], "death_forensics")
+        self.assertEqual(alerts_grief[0]["severity"], "critical")
+        self.assertNotIn("OldAttacker", alerts_grief[0]["description"])
+        self.assertIn("Training BT", alerts_grief[0]["description"])
+
+        # Retreat/oscillator movement emits ZERO tier_unlock alerts
+        retreat_snap = dict(grief_snap, zone="Ice Bath", bt_retreating=True)
+        alerts_ret, st_ret = discord_bot.evaluate_spts_milestone_alerts(
+            st_grief, retreat_snap, now_ts=now_dt.timestamp() + 200.0
+        )
+        self.assertEqual(alerts_ret, [])
+
+        # Returning to already-seen Fire Pit emits ZERO alerts
+        return_snap = dict(retreat_snap, zone="Fire Pit", bt_retreating=False, doing="Training BT")
+        alerts_return, st_return = discord_bot.evaluate_spts_milestone_alerts(
+            st_ret, return_snap, now_ts=now_dt.timestamp() + 400.0
+        )
+        self.assertEqual(alerts_return, [])
+
+        # Doing string mentioning step-down/regen suppresses alert even on unseen zone
+        stepdown_snap = dict(return_snap, zone="Tornado", doing="BT step-down regen")
+        alerts_step, st_step = discord_bot.evaluate_spts_milestone_alerts(
+            st_return, stepdown_snap, now_ts=now_dt.timestamp() + 600.0
+        )
+        self.assertEqual(alerts_step, [])
+
+        # Genuinely new zone emits tier_unlock once
+        new_zone = dict(stepdown_snap, zone="Iceberg", doing="Training BT", bt_retreating=False)
+        alerts_new, st_new = discord_bot.evaluate_spts_milestone_alerts(
+            st_step, new_zone, now_ts=now_dt.timestamp() + 800.0
+        )
+        self.assertEqual(len(alerts_new), 1)
+        self.assertEqual(alerts_new[0]["kind"], "tier_unlock")
+        self.assertIn("Iceberg", st_new["seen_zones_by_stat"]["BT"])
 
 
 if __name__ == "__main__":

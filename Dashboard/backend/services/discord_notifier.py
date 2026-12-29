@@ -73,7 +73,7 @@ ROUTE_CRITICAL_ROLE_KEY: dict[str, str] = {
 }
 
 CRITICAL_PING_EVENTS: frozenset[str] = frozenset(
-    {"script_dead", "mumu_crash", "ram_critical", "update_guard", "vm_disk_critical"}
+    {"script_dead", "mumu_crash", "ram_critical", "update_guard", "vm_disk_critical", "death_forensics"}
 )
 
 

@@ -429,9 +429,9 @@ SLASH_COMMANDS: list[dict] = [
     {
         "_group_en": "Hub & Customization",
         "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
-        "_desc_th": "ซิงค์โครงสร้างเซิร์ฟเวอร์ v5.2 พร้อมเลือกธีมได้",
+        "_desc_th": "ซิงค์โครงสร้างเซิร์ฟเวอร์ v5.3 พร้อมเลือกธีมได้",
         "name": "setup-server",
-        "description": "Run or re-sync the Genesis Hub v5.2 server layout with optional theme",
+        "description": "Run or re-sync the Genesis Hub v5.3 server layout with optional theme",
         "type": 1,
         "options": [
             {
@@ -1846,7 +1846,7 @@ async def provision_guild_station(
 
     add_event(
         "system",
-        f"Genesis Hub v5.2 (topology v{TOPOLOGY_VERSION}, theme={theme_key}) provisioned in guild {guild_id} ({len(api_commands)} commands, {len(warnings)} warnings)",
+        f"Genesis Hub v5.3 (topology v{TOPOLOGY_VERSION}, theme={theme_key}) provisioned in guild {guild_id} ({len(api_commands)} commands, {len(warnings)} warnings)",
     )
     return {
         "ok": True,
@@ -1990,7 +1990,7 @@ async def build_server_doctor_payload(bot_token: str | None = None, lang: str | 
                 "inline": False,
             },
         ],
-        "footer": {"text": f"{preset['guild_name']} | /server-doctor | v5.2"},
+        "footer": {"text": f"{preset['guild_name']} | /server-doctor | v5.3"},
         "timestamp": _utc_iso_now(),
     }
     components = [
@@ -2223,7 +2223,7 @@ async def _execute_command_action(
         return {
             "embeds": [
                 {
-                    "title": f"{UI_ICONS['green']} {tr(lang, 'Genesis Hub v5.2 Synced', 'ซิงค์โครงสร้าง v5.2 เรียบร้อย')}" if ok else f"{UI_ICONS['warn']} Server Setup Failed",
+                    "title": f"{UI_ICONS['green']} {tr(lang, 'Genesis Hub v5.3 Synced', 'ซิงค์โครงสร้าง v5.3 เรียบร้อย')}" if ok else f"{UI_ICONS['warn']} Server Setup Failed",
                     "description": (
                         f"Theme: `{res.get('theme', 'casual_gamer')}` | Categories: `6` | Commands: `{len(res.get('commands_registered', []))}` | Topology: `v{res.get('topology_version', TOPOLOGY_VERSION)}`{warn_suffix}"
                         if ok
@@ -3019,6 +3019,9 @@ async def _execute_command_action(
 _REP_TIER_NAMES: tuple[str, ...] = ("Protector", "Guardian", "Hero", "Superhero", "Legend")
 _IGNORED_ZONE_TOKENS: tuple[str, ...] = ("None", "Idle", "Sky Perch", "SafeZone", "Regen", "Open Air")
 _ZONE_ALERT_COOLDOWN_SEC = 120.0
+_DEATH_REPORT_MAX_AGE_SEC = 900.0
+_MAX_SEEN_ZONES_PER_STAT = 20
+_RETREAT_DOING_TOKENS: tuple[str, ...] = ("retreat", "step-down", "regen", "same-chain")
 
 
 def _is_ignored_training_zone(zone: str) -> bool:
@@ -3027,6 +3030,40 @@ def _is_ignored_training_zone(zone: str) -> bool:
         return True
     z_low = z.lower()
     return any(tok.lower() in z_low for tok in _IGNORED_ZONE_TOKENS)
+
+
+def _is_death_report_fresh(report: dict, now_epoch: float) -> bool:
+    raw_ts = str(report.get("timestamp") or "").strip()
+    if not raw_ts:
+        return True
+    try:
+        dt = datetime.strptime(raw_ts, "%Y-%m-%d %H:%M:%S")
+        report_epoch = dt.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return True
+    return abs(now_epoch - report_epoch) <= _DEATH_REPORT_MAX_AGE_SEC
+
+
+def _copy_seen_zones(raw: object) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            sk = str(k or "").strip().upper()
+            if sk and isinstance(v, list):
+                cleaned = [str(z).strip() for z in v if str(z or "").strip()]
+                if cleaned:
+                    out[sk] = cleaned[-_MAX_SEEN_ZONES_PER_STAT:]
+    return out
+
+
+def _record_seen_zone(seen_map: dict[str, list[str]], stat: str, zone: str) -> None:
+    if not stat or _is_ignored_training_zone(zone):
+        return
+    bucket = seen_map.setdefault(stat, [])
+    if zone not in bucket:
+        bucket.append(zone)
+        if len(bucket) > _MAX_SEEN_ZONES_PER_STAT:
+            del bucket[:-_MAX_SEEN_ZONES_PER_STAT]
 
 
 def evaluate_spts_milestone_alerts(
@@ -3041,40 +3078,61 @@ def evaluate_spts_milestone_alerts(
 
     now = float(now_ts if now_ts is not None else time.time())
     cur_deaths = int(snap.get("deaths", 0) or 0)
+    uses_grief = "grief_deaths" in snap
+    cur_grief_deaths = int(snap.get("grief_deaths", 0) or 0) if uses_grief else cur_deaths
     cur_zone = str(snap.get("zone") or "").strip()
     cur_stat = str(snap.get("active_stat") or "").strip().upper()
     cur_rep_tier = int(snap.get("rep_tier", 0) or 0)
     cur_rep_bonus = int(snap.get("rep_bonus_pct", 0) or 0)
     cur_mode = str(snap.get("mode") or "").strip()
+    cur_doing = str(snap.get("doing") or "").strip()
+    cur_doing_low = cur_doing.lower()
+    bt_retreating = bool(snap.get("bt_retreating"))
 
     if not prev.get("initialized"):
+        seeded_seen: dict[str, list[str]] = {}
+        _record_seen_zone(seeded_seen, cur_stat, cur_zone)
         return [], {
             "initialized": True,
             "deaths": cur_deaths,
+            "grief_deaths": cur_grief_deaths,
             "zone": cur_zone,
             "active_stat": cur_stat,
             "rep_tier": cur_rep_tier,
             "last_zone_alert_ts": 0.0,
+            "seen_zones_by_stat": seeded_seen,
         }
+
+    seen_zones = _copy_seen_zones(prev.get("seen_zones_by_stat"))
+    prev_zone = str(prev.get("zone") or "").strip()
+    prev_stat = str(prev.get("active_stat") or "").strip().upper()
+    if prev_stat and prev_stat not in seen_zones:
+        _record_seen_zone(seen_zones, prev_stat, prev_zone)
 
     next_state = {
         "initialized": True,
         "deaths": cur_deaths,
+        "grief_deaths": cur_grief_deaths,
         "zone": cur_zone,
         "active_stat": cur_stat,
         "rep_tier": cur_rep_tier,
         "last_zone_alert_ts": float(prev.get("last_zone_alert_ts", 0.0) or 0.0),
+        "seen_zones_by_stat": seen_zones,
     }
     emitted: list[dict] = []
 
     prev_deaths = int(prev.get("deaths", 0) or 0)
-    if cur_deaths > prev_deaths:
+    prev_grief_deaths = int(prev.get("grief_deaths", prev_deaths) or 0) if uses_grief else prev_deaths
+    death_triggered = (cur_grief_deaths > prev_grief_deaths) if uses_grief else (cur_deaths > prev_deaths)
+    if death_triggered:
         raw_report = snap.get("last_death_report")
         report: dict | None = raw_report if isinstance(raw_report, dict) and raw_report else None
+        if report is not None and not _is_death_report_fresh(report, now):
+            report = None
         if report is None and callable(fetch_last_death):
             try:
                 fetched = fetch_last_death()
-                if isinstance(fetched, dict) and fetched:
+                if isinstance(fetched, dict) and fetched and _is_death_report_fresh(fetched, now):
                     report = fetched
             except Exception:
                 report = None
@@ -3090,11 +3148,11 @@ def evaluate_spts_milestone_alerts(
             elif str(report.get("lastDodgeReason") or "").strip() not in ("", "None"):
                 cause_txt = f"Last Dodge Reason: `{str(report.get('lastDodgeReason')).strip()}`"
             else:
-                r_doing = str(report.get("doing") or snap.get("doing") or "-").strip()
+                r_doing = str(report.get("doing") or cur_doing or "-").strip()
                 r_zone = str(report.get("currentZone") or cur_zone or "-").strip()
                 cause_txt = f"Activity: `{r_doing}` @ `{r_zone}`"
         else:
-            cause_txt = f"Activity: `{str(snap.get('doing') or '-').strip()}` @ `{cur_zone or '-'}`"
+            cause_txt = f"Activity: `{cur_doing or '-'}` @ `{cur_zone or '-'}`"
 
         emitted.append(
             {
@@ -3102,24 +3160,28 @@ def evaluate_spts_milestone_alerts(
                 "severity": "critical",
                 "title": "SPTS Death Forensics",
                 "description": (
-                    f"Deaths increased: `{prev_deaths}` -> **`{cur_deaths}`**\n"
-                    f"{cause_txt}"
+                    f"Grief deaths increased: `{prev_grief_deaths}` -> **`{cur_grief_deaths}`** (total deaths: `{cur_deaths}`)\n{cause_txt}"
+                    if uses_grief
+                    else f"Deaths increased: `{prev_deaths}` -> **`{cur_deaths}`**\n{cause_txt}"
                 ),
             }
         )
 
-    prev_zone = str(prev.get("zone") or "").strip()
-    prev_stat = str(prev.get("active_stat") or "").strip().upper()
+    is_retreating_or_oscillating = bt_retreating or any(tok in cur_doing_low for tok in _RETREAT_DOING_TOKENS)
+    seen_for_stat = seen_zones.get(cur_stat, [])
     if (
         cur_mode.startswith("Train")
         and cur_stat
         and cur_stat == prev_stat
         and cur_zone != prev_zone
+        and not is_retreating_or_oscillating
         and not _is_ignored_training_zone(cur_zone)
         and not _is_ignored_training_zone(prev_zone)
+        and cur_zone not in seen_for_stat
         and (now - next_state["last_zone_alert_ts"]) >= _ZONE_ALERT_COOLDOWN_SEC
     ):
         next_state["last_zone_alert_ts"] = now
+        _record_seen_zone(seen_zones, cur_stat, cur_zone)
         emitted.append(
             {
                 "kind": "tier_unlock",
@@ -3286,9 +3348,15 @@ async def check_and_dispatch_spts_milestones(
     prev_v53 = state.get("spts_v53_alert_state")
     prev_v53_dict = prev_v53 if isinstance(prev_v53, dict) else {}
     death_fallback: dict | None = None
+    uses_grief = "grief_deaths" in snap
+    death_increased = (
+        int(snap.get("grief_deaths", 0) or 0) > int(prev_v53_dict.get("grief_deaths", prev_v53_dict.get("deaths", 0)) or 0)
+        if uses_grief
+        else int(snap.get("deaths", 0) or 0) > int(prev_v53_dict.get("deaths", 0) or 0)
+    )
     if (
         prev_v53_dict.get("initialized")
-        and int(snap.get("deaths", 0) or 0) > int(prev_v53_dict.get("deaths", 0) or 0)
+        and death_increased
         and not (isinstance(snap.get("last_death_report"), dict) and snap.get("last_death_report"))
     ):
         death_fallback = await asyncio.to_thread(get_spts_last_death_adb)
@@ -3851,7 +3919,7 @@ class DiscordBotService:
                     },
                     "presence": {
                         "status": "online",
-                        "activities": [{"name": "Genesis Hub v5.2", "type": 3}],
+                        "activities": [{"name": "Genesis Hub v5.3", "type": 3}],
                     },
                 },
             }
