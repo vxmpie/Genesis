@@ -3602,7 +3602,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     if skySiege then
         posMode = "Hover Above"
     end
-    local canOneShotSwordRain = (zonePp > 0 and pp > zonePp)
+    local canOneShotSwordRain = (zonePp > 0 and zonePp == zonePp and pp == pp and pp ~= math.huge and pp > zonePp)
     local canOneShotSoul = (zonePp > 0 and (pp * dmgMult) >= (zonePp * 111))
     local canOneShotSlam = (zoneFs > 0 and fs > zoneFs and zoneHp > 0 and zoneHp <= fs * 0.8 * 4 * dmgMult)
     local canOneShotFS = (zoneHp > 0 and (fs * dmgMult) >= zoneHp)
@@ -3668,7 +3668,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     if aoESafe
         and skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("SwordRain", unlocked) and isSkillReady("SwordRain")
-        and (isManual or (zone.pp > 0 and pp > zone.pp))
+        and (isManual or (zonePp > 0 and zonePp == zonePp and pp == pp and pp ~= math.huge and pp > zonePp))
     then
         if fireCombatSkillRemote({ "Skill_SwordRain", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
@@ -3790,7 +3790,12 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
             local clickRange = tonumber(meta.clickRange) or 200
             local inRange = (myHrp ~= nil and skillPart ~= nil and skillPart.Parent ~= nil)
                 and ((myHrp.Position - skillPart.Position).Magnitude <= clickRange)
-            local selfTpBlocked = (meta.selfTeleports == true and hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true)
+            local isFrostWraithSafe = (tostring(skillId) == "FrostWraithSkill" or meta.mode == "FrostWraith")
+                and meta.selfTeleports == true
+                and CombatService.isZoneSafe(zone) == true
+                and (zonePp > 0 and pp >= zonePp * monsterRatio)
+            local selfTpBlocked = (not isFrostWraithSafe)
+                and (meta.selfTeleports == true and hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true)
             if (not selfTpBlocked) and canTargetMonster and hazardOk and inRange then
                 local cdKey = "Special_" .. tostring(skillId)
                 local srvKey = tostring(meta.cdKey or "SpecialSkillAt")

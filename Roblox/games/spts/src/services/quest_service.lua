@@ -46,12 +46,15 @@ local specialAcceptBackoffUntil = {}
 local specialClaimBackoffUntil = {}
 local lastStarterPackDismissAt = 0
 local lastTokenGiftClaimAt = 0
-local prioritizedCache = { at = 0, key = "", result = nil }
+local prioritizedCache = { at = 0, key = "", result = nil, promotedDailyKey = nil }
+local lastPromotedDailyKey = nil
 
 local function invalidatePrioritizedCache()
     prioritizedCache.at = 0
     prioritizedCache.key = ""
     prioritizedCache.result = nil
+    prioritizedCache.promotedDailyKey = nil
+    lastPromotedDailyKey = nil
 end
 
 local function isSurvivalBusy()
@@ -999,6 +1002,7 @@ local function collectPeriodicTargets(questType, dataKey)
                         met = met,
                         eligible = (not met) and feasible,
                         infeasible = (not met) and (not feasible),
+                        capMin = maxEtaMin,
                         rateSource = rateSrc,
                         readinessPct = pct,
                     })
@@ -1043,12 +1047,24 @@ function QuestService.getPeriodicFilterSummary()
     local weekly, weeklyMeta = collectPeriodicTargets("Weekly", "WeeklyQuest")
     local dailyEligible, dailySkipped = 0, 0
     local weeklyEligible, weeklySkipped = 0, 0
+    local skippedDetails = {}
+    local dailyCapMin = tonumber(Config.get("q_daily_max_eta_min")) or 120
+    local weeklyCapMin = tonumber(Config.get("q_weekly_max_eta_min")) or 720
     for _, row in ipairs(daily) do
         if type(row) == "table" then
             if row.eligible == true then
                 dailyEligible = dailyEligible + 1
             elseif row.infeasible == true then
                 dailySkipped = dailySkipped + 1
+                if row.kind == "stat" then
+                    table.insert(skippedDetails, {
+                        questType = "Daily",
+                        questKey = tostring(row.questKey or row.name or ""),
+                        statCode = row.statCode,
+                        etaSec = tonumber(row.etaSec) or math.huge,
+                        capMin = tonumber(row.capMin) or dailyCapMin,
+                    })
+                end
             end
         end
     end
@@ -1058,8 +1074,28 @@ function QuestService.getPeriodicFilterSummary()
                 weeklyEligible = weeklyEligible + 1
             elseif row.infeasible == true then
                 weeklySkipped = weeklySkipped + 1
+                if row.kind == "stat" then
+                    table.insert(skippedDetails, {
+                        questType = "Weekly",
+                        questKey = tostring(row.questKey or row.name or ""),
+                        statCode = row.statCode,
+                        etaSec = tonumber(row.etaSec) or math.huge,
+                        capMin = tonumber(row.capMin) or weeklyCapMin,
+                    })
+                end
             end
         end
+    end
+    table.sort(skippedDetails, function(a, b)
+        local ea = tonumber(a.etaSec) or math.huge
+        local eb = tonumber(b.etaSec) or math.huge
+        if ea ~= eb then
+            return ea < eb
+        end
+        return tostring(a.questKey) < tostring(b.questKey)
+    end)
+    while #skippedDetails > 6 do
+        table.remove(skippedDetails)
     end
     local alivePending = ((dailyMeta and dailyMeta.alivePending) or 0) + ((weeklyMeta and weeklyMeta.alivePending) or 0)
     local disabledMobPending = ((dailyMeta and dailyMeta.disabledMobPending) or 0) + ((weeklyMeta and weeklyMeta.disabledMobPending) or 0)
@@ -1070,6 +1106,8 @@ function QuestService.getPeriodicFilterSummary()
         weeklyEligible = weeklyEligible,
         weeklySkipped = weeklySkipped,
         totalSkipped = dailySkipped + weeklySkipped,
+        skippedDetails = skippedDetails,
+        promotedDailyKey = lastPromotedDailyKey,
         alivePending = alivePending,
         disabledMobPending = disabledMobPending,
         metadataLoading = metadataLoading,
@@ -1246,7 +1284,13 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
     local chosen = nil
-    for _, bucket in ipairs(order) do
+    local chosenBucket = nil
+    local chosenBucketIdx = nil
+    local dailyBucketIdx = nil
+    for bIdx, bucket in ipairs(order) do
+        if bucket == "Daily" and dailyBucketIdx == nil then
+            dailyBucketIdx = bIdx
+        end
         local targets = bucketTargets[bucket]
         if targets then
             for _, t in ipairs(targets) do
@@ -1257,6 +1301,8 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
                     and not (concurrentMsJfBlocked and isExemptBucket)
                 if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
                     chosen = t
+                    chosenBucket = bucket
+                    chosenBucketIdx = bIdx
                     break
                 end
             end
@@ -1265,9 +1311,55 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
             break
         end
     end
+    local promotedDailyKey = nil
+    local etaFilterEnabled = Config.get("q_periodic_eta_filter") ~= false
+    local dailyMaxSec = (tonumber(Config.get("q_daily_max_eta_min")) or 120) * 60
+    if etaFilterEnabled
+        and chosen ~= nil
+        and chosenBucket == "Weekly"
+        and dailyBucketIdx ~= nil
+        and chosenBucketIdx ~= nil
+        and dailyBucketIdx < chosenBucketIdx
+        and type(bucketTargets.Daily) == "table"
+    then
+        local weeklyEtaSec = tonumber(chosen.etaSec) or math.huge
+        local bestDaily = nil
+        local bestDailyEta = math.huge
+        for _, d in ipairs(bucketTargets.Daily) do
+            if type(d) == "table"
+                and d.kind == "stat"
+                and d.infeasible == true
+                and d.met ~= true
+                and (filterStat == nil or d.statCode == filterStat)
+            then
+                local dEta = tonumber(d.etaSec) or math.huge
+                local isSkippedMsJf = skipMsJf
+                    and (d.statCode == "MS" or d.statCode == "JF")
+                    and (not concurrentMsJfBlocked)
+                if (not isSkippedMsJf)
+                    and dEta > dailyMaxSec
+                    and dEta <= (20 * 3600)
+                    and dEta < weeklyEtaSec
+                    and dEta < bestDailyEta
+                then
+                    bestDaily = d
+                    bestDailyEta = dEta
+                end
+            end
+        end
+        if bestDaily ~= nil then
+            bestDaily.promotedFromFilter = true
+            chosen = bestDaily
+            promotedDailyKey = tostring(bestDaily.questKey or "")
+        end
+    end
+    if filterStat == nil then
+        lastPromotedDailyKey = promotedDailyKey
+    end
     prioritizedCache.at = now
     prioritizedCache.key = cacheKey
     prioritizedCache.result = chosen
+    prioritizedCache.promotedDailyKey = promotedDailyKey
     return chosen
 end
 

@@ -291,10 +291,16 @@ local function isSafeToEngage(hum, unlocked, plr)
     if Config.get("rep_safe_only") ~= true then
         return true
     end
-    if plr then
+    if plr and unlocked and unlocked.SoulAttack == true then
         local senseAlpha = State.getPowerSenseAlpha(plr)
         if senseAlpha and senseAlpha > 0 then
-            return true
+            local rawPP = State.getStat("PP")
+            local invisAttr = plr:GetAttribute("SPTS_Invisible")
+            local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
+            local enemyCanMeltUs = (enemyInvisPP ~= nil and rawPP > 0 and enemyInvisPP >= rawPP * 10)
+            if not enemyCanMeltUs then
+                return true
+            end
         end
     end
     local maxHp = State.getPlayerRealMaxHp(hum)
@@ -322,9 +328,9 @@ local function isHeroOppTierEligible()
     if string.find(statusLow, "legend", 1, true) then
         inferredTier = 5
     elseif string.find(statusLow, "superhero", 1, true) then
-        inferredTier = 3
-    elseif string.find(statusLow, "hero", 1, true) then
         inferredTier = 4
+    elseif string.find(statusLow, "hero", 1, true) then
+        inferredTier = 3
     elseif string.find(statusLow, "guardian", 1, true) then
         inferredTier = 2
     elseif string.find(statusLow, "protector", 1, true) then
@@ -369,8 +375,11 @@ local function findHeroOppCandidate(unlocked)
                     local blockedByPower = (pRatio ~= nil and pRatio >= 1.25)
                     local blockedByLb = (lbTag ~= nil and (tonumber(lbTag.place) or 9999) <= 100 and not (maxHp > 0 and myFS >= maxHp * 3))
                     if (not enemyCanMeltUs) and (not blockedByPower) and (not blockedByLb) then
-                        local fsOneShot = (maxHp > 0 and myFS >= maxHp * 2) or ((State.getPowerSenseAlpha(plr) or 0) > 0)
-                        local ppMelt = hasSoul and enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111)
+                        local fsOneShot = (maxHp > 0 and myFS >= maxHp * 2)
+                        local ppMelt = hasSoul and (
+                            (enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111))
+                            or ((State.getPowerSenseAlpha(plr) or 0) > 0 and not enemyCanMeltUs)
+                        )
                         if fsOneShot or ppMelt then
                             return plr
                         end
@@ -769,10 +778,11 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
                 break
             end
             local meta = Registry.getSpecialSkillMeta(skillId)
+            local maxRange = tonumber(meta.clickRange) or 600
             local cdKey = meta.cdKey or ("Special_" .. tostring(skillId))
             local cdSec = (meta.cooldown or Registry.getSpecialSkillCooldown(skillId)) * speedMult
             local serverUntil = pvpNetState.specialCdUntil[cdKey] or 0
-            if nowSpecial >= serverUntil and (nowSpecial - (lastSkillAt[cdKey] or 0)) >= cdSec then
+            if dist <= maxRange and nowSpecial >= serverUntil and (nowSpecial - (lastSkillAt[cdKey] or 0)) >= cdSec then
                 local targetArg = (meta.aimPoint == true) and targetPos or targetPlr
                 pvpNetState.lastSpecialKey = cdKey
                 if firePvpRemote({ "Skill_Special", skillId, targetArg }, true) then

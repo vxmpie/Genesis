@@ -1229,25 +1229,40 @@ function TrainService.getBtLadderTelemetry()
     local bt = math.max(1, tonumber(State.getStat("BT")) or 0)
     local effMaxHp = tonumber(State.getEffectiveMaxHp()) or 0
     local ratio = effMaxHp / bt
+    local btMode = tostring(Config.get("tr_bt_mode") or "Safe AFK")
+    local btSafetyMult = tonumber(Config.get("tr_bt_safety_mult")) or 2.5
     local activeNetRate = tonumber(btDutyState.activeNetRatePerSec) or 0
     local modeStateStr = tostring(btDutyState.state or "OFF")
+    local bp = (type(Registry.getNextTrainingBreakpoint) == "function")
+        and Registry.getNextTrainingBreakpoint("BT", { btMode = btMode, btSafetyMult = btSafetyMult })
+        or nil
     local nextStepStr = tostring(btDutyState.nextStepLabel or "None")
     local nextNeed = tonumber(btDutyState.nextStepMinReqBT) or 0
+    if btMode ~= "Death-Train" and modeStateStr ~= "SAFE" and modeStateStr ~= "OFF" then
+        modeStateStr = "SAFE"
+    end
+    if bp and (nextStepStr == "None" or (btMode ~= "Death-Train" and type(bp.label) == "string" and #bp.label > 0)) then
+        nextStepStr = tostring(bp.label)
+        nextNeed = tonumber(bp.req) or nextNeed
+    end
     if nextStepStr ~= "None" and nextNeed > 0 then
         nextStepStr = string.format("%s (Need %s)", nextStepStr, State.formatNumber(nextNeed))
     end
     local text = string.format(
-        "BT Ladder: %s | Next: %s | Mode: %s | HP/BT: %.2fx",
+        "BT Ladder [%s]: %s | Next: %s | Mode: %s | HP/BT: %.2fx",
+        btMode,
         tostring(btDutyState.currentStepLabel or "None"),
         nextStepStr,
         modeStateStr,
         ratio
     )
     return {
+        btMode = btMode,
         currentStep = btDutyState.currentStepLabel or "None",
         nextStep = btDutyState.nextStepLabel or "None",
+        nextBreakpoint = bp,
         selfHealStep = btDutyState.selfHealStepLabel or "None",
-        overclockState = btDutyState.state or "OFF",
+        overclockState = modeStateStr,
         activeNetRatePerSec = activeNetRate,
         hpBtRatio = ratio,
         text = text,

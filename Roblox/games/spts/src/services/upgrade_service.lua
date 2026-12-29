@@ -552,8 +552,8 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
         tokensRatePerSec = tokensRatePerSec,
         tokensEtaSec = tokensEtaSec,
         effectiveEtaSec = effectiveEtaSec,
-        linearEtaSec = type(activeEta) == "table" and activeEta.linearEtaSec or nil,
-        nextJumpLabel = type(activeEta) == "table" and activeEta.nextJumpLabel or nil,
+        linearEtaSec = etaStatMatch and activeEta.linearEtaSec or nil,
+        nextJumpLabel = etaStatMatch and activeEta.nextJumpLabel or nil,
         summaryText = summaryText,
     }
 end

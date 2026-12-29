@@ -27,11 +27,31 @@ function TabProgression.formatQuestPriorityRichText()
     if skipped > 0 then
         table.insert(pendingParts, string.format("ETA Filter skipped D:%d / W:%d", tonumber(pSum.dailySkipped) or 0, tonumber(pSum.weeklySkipped) or 0))
     end
+    if pSum and type(pSum.promotedDailyKey) == "string" and #pSum.promotedDailyKey > 0 then
+        table.insert(pendingParts, string.format("Promoted: %s", pSum.promotedDailyKey))
+    end
     if alivePending > 0 then
         table.insert(pendingParts, string.format("AL:%d pending", alivePending))
     end
     if mobPending > 0 then
         table.insert(pendingParts, string.format("MK:%d off", mobPending))
+    end
+    local skippedReasonLine = ""
+    if skipped > 0 and pSum and type(pSum.skippedDetails) == "table" and #pSum.skippedDetails > 0 then
+        local detailParts = {}
+        for _, d in ipairs(pSum.skippedDetails) do
+            if type(d) == "table" then
+                local qKey = tostring(d.questKey or d.statCode or "?")
+                local etaTxt = (tonumber(d.etaSec) and tonumber(d.etaSec) < math.huge)
+                    and State.formatDuration(tonumber(d.etaSec))
+                    or "Inf"
+                local capTxt = State.formatDuration((tonumber(d.capMin) or 0) * 60)
+                table.insert(detailParts, string.format("%s (%s > %s)", qKey, etaTxt, capTxt))
+            end
+        end
+        if #detailParts > 0 then
+            skippedReasonLine = "\nSkipped: " .. Theme.escapeRichText(table.concat(detailParts, ", "))
+        end
     end
     if not nextTarget then
         if metaLoading then
@@ -39,8 +59,9 @@ function TabProgression.formatQuestPriorityRichText()
         end
         if #pendingParts > 0 then
             return string.format(
-                '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive Target: Fallback (%s)',
-                Theme.escapeRichText(table.concat(pendingParts, " | "))
+                '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive Target: Fallback (%s)%s',
+                Theme.escapeRichText(table.concat(pendingParts, " | ")),
+                skippedReasonLine
             )
         end
         return '<font color="#34D399"><b>Quest Priority Router</b></font>\nActive Target: All eligible quests complete'
@@ -65,6 +86,7 @@ function TabProgression.formatQuestPriorityRichText()
     if #pendingParts > 0 then
         line = line .. "\nPeriodic: " .. Theme.escapeRichText(table.concat(pendingParts, " | "))
     end
+    line = line .. skippedReasonLine
     return string.format(
         '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive: [%s] %s (%s)\n%s',
         Theme.escapeRichText(nextTarget.questType),

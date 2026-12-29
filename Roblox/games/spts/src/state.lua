@@ -2209,7 +2209,8 @@ function State.sampleRollingStats(force)
     else
         local dTok = curTokens - lastSteadyTokenVal
         lastSteadyTokenVal = curTokens
-        if dTok > 0 and dTok <= STEADY_TOKEN_BURST_CAP then
+        local burstCap = State.getSteadyTokenBurstCap()
+        if dTok > 0 and dTok <= burstCap then
             table.insert(steadyTokenEvents, { t = now, d = dTok })
         end
     end
@@ -2270,7 +2271,8 @@ function State.getRollingRatePerSec(statCode, strictRolling)
 end
 
 function State.getSteadyTokenBurstCap()
-    return STEADY_TOKEN_BURST_CAP
+    local rankTokMin = tonumber(State.getRankTokenPerMin()) or 0
+    return math.max(STEADY_TOKEN_BURST_CAP, math.floor(rankTokMin * 12))
 end
 
 function State.getSteadyTokenRatePerSec()

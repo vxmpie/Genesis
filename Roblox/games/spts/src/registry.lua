@@ -2305,7 +2305,26 @@ function Registry.getLiveEventsSnapshot()
 end
 
 -- --- Step-Function Training Breakpoints ---
-local function collectTrainingTiers(statCode)
+local function resolveBtModeOptions(opts)
+    local btMode = (type(opts) == "table" and opts.btMode ~= nil) and tostring(opts.btMode) or nil
+    local safetyMult = (type(opts) == "table" and tonumber(opts.btSafetyMult)) or nil
+    if btMode == nil or safetyMult == nil then
+        pcall(function()
+            local cfg = require("config")
+            if type(cfg) == "table" and type(cfg.get) == "function" then
+                if btMode == nil then
+                    btMode = tostring(cfg.get("tr_bt_mode") or "Safe AFK")
+                end
+                if safetyMult == nil then
+                    safetyMult = tonumber(cfg.get("tr_bt_safety_mult")) or 2.5
+                end
+            end
+        end)
+    end
+    return btMode or "Safe AFK", safetyMult or 2.5
+end
+
+local function collectTrainingTiers(statCode, opts)
     local stat = tostring(statCode or "")
     local mq = tonumber(State.getStat("MainQuestNo")) or 0
     local tiers = {}
@@ -2337,11 +2356,17 @@ local function collectTrainingTiers(statCode)
             pushTier(db.reqStat, db.give, db.reqMainQuest, db.label)
         end
     elseif stat == "BT" then
+        local btMode, safetyMult = resolveBtModeOptions(opts)
+        local isDeathMode = (btMode == "Death-Train")
         local areas = Registry.getTrainingAreas("BT")
         local verifiedAreas = {}
         for _, area in ipairs(areas) do
             if area.verified == true and area.part then
-                pushTier(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
+                local aReq = tonumber(area.reqStat) or 0
+                local aDmg = tonumber(area.damage) or 0
+                local safeReq = math.max(aReq, aDmg * safetyMult)
+                local deathReq = math.max(aReq, (aDmg > 0) and (aDmg / 10) or aReq)
+                pushTier(isDeathMode and deathReq or safeReq, area.give, area.reqMainQuest, area.name or area.label)
                 if mq >= (tonumber(area.reqMainQuest) or 0) then
                     table.insert(verifiedAreas, area)
                 end
@@ -2351,7 +2376,9 @@ local function collectTrainingTiers(statCode)
         for _, ch in ipairs(chains) do
             local reqMulti = tonumber(ch.reqMulti) or 0
             local areaStart = tonumber(ch.areaStartBT) or 0
-            local baseReq = (areaStart > 0) and areaStart or ((reqMulti > 0) and reqMulti or (tonumber(ch.reqStat) or 0))
+            local baseReq = isDeathMode
+                and ((areaStart > 0) and areaStart or ((reqMulti > 0) and reqMulti or (tonumber(ch.reqStat) or 0)))
+                or ((reqMulti > 0) and reqMulti or ((areaStart > 0) and areaStart or (tonumber(ch.reqStat) or 0)))
             local reqGrowth = tonumber(ch.reqGrowth) or 2.65
             local chGive = math.max(1, tonumber(ch.give) or 1)
             local giveGrowth = tonumber(ch.giveGrowth) or 2
@@ -2395,9 +2422,9 @@ local function collectTrainingTiers(statCode)
     return tiers
 end
 
-function Registry.getNextTrainingBreakpoint(statCode)
+function Registry.getNextTrainingBreakpoint(statCode, opts)
     local stat = tostring(statCode or "")
-    local tiers = collectTrainingTiers(stat)
+    local tiers = collectTrainingTiers(stat, opts)
     if not tiers then
         return nil
     end
@@ -2422,8 +2449,10 @@ function Registry.getNextTrainingBreakpoint(statCode)
     end
 
     local safeCurGive = math.max(curGive, 1)
+    local btMode = (stat == "BT") and select(1, resolveBtModeOptions(opts)) or nil
     return {
         stat = stat,
+        btMode = btMode,
         label = bestNext.label,
         req = bestNext.req,
         current = curVal,
@@ -2446,7 +2475,14 @@ function Registry.estimateStatRatePerSec(statCode)
             useAfkPad = cfg.get("tr_ms_jf_use_afk_pad") == true
         end
     end)
+    local btMode, btSafetyMult = "Safe AFK", 2.5
+    if stat == "BT" then
+        btMode, btSafetyMult = resolveBtModeOptions(nil)
+    end
     local cacheKey = tostring(mult) .. ":" .. tostring(x2Mult) .. ":" .. tostring(useAfkPad)
+    if stat == "BT" then
+        cacheKey = cacheKey .. ":" .. tostring(btMode) .. ":" .. tostring(btSafetyMult)
+    end
     local cachedEntry = cache.coldRateCache[stat]
     local estRate = nil
     if cachedEntry and cachedEntry.key == cacheKey and (now - cachedEntry.at) < 5.0 then
@@ -2527,7 +2563,7 @@ function Registry.estimateStatRatePerSec(statCode)
     return estRate, "estimated"
 end
 
-function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
+function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec, opts)
     local stat = tostring(statCode or "")
     local curVal = tonumber(State.getStat(stat)) or 0
     local target = tonumber(targetVal) or 0
@@ -2547,7 +2583,7 @@ function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
     end
 
     local linearEtaSec = (target - curVal) / rate
-    local tiers = collectTrainingTiers(stat)
+    local tiers = collectTrainingTiers(stat, opts)
     if not tiers or #tiers == 0 then
         return linearEtaSec, {
             linearEtaSec = linearEtaSec,
