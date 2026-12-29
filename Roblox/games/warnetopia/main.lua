@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v33",
-    commit = "17f3c55",
-    builtAt = "2026-12-29 15:46",
+    commit = "b59b89c",
+    builtAt = "2026-12-30 01:17",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
-        { hash = "17f3c55", date = "2026-12-29", message = "fix(spts): ship v8.6.2 restore xp popups, boot auto-heal, dump-before-ack, and bt fallback" },
-        { hash = "6890f14", date = "2026-12-29", message = "chore(roblox): rebuild spts v8.6.1 and warnetopia bundles" },
-        { hash = "39b094e", date = "2026-12-29", message = "fix(spts): ship v8.6.1 unified best-afk, clean travel, quest ordering, bugfixes, and dynamic discovery" },
-        { hash = "ccc7acf", date = "2026-12-29", message = "feat(discord): deliver v5.2 portfolio edition with png charts, 2-way remote, themes, and self-healing migration" },
-        { hash = "0528af4", date = "2026-12-29", message = "chore(roblox): rebuild spts v8.6.0 and warnetopia bundles" },
-        { hash = "493bb8c", date = "2026-12-29", message = "feat(spts): add phase 10 v8.6.0 auto-best, lag catch-up, hybrid travel, and remote bridge" },
-        { hash = "e0dedf0", date = "2026-12-29", message = "feat(discord): upgrade to v5.1 with real diag schema, emoji theme, CVE tab, blueprint export and milestones" },
-        { hash = "996347b", date = "2026-12-29", message = "feat(discord): refactor to Casual Gamer Hub v5.0 with smart multi-channel router" },
+        { hash = "b59b89c", date = "2026-12-30", message = "fix(bridge): exclude Dashboard/data from mtime watcher and require acked+pull ok in audit-sync" },
+        { hash = "889fd24", date = "2026-12-30", message = "feat(bridge): add v2 bridge watcher, localhost audit-sync API, and Discord row-3 controls" },
+        { hash = "9ae482c", date = "2026-12-30", message = "build(spts): regenerate main.lua bundle for v8.7.3" },
+        { hash = "a3d9f54", date = "2026-12-30", message = "feat(spts): add async run_full_audit remote command and bump to v8.7.3" },
+        { hash = "86c4214", date = "2026-12-29", message = "fix(discord): ship v5.3.1 adb list reader, grief/stale/oscillator guards, and v5.3 labels" },
+        { hash = "9ed7397", date = "2026-12-29", message = "chore(spts): rebuild bundle for v8.7.2 hardening (86a56ca)" },
+        { hash = "86a56ca", date = "2026-12-29", message = "fix(spts): harden v8.7.2 ev routing, reward key, snipe roi, and rep tier fallback" },
+        { hash = "0eee328", date = "2026-12-29", message = "feat(discord): ship Mothership Hub v5.3.0 with adaptive pct, active charts, and 3 alerts" },
     },
 }
 end
@@ -3771,6 +3771,10 @@ local function attachMiniHudDrawer(bar, content, actionsFrame, barSizeLimit, get
         expanded = not expanded
         pcall(syncDrawerHeight)
     end))
+
+    function pill:isDrawerOpen()
+        return expanded == true
+    end
 
     local lastDrawerSig = "__init__"
     function pill:setDrawerModes(modes)
