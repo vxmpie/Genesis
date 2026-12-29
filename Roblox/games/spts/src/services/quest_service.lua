@@ -48,6 +48,7 @@ local lastStarterPackDismissAt = 0
 local lastTokenGiftClaimAt = 0
 local prioritizedCache = { at = 0, key = "", result = nil, promotedDailyKey = nil }
 local lastPromotedDailyKey = nil
+local lastStickyPeriodic = { key = nil, questType = nil, at = 0, cacheKeyBase = "" }
 
 local function invalidatePrioritizedCache()
     prioritizedCache.at = 0
@@ -55,6 +56,10 @@ local function invalidatePrioritizedCache()
     prioritizedCache.result = nil
     prioritizedCache.promotedDailyKey = nil
     lastPromotedDailyKey = nil
+    lastStickyPeriodic.key = nil
+    lastStickyPeriodic.questType = nil
+    lastStickyPeriodic.at = 0
+    lastStickyPeriodic.cacheKeyBase = ""
 end
 
 local function isSurvivalBusy()
@@ -971,7 +976,7 @@ local function collectPeriodicTargets(questType, dataKey)
                     local remaining = math.max(0, req - prog)
                     local estRate, rateSrc = 0, "none"
                     if type(Registry.estimateStatRatePerSec) == "function" then
-                        local r, src = Registry.estimateStatRatePerSec(statCode)
+                        local r, src = Registry.estimateStatRatePerSec(statCode, { useColdEstimate = true })
                         estRate = tonumber(r) or 0
                         rateSrc = tostring(src or "estimated")
                     end
@@ -1314,15 +1319,18 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
     local promotedDailyKey = nil
     local etaFilterEnabled = Config.get("q_periodic_eta_filter") ~= false
     local dailyMaxSec = (tonumber(Config.get("q_daily_max_eta_min")) or 120) * 60
-    if etaFilterEnabled
-        and chosen ~= nil
-        and chosenBucket == "Weekly"
+    local weeklyMaxSec = (tonumber(Config.get("q_weekly_max_eta_min")) or 720) * 60
+    local dailyPromoCapSec = math.min(20 * 3600, math.max(dailyMaxSec, weeklyMaxSec))
+    local canCheckDailyPromo = etaFilterEnabled
         and dailyBucketIdx ~= nil
-        and chosenBucketIdx ~= nil
-        and dailyBucketIdx < chosenBucketIdx
         and type(bucketTargets.Daily) == "table"
-    then
-        local weeklyEtaSec = tonumber(chosen.etaSec) or math.huge
+        and (
+            (chosen ~= nil and chosenBucket == "Weekly" and chosenBucketIdx ~= nil and dailyBucketIdx < chosenBucketIdx)
+            or (chosen == nil)
+        )
+    if canCheckDailyPromo then
+        local weeklyEtaSec = (chosen ~= nil) and (tonumber(chosen.etaSec) or math.huge) or math.huge
+        local maxAllowedEta = (chosen ~= nil) and math.min(20 * 3600, weeklyEtaSec) or dailyPromoCapSec
         local bestDaily = nil
         local bestDailyEta = math.huge
         for _, d in ipairs(bucketTargets.Daily) do
@@ -1338,8 +1346,8 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
                     and (not concurrentMsJfBlocked)
                 if (not isSkippedMsJf)
                     and dEta > dailyMaxSec
-                    and dEta <= (20 * 3600)
-                    and dEta < weeklyEtaSec
+                    and dEta <= maxAllowedEta
+                    and ((chosen == nil) or (dEta < weeklyEtaSec))
                     and dEta < bestDailyEta
                 then
                     bestDaily = d
@@ -1350,10 +1358,56 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         if bestDaily ~= nil then
             bestDaily.promotedFromFilter = true
             chosen = bestDaily
+            chosenBucket = "Daily"
             promotedDailyKey = tostring(bestDaily.questKey or "")
         end
     end
     if filterStat == nil then
+        local stickyHeld = false
+        if lastStickyPeriodic.key ~= nil
+            and lastStickyPeriodic.cacheKeyBase == cacheKey
+            and (now - lastStickyPeriodic.at) < 15.0
+        then
+            local higherNonPeriodic = (chosen ~= nil and chosen.questType ~= "Daily" and chosen.questType ~= "Weekly")
+            local fasterUnskippedDaily = (chosen ~= nil and chosen.questType == "Daily" and chosen.promotedFromFilter ~= true and lastStickyPeriodic.questType ~= "Daily")
+            if (not higherNonPeriodic) and (not fasterUnskippedDaily) then
+                local stickyMatch = nil
+                for _, pBucket in ipairs({ "Daily", "Weekly" }) do
+                    local pRows = bucketTargets[pBucket]
+                    if type(pRows) == "table" then
+                        for _, row in ipairs(pRows) do
+                            if type(row) == "table" and tostring(row.questKey or "") == lastStickyPeriodic.key and row.met ~= true then
+                                stickyMatch = row
+                                break
+                            end
+                        end
+                    end
+                    if stickyMatch then
+                        break
+                    end
+                end
+                if stickyMatch ~= nil then
+                    chosen = stickyMatch
+                    promotedDailyKey = stickyMatch.promotedFromFilter and tostring(stickyMatch.questKey or "") or promotedDailyKey
+                    stickyHeld = true
+                end
+            end
+        end
+        if not stickyHeld then
+            if chosen ~= nil and (chosen.questType == "Daily" or chosen.questType == "Weekly") and chosen.questKey ~= nil then
+                if lastStickyPeriodic.key ~= tostring(chosen.questKey) or lastStickyPeriodic.cacheKeyBase ~= cacheKey then
+                    lastStickyPeriodic.at = now
+                end
+                lastStickyPeriodic.key = tostring(chosen.questKey)
+                lastStickyPeriodic.questType = tostring(chosen.questType)
+                lastStickyPeriodic.cacheKeyBase = cacheKey
+            else
+                lastStickyPeriodic.key = nil
+                lastStickyPeriodic.questType = nil
+                lastStickyPeriodic.at = 0
+                lastStickyPeriodic.cacheKeyBase = ""
+            end
+        end
         lastPromotedDailyKey = promotedDailyKey
     end
     prioritizedCache.at = now

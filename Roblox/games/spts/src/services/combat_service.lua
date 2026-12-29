@@ -663,6 +663,7 @@ end
 
 local function maintainCombatDumbbell()
     if Config.get("cb_hold_dumbbell") == true or State.isDumbbellMobSync == true then
+        TrainService.unequipChainIfNeeded()
         TrainService.ensureCombatDumbbellNonBlocking()
         if State.isDumbbellMobSync == true then
             TrainService.syncActiveTrainMetadata("FS", nil)
@@ -3790,12 +3791,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
             local clickRange = tonumber(meta.clickRange) or 200
             local inRange = (myHrp ~= nil and skillPart ~= nil and skillPart.Parent ~= nil)
                 and ((myHrp.Position - skillPart.Position).Magnitude <= clickRange)
-            local isFrostWraithSafe = (tostring(skillId) == "FrostWraithSkill" or meta.mode == "FrostWraith")
-                and meta.selfTeleports == true
-                and CombatService.isZoneSafe(zone) == true
-                and (zonePp > 0 and pp >= zonePp * monsterRatio)
-            local selfTpBlocked = (not isFrostWraithSafe)
-                and (meta.selfTeleports == true and hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true)
+            local selfTpBlocked = (meta.selfTeleports == true)
             if (not selfTpBlocked) and canTargetMonster and hazardOk and inRange then
                 local cdKey = "Special_" .. tostring(skillId)
                 local srvKey = tostring(meta.cdKey or "SpecialSkillAt")

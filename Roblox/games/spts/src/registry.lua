@@ -2463,7 +2463,7 @@ function Registry.getNextTrainingBreakpoint(statCode, opts)
     }
 end
 
-function Registry.estimateStatRatePerSec(statCode)
+function Registry.estimateStatRatePerSec(statCode, opts)
     local stat = tostring(statCode or "")
     local now = os.clock()
     local mult = math.max(1, tonumber(State.getMultiplier(stat)) or 1)
@@ -2555,6 +2555,9 @@ function Registry.estimateStatRatePerSec(statCode)
         local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 50.0)
         estRate = math.max(1, curGive * mult * x2Mult * gearMult * cadence)
         cache.coldRateCache[stat] = { at = now, key = cacheKey, rate = estRate }
+    end
+    if type(opts) == "table" and opts.useColdEstimate == true then
+        return estRate, "estimated"
     end
     local rolling = tonumber(State.getRollingRatePerSec(stat, true)) or 0
     if rolling > 0 and rolling >= (estRate * 0.20) then
