@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.4.0",
-    commit = "bb29239",
-    builtAt = "2026-12-29 11:01",
+    version = "v8.4.1",
+    commit = "19c8967",
+    builtAt = "2026-12-29 13:15",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "19c8967", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.4.1 & warnetopia main.lua at 163c9ea" },
+        { hash = "163c9ea", date = "2026-12-29", message = "feat(spts): Phase 7 v8.4.1 dumbbell fix, theme sync, smart gear & auto-snipe" },
+        { hash = "0492f6f", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.4.0 & warnetopia main.lua at bb29239" },
         { hash = "bb29239", date = "2026-12-29", message = "feat(spts): Phase 6 v8.4.0 Obsidian Sovereign 3.0 tactical radar, AR beacons, Strategy Oracle & chart upgrades" },
         { hash = "7dbbd89", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.1 at 4198ef0" },
         { hash = "4198ef0", date = "2026-12-29", message = "feat(spts): Phase 5B v8.3.1 Flight Deck overhaul for remaining 5 tabs" },
         { hash = "0a0c5a0", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.0 at f57942a" },
         { hash = "f57942a", date = "2026-12-29", message = "feat(spts): Phase 5A v8.3.0 Tactical Flight Deck widgets, drawer, and telemetry" },
-        { hash = "61b66b1", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.0 at 88061d3" },
-        { hash = "88061d3", date = "2026-12-29", message = "feat(spts): Phase 5A v8.3.0 Obsidian Sovereign 2.0 dashboard and widgets" },
-        { hash = "f4b2fd1", date = "2026-12-29", message = "build(spts): rebuild main.lua for v8.2.5 (601d2c9)" },
     },
 }
 end
@@ -141,6 +141,42 @@ local GENESIS_THEMES = {
         },
     },
 }
+
+local DEFAULT_ACCENT_HEX = "F5B82E"
+local activeThemeAccent = Color3.fromHex(DEFAULT_ACCENT_HEX)
+
+local function darkenColor3(col, factor)
+    local f = math.clamp(tonumber(factor) or 0.62, 0, 1)
+    return Color3.new(col.R * f, col.G * f, col.B * f)
+end
+
+local function getThemeAccent(Library)
+    if type(Library) == "table" and type(Library.Scheme) == "table" then
+        local ac = Library.Scheme.AccentColor
+        if typeof(ac) == "Color3" then
+            return ac
+        end
+        if type(ac) == "string" then
+            local ok, col = pcall(Color3.fromHex, ac)
+            if ok and col then
+                return col
+            end
+        end
+    end
+    return Color3.fromHex(DEFAULT_ACCENT_HEX)
+end
+
+local function notifyThemeAccentChanged(Library, accentCol)
+    local listeners = type(Library) == "table" and Library._genesisAccentListeners or nil
+    if type(listeners) ~= "table" then
+        return
+    end
+    for _, fn in ipairs(listeners) do
+        if type(fn) == "function" then
+            pcall(fn, accentCol)
+        end
+    end
+end
 
 local SEMANTIC_HEX = {
     gold = "F5B82E",
@@ -491,11 +527,13 @@ local function applyMainFrameRim(Library)
             grad.Name = "GenesisGoldGradient"
             grad.Parent = rim
         end
+        local accentCol = getThemeAccent(Library)
+        local darkAccent = darkenColor3(accentCol, 0.62)
         grad.Rotation = 35
         grad.Color = ColorSequence.new({
-            ColorSequenceKeypoint.new(0, Color3.fromHex("F5B82E")),
-            ColorSequenceKeypoint.new(0.5, Color3.fromHex("B3770E")),
-            ColorSequenceKeypoint.new(1, Color3.fromHex("F5B82E")),
+            ColorSequenceKeypoint.new(0, accentCol),
+            ColorSequenceKeypoint.new(0.5, darkAccent),
+            ColorSequenceKeypoint.new(1, accentCol),
         })
     end)
 end
@@ -528,7 +566,7 @@ local function styleFloatingToggle(floatingToggle)
             stroke.Parent = target
         end
         stroke.Thickness = 1.8
-        stroke.Color = Color3.fromHex("F5B82E")
+        stroke.Color = activeThemeAccent
         stroke.Transparency = 0
         stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     end)
@@ -557,7 +595,7 @@ local function styleGroupbox(groupbox)
                 local bar = Instance.new("Frame")
                 bar.Name = "GenesisAccentBar"
                 bar.Size = UDim2.fromOffset(3, 16)
-                bar.BackgroundColor3 = Color3.fromHex("F5B82E")
+                bar.BackgroundColor3 = activeThemeAccent
                 bar.BorderSizePixel = 0
                 if top:FindFirstChildOfClass("UIListLayout") then
                     bar.LayoutOrder = -100
@@ -617,6 +655,11 @@ local function ensureHeaderCmdButton(Library, mainFrame, titleInst)
     end
     local existing = Library._genesisCmdButton
     if existing and existing.Parent then
+        existing.TextColor3 = activeThemeAccent
+        local exStroke = existing:FindFirstChildOfClass("UIStroke")
+        if exStroke then
+            exStroke.Color = activeThemeAccent
+        end
         return
     end
     local header = (titleInst and titleInst.Parent) or mainFrame:FindFirstChild("Topbar") or mainFrame
@@ -637,7 +680,7 @@ local function ensureHeaderCmdButton(Library, mainFrame, titleInst)
     btn.AutoButtonColor = false
     btn.Font = Enum.Font.GothamBold
     btn.TextSize = 10
-    btn.TextColor3 = Color3.fromHex("F5B82E")
+    btn.TextColor3 = activeThemeAccent
     btn.Text = "Cmd"
     btn.ZIndex = 10
     if header:FindFirstChildOfClass("UIListLayout") then
@@ -654,7 +697,7 @@ local function ensureHeaderCmdButton(Library, mainFrame, titleInst)
     corner.CornerRadius = UDim.new(0, 5)
     corner.Parent = btn
     local stroke = Instance.new("UIStroke")
-    stroke.Color = Color3.fromHex("F5B82E")
+    stroke.Color = activeThemeAccent
     stroke.Thickness = 1
     stroke.Transparency = 0.4
     stroke.Parent = btn
@@ -749,9 +792,36 @@ local function applyGenesisChrome(Library, titleText, floatingToggle)
     if resolvedFloat ~= nil then
         Library._genesisFloatingToggle = resolvedFloat
     end
+    local nextAccent = getThemeAccent(Library)
+    local accentChanged = (Library._genesisLastAccent == nil)
+        or (math.abs(Library._genesisLastAccent.R - nextAccent.R) > 0.002)
+        or (math.abs(Library._genesisLastAccent.G - nextAccent.G) > 0.002)
+        or (math.abs(Library._genesisLastAccent.B - nextAccent.B) > 0.002)
+    activeThemeAccent = nextAccent
+    Library._genesisLastAccent = nextAccent
     applyMainFrameRim(Library)
     fixWindowHeaderTitle(Library, resolvedTitle)
     styleFloatingToggle(resolvedFloat)
+    pcall(function()
+        local sg = Library.ScreenGui
+        if sg then
+            for _, d in ipairs(sg:GetDescendants()) do
+                if (d.Name == "GenesisTabUnderline" or d.Name == "GenesisAccentBar") and d:IsA("GuiObject") then
+                    d.BackgroundColor3 = nextAccent
+                end
+            end
+        end
+        if Library._genesisCmdButton and Library._genesisCmdButton.Parent then
+            Library._genesisCmdButton.TextColor3 = nextAccent
+            local cmdStroke = Library._genesisCmdButton:FindFirstChildOfClass("UIStroke")
+            if cmdStroke then
+                cmdStroke.Color = nextAccent
+            end
+        end
+    end)
+    if accentChanged then
+        notifyThemeAccentChanged(Library, nextAccent)
+    end
 end
 
 local function hookLibraryChromeMethods(Library)
@@ -1183,7 +1253,7 @@ local function hardenTabboxSubTabHeader(subTab, tabbox)
                 underline.AnchorPoint = Vector2.new(0.5, 1)
                 underline.Position = UDim2.new(0.5, 0, 1, 0)
                 underline.Size = UDim2.new(0.75, 0, 0, 2)
-                underline.BackgroundColor3 = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.AccentColor)
+                underline.BackgroundColor3 = activeThemeAccent
                 underline.BorderSizePixel = 0
                 underline.ZIndex = (btnHolder.ZIndex or 1) + 2
                 local uc = Instance.new("UICorner")
@@ -1274,6 +1344,9 @@ local function resolveSemanticColor(colorOrState, fallbackHex)
     end
     if type(colorOrState) == "string" then
         local key = string.lower(colorOrState)
+        if key == "gold" or key == "accent" then
+            return activeThemeAccent
+        end
         local hex = SEMANTIC_HEX[key]
         if hex then
             return Color3.fromHex(hex)
@@ -1283,7 +1356,7 @@ local function resolveSemanticColor(colorOrState, fallbackHex)
             return col
         end
     end
-    return Color3.fromHex(fallbackHex or "F5B82E")
+    return fallbackHex and Color3.fromHex(fallbackHex) or activeThemeAccent
 end
 
 local function sanitizeFiniteNumber(val, defaultVal)
@@ -5758,6 +5831,13 @@ local function makeFallbackHub(fallbackGui, Library)
         toggleCommandPalette = function()
             return false
         end,
+        getAccentColor = function()
+            return Color3.fromHex(DEFAULT_ACCENT_HEX)
+        end,
+        onThemeAccentChanged = function()
+            return function()
+            end
+        end,
         setTabBanner = function()
             return false
         end,
@@ -5902,6 +5982,7 @@ function UIHub.create(opts)
         _floats = {},
         _widgets = {},
         _tabChangedListeners = {},
+        _accentListeners = {},
         _activeTabName = nil,
         mainFrame = Library.ScreenGui and Library.ScreenGui:FindFirstChild("Main") or nil,
         privacyMode = false,
@@ -5999,6 +6080,27 @@ function UIHub.create(opts)
             for i = #self._tabChangedListeners, 1, -1 do
                 if self._tabChangedListeners[i] == callback then
                     table.remove(self._tabChangedListeners, i)
+                end
+            end
+        end
+    end
+
+    Library._genesisAccentListeners = hub._accentListeners
+
+    function hub:getAccentColor()
+        return getThemeAccent(self.Library)
+    end
+
+    function hub:onThemeAccentChanged(callback)
+        if type(callback) ~= "function" then
+            return function()
+            end
+        end
+        table.insert(self._accentListeners, callback)
+        return function()
+            for i = #self._accentListeners, 1, -1 do
+                if self._accentListeners[i] == callback then
+                    table.remove(self._accentListeners, i)
                 end
             end
         end
@@ -12866,6 +12968,8 @@ local DEFAULTS = {
     tr_target_jf = "1M",
     tr_auto_push_next_zone = false,
     tr_zone_push_min_pct = 80,
+    tr_auto_snipe_breakpoint = true,
+    tr_auto_snipe_min_pct = 90,
     tr_weekend_x2_pivot = false,
 
     -- --- Respawn & Anti-PvP ---
@@ -13043,6 +13147,7 @@ local DEFAULTS = {
     -- --- Gear, Packs & Shop ---
     gear_auto_best = false,
     gear_auto_best_on_stat_switch = true,
+    gear_smart_loadout_enabled = true,
     gear_skin_preset = {},
     pack_auto_roll = false,
     pack_id = 1,
@@ -13436,7 +13541,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.4.0 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.4.1 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -25459,6 +25564,19 @@ local lastSeenTrainStat = nil
 local trainStatChangedAt = 0
 local lastPresenceSyncStat = nil
 local lastEquippedPresence = nil
+local lastSmartSwapAt = 0
+local lastSmartContext = "Idle"
+local lastSmartEquipped = {}
+local VERIFIED_SMART_SLOTS = { "Helmet", "Body", "Shoulder", "Hand", "Leg", "Wing" }
+local VERIFIED_SMART_SLOT_SET = {
+    Helmet = true,
+    Body = true,
+    Shoulder = true,
+    Hand = true,
+    Leg = true,
+    Wing = true,
+}
+local SMART_SWAP_DEBOUNCE_SEC = 6.0
 local needShardNpcProximity = false
 local isAutoRolling = false
 local isRollInFlight = false
@@ -26224,6 +26342,160 @@ function GearService.getActivePresenceInfo()
     }
 end
 
+-- --- Smart Context Gear Optimizer (v1672 verified) ---
+local function resolveSmartLoadoutContext()
+    if State.isCombatEngaged == true or tostring(State.activeMode or "") == "Combat" then
+        return "Combat"
+    end
+    local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+    if FULL_STAT_NAMES[stat] then
+        return stat
+    end
+    return "FS"
+end
+
+local function scoreItemForContext(meta, context)
+    if type(meta) ~= "table" or type(meta.Stat) ~= "table" then
+        return 0
+    end
+    local st = meta.Stat
+    local dmg = tonumber(st.Damage) or 0
+    local bt = tonumber(st.BodyToughness) or 0
+    local hp = tonumber(st.MaxHealth) or 0
+    local fs = tonumber(st.FistStrength) or 0
+    local pp = tonumber(st.PsychicPower) or 0
+    local ms = tonumber(st.MovementSpeed) or 0
+    local jf = tonumber(st.JumpForce) or 0
+    if context == "Combat" then
+        return (dmg * 1000) + ((fs + pp) * 0.5) + (hp * 0.05)
+    elseif context == "BT" then
+        return bt + hp
+    elseif context == "FS" then
+        return fs + (dmg * 0.01)
+    elseif context == "PP" then
+        return pp + (dmg * 0.01)
+    elseif context == "MS" then
+        return ms + (jf * 0.01)
+    elseif context == "JF" then
+        return jf + (ms * 0.01)
+    end
+    return dmg + bt + fs + pp
+end
+
+local function getEquippedNonAuraBySlot(data, cfgItems)
+    local equipped = {}
+    if type(data) ~= "table" then
+        return equipped
+    end
+    for _, fieldName in ipairs({ "Equipped", "Equipment", "EquippedItems" }) do
+        local tbl = data[fieldName]
+        if type(tbl) == "table" then
+            for k, v in pairs(tbl) do
+                local itemId = (type(v) == "string" or type(v) == "number") and v or k
+                local meta = type(cfgItems) == "table" and cfgItems[itemId] or nil
+                if type(meta) == "table" and meta.Type ~= "Aura" then
+                    local slotName = (meta.Type == "Armor" and meta.Category) or meta.Type
+                    if slotName and VERIFIED_SMART_SLOT_SET[tostring(slotName)] then
+                        equipped[tostring(slotName)] = itemId
+                    end
+                elseif VERIFIED_SMART_SLOT_SET[tostring(k)] and itemId ~= nil and itemId ~= false and itemId ~= "" then
+                    equipped[tostring(k)] = itemId
+                end
+            end
+        end
+    end
+    return equipped
+end
+
+local function stepSmartLoadout(now)
+    if Config.get("gear_smart_loadout_enabled") ~= true then
+        return false
+    end
+    if State.isRollingPack == true or State.isDead == true or State.isEvading == true then
+        return false
+    end
+    if (now - lastSmartSwapAt) < SMART_SWAP_DEBOUNCE_SEC then
+        return false
+    end
+    local data = State.getClientData()
+    local itemCfg = Registry.getItemConfig()
+    local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
+    local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+    if not items or not cfgItems or next(cfgItems) == nil then
+        return false
+    end
+
+    local context = resolveSmartLoadoutContext()
+    lastSmartContext = context
+    local currentBySlot = getEquippedNonAuraBySlot(data, cfgItems)
+    local bestBySlot = {}
+    for itemId, rawQty in pairs(items) do
+        local qty = type(rawQty) == "number" and rawQty
+            or (type(rawQty) == "table" and (tonumber(rawQty.Amount) or tonumber(rawQty.Count) or tonumber(rawQty.Value) or tonumber(rawQty.Qty) or 0) or 0)
+        if qty > 0 then
+            local meta = cfgItems[itemId]
+            if type(meta) == "table" and (meta.Type == "Armor" or meta.Type == "Wing") then
+                local slotName = (meta.Type == "Armor" and meta.Category) or meta.Type
+                slotName = tostring(slotName or "")
+                if VERIFIED_SMART_SLOT_SET[slotName] then
+                    local score = scoreItemForContext(meta, context)
+                    local prev = bestBySlot[slotName]
+                    if (not prev) or score > prev.score then
+                        bestBySlot[slotName] = {
+                            uid = itemId,
+                            name = tostring(meta.Name or itemId),
+                            score = score,
+                        }
+                    end
+                end
+            end
+        end
+    end
+
+    local swappedSlot = nil
+    local swappedName = nil
+    for _, slotName in ipairs(VERIFIED_SMART_SLOTS) do
+        local best = bestBySlot[slotName]
+        local curId = currentBySlot[slotName]
+        if best and best.score > 0 and tostring(curId or "") ~= tostring(best.uid) then
+            local ok = State.fireRemoteThrottled("smart_gear_" .. slotName, 1.0, { "InvRequest", "Equip", { UID = best.uid } })
+            if ok then
+                lastSmartSwapAt = now
+                currentBySlot[slotName] = best.uid
+                lastSmartEquipped[slotName] = best.name
+                swappedSlot = slotName
+                swappedName = best.name
+                Watcher.recordAction("GEAR", string.format("Smart Gear [%s] %s -> %s", context, slotName, best.name))
+                break
+            end
+        elseif curId ~= nil and cfgItems[curId] then
+            lastSmartEquipped[slotName] = tostring(cfgItems[curId].Name or curId)
+        end
+    end
+    return swappedSlot ~= nil, swappedSlot, swappedName
+end
+
+function GearService.getSmartLoadoutStatus()
+    local parts = {}
+    for _, slotName in ipairs(VERIFIED_SMART_SLOTS) do
+        local nm = lastSmartEquipped[slotName]
+        if nm and nm ~= "" then
+            table.insert(parts, slotName .. ":" .. nm)
+        end
+    end
+    local summary = (#parts > 0) and table.concat(parts, " | ") or "Awaiting swap / inventory"
+    return {
+        context = lastSmartContext,
+        equippedSummary = summary,
+        lastSwapAt = lastSmartSwapAt,
+        verifiedSlots = VERIFIED_SMART_SLOTS,
+    }
+end
+
+function GearService.stepFast()
+    return stepSmartLoadout(os.clock())
+end
+
 -- --- Auto Step ---
 local function computePackMissProb(packId, ownedGroups)
     local packItems = Registry.getPackItems(packId)
@@ -26306,6 +26578,8 @@ function GearService.stepAuto()
             end
         end
     end
+
+    stepSmartLoadout(now)
 
     if Config.get("pack_auto_roll") == true
         and not isAutoRolling
@@ -26441,6 +26715,9 @@ function GearService.destroy()
     trainStatChangedAt = 0
     lastPresenceSyncStat = nil
     lastEquippedPresence = nil
+    lastSmartSwapAt = 0
+    lastSmartContext = "Idle"
+    lastSmartEquipped = {}
 end
 
 return GearService
@@ -33375,6 +33652,7 @@ local tsState = {
     lastSyncedFlyVal = nil,
     lastGuardSquadCheckAt = 0,
     lastGuardSquadFireAt = 0,
+    breakpointSnipe = nil,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -34179,6 +34457,10 @@ end
 local function getLiveDumbbellTier()
     local char = State.getCharacter()
     if (not char) or char:FindFirstChild("Fist Training2") == nil then
+        appliedDumbbellIdx = 0
+        if os.clock() >= (gearState.pendingDumbbellCheckAt or 0) then
+            gearState.dumbbellEquipAt = 0
+        end
         return 0
     end
     local hasChild, suffixTier = detectCharacterWeightChild(char, "SPTS_Dumbell_Weight")
@@ -34201,7 +34483,12 @@ local function getLiveDumbbellTier()
         return tonumber(attr) or 0
     end
     local data = State.getClientData()
-    return type(data) == "table" and (tonumber(data.EquippedFSWeight or data.FSWeight) or 0) or 0
+    local rawTier = type(data) == "table" and (tonumber(data.EquippedFSWeight or data.FSWeight) or 0) or 0
+    if rawTier == 0 and os.clock() >= (gearState.pendingDumbbellCheckAt or 0) then
+        appliedDumbbellIdx = 0
+        gearState.dumbbellEquipAt = 0
+    end
+    return rawTier
 end
 
 local function formatGearTier(tier, items)
@@ -34223,8 +34510,11 @@ function TrainService.getChainDumbbellStatus()
         chainTier = appliedChainIdx
     end
     local dbTier = getLiveDumbbellTier()
-    if dbTier <= 0 and char and char:FindFirstChild("Fist Training2") ~= nil and appliedDumbbellIdx > 0 then
-        dbTier = appliedDumbbellIdx
+    if dbTier <= 0 and char and char:FindFirstChild("Fist Training2") ~= nil
+        and gearState.pendingDumbbellTier > 0
+        and os.clock() < (gearState.pendingDumbbellCheckAt or 0)
+    then
+        dbTier = gearState.pendingDumbbellTier
     end
     return string.format(
         "Live Chain: %s | Dumbbell: %s",
@@ -34290,8 +34580,17 @@ function TrainService.applyDumbbellNow(idx, force)
         local now = os.clock()
         verifyPendingDumbbell(now)
         local liveTier = getLiveDumbbellTier()
-        if char:FindFirstChild("Fist Training2") ~= nil and (liveTier == target or appliedDumbbellIdx == target) then
-            if gearState.pendingDumbbellTier == target and now < gearState.pendingDumbbellCheckAt then
+        local hasTool = char:FindFirstChild("Fist Training2") ~= nil
+        local pendingSame = gearState.pendingDumbbellTier == target and now < (gearState.pendingDumbbellCheckAt or 0)
+        if (not hasTool) or (liveTier == 0 and not pendingSame) then
+            appliedDumbbellIdx = 0
+            if not pendingSame then
+                gearState.dumbbellEquipAt = 0
+            end
+        end
+        local trusted = hasTool and (liveTier == target or pendingSame)
+        if trusted then
+            if pendingSame then
                 hideWeightFrame("FistUpgradeFrame")
                 return true
             end
@@ -34311,7 +34610,7 @@ function TrainService.applyDumbbellNow(idx, force)
         if (now - State.lastSwapAt) < swapWait then
             return false
         end
-        if char:FindFirstChild("Fist Training2") == nil then
+        if not hasTool then
             TrainService.equipToolNow("Fist Training2")
             gearState.dumbbellEquipAt = now
             return false
@@ -34319,7 +34618,7 @@ function TrainService.applyDumbbellNow(idx, force)
         if gearState.dumbbellEquipAt > 0 and (now - gearState.dumbbellEquipAt) < 0.08 then
             return false
         end
-        if getLiveDumbbellTier() ~= target then
+        if getLiveDumbbellTier() ~= target and (now - (gearState.lastDumbbellFireAt or 0)) >= swapWait then
             local ok = State.fireRemote({ "FistWeight_Request", target })
             if not ok then
                 return false
@@ -34634,8 +34933,13 @@ function TrainService.ensureCombatDumbbellNonBlocking()
     end
     local tool = char:FindFirstChild("Fist Training2")
     if not tool then
+        appliedDumbbellIdx = 0
+        if now >= (gearState.pendingDumbbellCheckAt or 0) then
+            gearState.dumbbellEquipAt = 0
+        end
         if TrainService.equipToolNow("Fist Training2") then
             gearState.combatEquipAt = now
+            gearState.dumbbellEquipAt = now
         end
         return false
     end
@@ -34644,12 +34948,17 @@ function TrainService.ensureCombatDumbbellNonBlocking()
         local db = pickBestDumbbell()
         if db then
             local liveTier = getLiveDumbbellTier()
+            local pendingSame = gearState.pendingDumbbellTier == db.id and now < (gearState.pendingDumbbellCheckAt or 0)
+            if liveTier == 0 and not pendingSame then
+                appliedDumbbellIdx = 0
+                gearState.dumbbellEquipAt = 0
+            end
             local trusted = char:FindFirstChild("Fist Training2") ~= nil
-                and (liveTier == db.id or appliedDumbbellIdx == db.id)
-            local pendingSame = gearState.pendingDumbbellTier == db.id and now < gearState.pendingDumbbellCheckAt
+                and (liveTier == db.id or pendingSame)
             local backedOff = gearState.dumbbellBackoffTier == db.id and now < gearState.dumbbellBackoffUntil
             local swapWait = (gearState.chainUnequippedAt > 0 and (now - gearState.chainUnequippedAt) < 10.0) and 0.65 or SWAP_COOLDOWN
-            if (not trusted) and (not pendingSame) and (not backedOff) and liveTier ~= db.id and (now - State.lastSwapAt) >= swapWait then
+            local fireReady = (now - (gearState.lastDumbbellFireAt or 0)) >= swapWait
+            if (not trusted) and (not pendingSame) and (not backedOff) and liveTier ~= db.id and (now - State.lastSwapAt) >= swapWait and fireReady then
                 local ok = State.fireRemote({ "FistWeight_Request", db.id })
                 if ok then
                     State.lastSwapAt = now
@@ -34661,7 +34970,9 @@ function TrainService.ensureCombatDumbbellNonBlocking()
                     Watcher.recordAction("DUMBBELL", "Requested Dumbbell tier " .. tostring(db.id))
                 end
             elseif trusted then
-                appliedDumbbellIdx = db.id
+                if liveTier == db.id then
+                    appliedDumbbellIdx = db.id
+                end
                 hideWeightFrame("FistUpgradeFrame")
             end
         end
@@ -34982,6 +35293,10 @@ function TrainService.getActiveZonePushInfo()
     return zonePushState.activeInfo
 end
 
+function TrainService.getActiveBreakpointSnipe()
+    return tsState.breakpointSnipe
+end
+
 function TrainService.getActiveZonePushEta()
     local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") ~= true
@@ -35067,6 +35382,83 @@ end
 
 function TrainService.resolveTargetStat()
     local mode = tostring(Config.get("tr_mode") or "Single Stat")
+    if Config.get("tr_auto_snipe_breakpoint") ~= true then
+        tsState.breakpointSnipe = nil
+    elseif Config.get("tr_enabled") == true
+        and State.paused ~= true
+        and State.updateGuardPaused ~= true
+        and State.isEvading ~= true
+        and State.isCombatRetreating ~= true
+        and State.isQuestTalking ~= true
+        and State.isRollingPack ~= true
+        and Config.get("event_xmas_auto_enabled") ~= true
+    then
+        if type(tsState.breakpointSnipe) == "table" then
+            local active = tsState.breakpointSnipe
+            local cur = tonumber(State.getStat(active.stat)) or 0
+            if cur >= (tonumber(active.targetReq) or math.huge) then
+                Watcher.recordAction("SNIPE", string.format("Reached %s breakpoint %s (%s)", tostring(active.stat), tostring(active.label), State.formatNumber(cur)))
+                tsState.breakpointSnipe = nil
+            end
+        end
+        local best = nil
+        local bestScore = -1
+        if type(Registry.getNextTrainingBreakpoint) == "function" then
+            local minPct = tonumber(Config.get("tr_auto_snipe_min_pct")) or 90
+            for _, stat in ipairs({ "FS", "BT", "PP" }) do
+                local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
+                if okBp and type(bp) == "table" and bp.unlocked ~= false then
+                    local pct = tonumber(bp.progressPct) or 0
+                    local jm = tonumber(bp.jumpMult) or 1
+                    local req = tonumber(bp.req) or 0
+                    local cur = tonumber(bp.current) or (tonumber(State.getStat(stat)) or 0)
+                    if pct >= minPct and jm >= 2 and req > cur then
+                        local areaUnlocked = true
+                        if type(Registry.getTrainingAreas) == "function" then
+                            local okAreas, areas = pcall(Registry.getTrainingAreas, stat)
+                            if okAreas and type(areas) == "table" and #areas > 0 then
+                                areaUnlocked = false
+                                for _, a in ipairs(areas) do
+                                    if type(a) == "table" and a.verified == true then
+                                        if type(Registry.canUseTrainingArea) ~= "function" or Registry.canUseTrainingArea(stat, a) then
+                                            areaUnlocked = true
+                                            break
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                        if areaUnlocked then
+                            local score = 90 + (pct * 0.1) + math.min(5, jm * 0.1)
+                            if score > bestScore then
+                                bestScore = score
+                                best = {
+                                    stat = stat,
+                                    targetReq = req,
+                                    label = tostring(bp.label or (stat .. " Next Tier")),
+                                    jumpMult = jm,
+                                    pct = pct,
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        tsState.breakpointSnipe = best
+        if best and best.stat then
+            zonePushState.activeInfo = {
+                kind = "breakpoint_snipe",
+                stat = best.stat,
+                label = best.label,
+                jumpMult = best.jumpMult,
+                pct = best.pct,
+                current = tonumber(State.getStat(best.stat)) or 0,
+                req = best.targetReq,
+            }
+            return best.stat, "breakpoint_snipe"
+        end
+    end
     local preTarget = nil
     if mode == "Quest Priority Auto" or mode == "Main Quest Auto" then
         preTarget = QuestService.getNextPrioritizedTarget()
@@ -42674,6 +43066,55 @@ local function addTimeCoinAndGuardianCandidate(list)
 end
 
 -- --- Public API ---
+function Oracle.getAutoSnipeTarget(minPct)
+    local threshold = tonumber(minPct) or tonumber(Config.get("tr_auto_snipe_min_pct")) or 90
+    if type(Registry.getNextTrainingBreakpoint) ~= "function" then
+        return nil
+    end
+    local best = nil
+    local bestScore = -1
+    for _, stat in ipairs(TRAIN_STATS) do
+        local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
+        if okBp and type(bp) == "table" and bp.unlocked ~= false then
+            local pct = tonumber(bp.progressPct) or 0
+            local jm = tonumber(bp.jumpMult) or 1
+            local req = tonumber(bp.req) or 0
+            local cur = tonumber(bp.current) or (tonumber(State.getStat(stat)) or 0)
+            if pct >= threshold and jm >= 2 and req > cur then
+                local areaUnlocked = true
+                if type(Registry.getTrainingAreas) == "function" then
+                    local okAreas, areas = pcall(Registry.getTrainingAreas, stat)
+                    if okAreas and type(areas) == "table" and #areas > 0 then
+                        areaUnlocked = false
+                        for _, a in ipairs(areas) do
+                            if type(a) == "table" and a.verified == true then
+                                if type(Registry.canUseTrainingArea) ~= "function" or Registry.canUseTrainingArea(stat, a) then
+                                    areaUnlocked = true
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+                if areaUnlocked then
+                    local score = 90 + (pct * 0.1) + math.min(5, jm * 0.1)
+                    if score > bestScore then
+                        bestScore = score
+                        best = {
+                            stat = stat,
+                            targetReq = req,
+                            label = tostring(bp.label or (stat .. " Next Tier")),
+                            jumpMult = jm,
+                            pct = pct,
+                        }
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
 function Oracle.getRecommendations(snap, _ctx)
     local candidates = {}
     addBreakpointCandidates(candidates)
@@ -43565,6 +44006,12 @@ local function resolveDecisionTraceBase()
         return "Combat Priority > " .. tostring(State.currentZone or "Mob Farm")
     end
     if string.sub(mode, 1, 5) == "Train" then
+        if type(TrainService.getActiveBreakpointSnipe) == "function" then
+            local snipe = TrainService.getActiveBreakpointSnipe()
+            if type(snipe) == "table" and snipe.stat then
+                return string.format("Breakpoint Snipe: %s -> %s", tostring(snipe.stat), tostring(snipe.label or (snipe.stat .. " Next Tier")))
+            end
+        end
         if State.activeTrainReason == "zone_push" then
             local zp = TrainService.getActiveZonePushInfo()
             if type(zp) == "table" then
@@ -44210,6 +44657,13 @@ local function updatePipelineBar(ctx, sharedSnap)
     end
     local ok, stages = pcall(Telemetry.getDecisionPipeline, sharedSnap)
     if ok and type(stages) == "table" then
+        if type(TrainService.getActiveBreakpointSnipe) == "function" then
+            local snipe = TrainService.getActiveBreakpointSnipe()
+            if type(snipe) == "table" and snipe.stat and stages[#stages] then
+                stages[#stages].text = string.format("Breakpoint Snipe: %s -> %s", tostring(snipe.stat), tostring(snipe.label or snipe.stat))
+                stages[#stages].color = "gold"
+            end
+        end
         pcall(ctx.cmdPipelineBar.setStages, ctx.cmdPipelineBar, stages)
     end
 end
@@ -46042,6 +46496,11 @@ local function buildGearSkinsSubTab(ctx, box)
     })
     Theme.addToggle(box, "gear_auto_best", "Auto Equip Best Gear", "Monitors data.Items (excluding Shard) and auto-equips best")
     Theme.addToggle(box, "gear_auto_best_on_stat_switch", "Auto Equip Best on Stat Switch (Presence)", "Syncs 1.25 Presence gear 1.5s after training stat switches")
+    Theme.addToggle(box, "gear_smart_loadout_enabled", "Smart Context Gear Loadout", "Auto-swaps verified Armor/Wing slots for Combat Damage vs BT/FS/PP training (>=6s debounce)")
+    ctx.smartLoadoutLabel = box:AddLabel({
+        Text = "Smart Gear: Standby",
+        DoesWrap = true,
+    })
     hub:addPairedButtons(box, {
         Text = "Equip Best",
         Tooltip = "Equip best available equipment now",
@@ -46624,6 +47083,13 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
             local ok, txt = pcall(Theme.getEquippedLoadoutText)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("loadout", ctx.loadoutLabel, txt)
+            end
+        end
+        if ctx.smartLoadoutLabel and Theme.isLabelVisible(ctx.smartLoadoutLabel) and type(GearService.getSmartLoadoutStatus) == "function" then
+            local okSm, sm = pcall(GearService.getSmartLoadoutStatus)
+            if okSm and type(sm) == "table" then
+                local smTxt = string.format("Smart Gear [%s]: %s", tostring(sm.context or "Idle"), tostring(sm.equippedSummary or "Standby"))
+                ctx.setLabelIfChanged("smartLoadout", ctx.smartLoadoutLabel, smTxt)
             end
         end
         if type(ctx.upgradeBtns) == "table" and ctx.upgradeStatusLabel and Theme.isLabelVisible(ctx.upgradeStatusLabel) then
@@ -47723,7 +48189,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.4.0"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.4.1"
 end
 
 function TabSystem.formatHealthRichText()
@@ -48011,10 +48477,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     hub:addPairedButtons(box, {
-        Text = "Verify v8.4.0",
-        Tooltip = "Run automated non-destructive v8.4.0 verification probe (~8s)",
+        Text = "Verify v8.4.1",
+        Tooltip = "Run automated non-destructive v8.4.1 verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.4.0", "Running automated v8.4.0 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.4.1", "Running automated v8.4.1 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -48037,10 +48503,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.4.0", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.4.1", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.4.0", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.4.1", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     }, {
@@ -48249,6 +48715,10 @@ local function buildPilotSubTab(ctx, box)
     local zpDep = hub:addDependencyBox(box)
     Theme.addSlider(zpDep, "tr_zone_push_min_pct", "Zone-Push Min Readiness", 50, 99, 0, "%")
     Theme.bindDependency(hub, zpDep, { { zpTog or "tr_auto_push_next_zone", true }, { "ui_expert_mode", true } })
+    local snipeTog = Theme.addToggle(box, "tr_auto_snipe_breakpoint", "Auto-Snipe Breakpoint (>=2x)", "Automatically prioritize FS/BT/PP when nearing a >=2x training breakpoint, then resume normal routine")
+    local snipeDep = hub:addDependencyBox(box)
+    Theme.addSlider(snipeDep, "tr_auto_snipe_min_pct", "Breakpoint Snipe Min %", 75, 99, 0, "%")
+    Theme.bindDependency(hub, snipeDep, { { snipeTog or "tr_auto_snipe_breakpoint", true }, { "ui_expert_mode", true } })
     Theme.addToggle(box, "tr_weekend_x2_pivot", "Weekend x2 Auto-Pivot", "Pause Shard Blitz/Dumbbell-Mob-Sync during Weekend x2 to maximize 2x stat gains, then resume on weekdays")
     hub:addSectionHeader(box, "TARGETS")
     box:AddDropdown("tr_fallback_stat", {
@@ -49040,7 +49510,7 @@ local function buildShell(parent)
     root.ClipsDescendants = true
     root.Parent = screenGui
     makeCorner(root, 0, 8)
-    makeStroke(root, COLOR_BORDER, 1.4, 0)
+    local rootStroke = makeStroke(root, COLOR_BORDER, 1.4, 0)
 
     local topAccent = Instance.new("Frame")
     topAccent.Name = "TopAccent"
@@ -49198,6 +49668,10 @@ local function buildShell(parent)
     return {
         screenGui = screenGui,
         root = root,
+        rootStroke = rootStroke,
+        topAccent = topAccent,
+        titleLbl = titleLbl,
+        meDot = meDot,
         header = header,
         rangeLbl = rangeLbl,
         zoomBtn = zoomBtn,
@@ -49388,11 +49862,13 @@ local function updateZoneBlips(zonePool, myPos, range, activeZoneId)
     return primaryZone, arCandidates
 end
 
-local function updatePlayerBlips(playerPool, myPos, range)
+local function updatePlayerBlips(playerPool, myPos, range, proxRadius)
     local lp = Players.LocalPlayer
     local idx = 0
     local totalPlrs = 0
     local threatCount = 0
+    local nearestProxThreat = nil
+    local maxProx = tonumber(proxRadius) or 0
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= lp then
@@ -49401,15 +49877,20 @@ local function updatePlayerBlips(playerPool, myPos, range)
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if hrp then
                 local color, label = classifyPlayer(plr)
+                local dx = hrp.Position.X - myPos.X
+                local dz = hrp.Position.Z - myPos.Z
+                local dist = math.floor(math.sqrt((dx * dx) + (dz * dz)))
                 if color == COLOR_DANGER then
                     threatCount = threatCount + 1
+                    if maxProx > 0 and dist <= maxProx then
+                        if (not nearestProxThreat) or dist < nearestProxThreat.dist then
+                            nearestProxThreat = { name = plr.Name, dist = dist, label = label }
+                        end
+                    end
                 end
                 if idx < MAX_PLAYER_BLIPS then
                     idx = idx + 1
                     local slot = playerPool[idx]
-                    local dx = hrp.Position.X - myPos.X
-                    local dz = hrp.Position.Z - myPos.Z
-                    local dist = math.floor(math.sqrt((dx * dx) + (dz * dz)))
                     local px, pz = projectToScope(dx, dz, range)
                     local verdict = label
                     if color == COLOR_DANGER and type(RadarService.inspectPlayer) == "function" then
@@ -49433,7 +49914,7 @@ local function updatePlayerBlips(playerPool, myPos, range)
         slot.btn.Visible = false
     end
 
-    return totalPlrs, threatCount
+    return totalPlrs, threatCount, nearestProxThreat
 end
 
 local function updateArBeacons(arPool, arCandidates, allowAr)
@@ -49561,11 +50042,40 @@ function TacticalRadar.create(hub, _opts)
     local zoomIdx = 2
     local lastFooterSig = ""
     local destroyed = false
+    local accentColor = (hub and type(hub.getAccentColor) == "function" and hub:getAccentColor()) or COLOR_GOLD
+    local dangerBorderActive = false
+    local unsubAccent = nil
+
+    local function applyThemeAccent(col)
+        if typeof(col) == "Color3" then
+            accentColor = col
+        end
+        if ui.titleLbl then
+            ui.titleLbl.TextColor3 = accentColor
+        end
+        if ui.meDot then
+            ui.meDot.BackgroundColor3 = accentColor
+        end
+        if not dangerBorderActive then
+            if ui.topAccent then
+                ui.topAccent.BackgroundColor3 = accentColor
+            end
+            if ui.rootStroke then
+                ui.rootStroke.Color = COLOR_BORDER
+                ui.rootStroke.Transparency = 0
+            end
+        end
+        local arOn = Config.get("ui_ar_beacons") == true
+        if arOn then
+            ui.arBtn.TextColor3 = accentColor
+            ui.arStroke.Color = accentColor
+        end
+    end
 
     local function syncArButtonStyle()
         local arOn = Config.get("ui_ar_beacons") == true
-        ui.arBtn.TextColor3 = arOn and COLOR_GOLD or COLOR_MUTED
-        ui.arStroke.Color = arOn and COLOR_GOLD or COLOR_BORDER
+        ui.arBtn.TextColor3 = arOn and accentColor or COLOR_MUTED
+        ui.arStroke.Color = arOn and accentColor or COLOR_BORDER
     end
 
     local function syncZoomLabel()
@@ -49588,16 +50098,17 @@ function TacticalRadar.create(hub, _opts)
     local function updateThreatRing(range)
         local isCombat = (State.isCombatEngaged == true) or (tostring(State.activeMode or "") == "Combat")
         local enabled = isCombat and (Config.get("surv_prox_farm_enabled") == true) or (not isCombat and Config.get("surv_prox_train_enabled") == true)
-        if not enabled then
-            ui.threatRing.Visible = false
-            return
-        end
         local proxR = isCombat
             and (tonumber(Config.get("surv_prox_farm_radius")) or 160)
             or (tonumber(Config.get("surv_prox_train_radius")) or 140)
+        if not enabled then
+            ui.threatRing.Visible = false
+            return 0
+        end
         local diameter = math.clamp(math.floor((proxR / math.max(range, 1)) * SCOPE_SIZE), 12, SCOPE_SIZE)
         ui.threatRing.Size = UDim2.fromOffset(diameter, diameter)
         ui.threatRing.Visible = true
+        return proxR
     end
 
     local ctrl = {
@@ -49671,19 +50182,45 @@ function TacticalRadar.create(hub, _opts)
         local range = (ZOOM_LEVELS[zoomIdx] or ZOOM_LEVELS[2]).range
         local activeZoneId = getActiveZoneId()
 
-        updateThreatRing(range)
+        local proxRadius = updateThreatRing(range)
         local primaryZone, arCandidates = updateZoneBlips(zonePool, myPos, range, activeZoneId)
-        local totalPlrs, threatCount = updatePlayerBlips(playerPool, myPos, range)
+        local totalPlrs, threatCount, nearestProxThreat = updatePlayerBlips(playerPool, myPos, range, proxRadius)
         updateArBeacons(arPool, arCandidates, wantAr)
 
         if wantRadar then
-            local zLabel = primaryZone and ("Z" .. tostring(primaryZone.id) .. " " .. shortenZoneTag(primaryZone)) or "Roaming"
-            local statusTag = (threatCount > 0) and ("Threat:" .. tostring(threatCount)) or "Safe"
-            local footerText = string.format("%s | Plrs: %d | %s", zLabel, totalPlrs, statusTag)
+            if nearestProxThreat then
+                dangerBorderActive = true
+                local pulse = 0.25 + (0.25 * math.sin(os.clock() * 6.0))
+                if ui.rootStroke then
+                    ui.rootStroke.Color = COLOR_DANGER
+                    ui.rootStroke.Transparency = math.clamp(pulse, 0, 0.65)
+                end
+                if ui.topAccent then
+                    ui.topAccent.BackgroundColor3 = COLOR_DANGER
+                end
+            elseif dangerBorderActive then
+                dangerBorderActive = false
+                if ui.rootStroke then
+                    ui.rootStroke.Color = COLOR_BORDER
+                    ui.rootStroke.Transparency = 0
+                end
+                if ui.topAccent then
+                    ui.topAccent.BackgroundColor3 = accentColor
+                end
+            end
+
+            local footerText
+            if nearestProxThreat then
+                footerText = string.format("THREAT: %s (%dm)", tostring(nearestProxThreat.name), tonumber(nearestProxThreat.dist) or 0)
+            else
+                local zLabel = primaryZone and ("Z" .. tostring(primaryZone.id) .. " " .. shortenZoneTag(primaryZone)) or "Roaming"
+                local statusTag = (threatCount > 0) and ("Threat:" .. tostring(threatCount)) or "Safe"
+                footerText = string.format("%s | Plrs: %d | %s", zLabel, totalPlrs, statusTag)
+            end
             if footerText ~= lastFooterSig then
                 lastFooterSig = footerText
                 ui.footer.Text = footerText
-                ui.footer.TextColor3 = (threatCount > 0) and COLOR_DANGER or COLOR_MUTED
+                ui.footer.TextColor3 = (nearestProxThreat or threatCount > 0) and COLOR_DANGER or COLOR_MUTED
             end
         end
     end
@@ -49693,6 +50230,10 @@ function TacticalRadar.create(hub, _opts)
             return
         end
         destroyed = true
+        if type(unsubAccent) == "function" then
+            pcall(unsubAccent)
+            unsubAccent = nil
+        end
         for _, c in ipairs(conns) do
             pcall(function()
                 c:Disconnect()
@@ -49740,6 +50281,14 @@ function TacticalRadar.create(hub, _opts)
         end
     end))
 
+    if hub and type(hub.onThemeAccentChanged) == "function" then
+        unsubAccent = hub:onThemeAccentChanged(function(nextCol)
+            if not destroyed then
+                applyThemeAccent(nextCol)
+            end
+        end)
+    end
+    applyThemeAccent(accentColor)
     syncZoomLabel()
     applyVisibility()
     return ctrl
@@ -53120,7 +53669,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.0"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -54370,7 +54919,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -54421,7 +54970,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.4.0 already running", nil
+        return false, "Verify v8.4.1 already running", nil
     end
     verifyState.running = true
 
@@ -54441,7 +54990,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -54686,7 +55235,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.4.0: %d/%d passed (%d failed)%s",
+            "Verify v8.4.1: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -54698,7 +55247,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.4.0 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.4.1 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
@@ -55636,7 +56185,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -56128,7 +56677,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,

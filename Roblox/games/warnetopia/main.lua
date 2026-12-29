@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v33",
-    commit = "bb29239",
-    builtAt = "2026-12-29 11:01",
+    commit = "163c9ea",
+    builtAt = "2026-12-29 13:15",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "163c9ea", date = "2026-12-29", message = "feat(spts): Phase 7 v8.4.1 dumbbell fix, theme sync, smart gear & auto-snipe" },
+        { hash = "0492f6f", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.4.0 & warnetopia main.lua at bb29239" },
         { hash = "bb29239", date = "2026-12-29", message = "feat(spts): Phase 6 v8.4.0 Obsidian Sovereign 3.0 tactical radar, AR beacons, Strategy Oracle & chart upgrades" },
         { hash = "7dbbd89", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.1 at 4198ef0" },
         { hash = "4198ef0", date = "2026-12-29", message = "feat(spts): Phase 5B v8.3.1 Flight Deck overhaul for remaining 5 tabs" },
         { hash = "0a0c5a0", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.0 at f57942a" },
         { hash = "f57942a", date = "2026-12-29", message = "feat(spts): Phase 5A v8.3.0 Tactical Flight Deck widgets, drawer, and telemetry" },
         { hash = "61b66b1", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.0 at 88061d3" },
-        { hash = "88061d3", date = "2026-12-29", message = "feat(spts): Phase 5A v8.3.0 Obsidian Sovereign 2.0 dashboard and widgets" },
-        { hash = "f4b2fd1", date = "2026-12-29", message = "build(spts): rebuild main.lua for v8.2.5 (601d2c9)" },
     },
 }
 end
@@ -141,6 +141,42 @@ local GENESIS_THEMES = {
         },
     },
 }
+
+local DEFAULT_ACCENT_HEX = "F5B82E"
+local activeThemeAccent = Color3.fromHex(DEFAULT_ACCENT_HEX)
+
+local function darkenColor3(col, factor)
+    local f = math.clamp(tonumber(factor) or 0.62, 0, 1)
+    return Color3.new(col.R * f, col.G * f, col.B * f)
+end
+
+local function getThemeAccent(Library)
+    if type(Library) == "table" and type(Library.Scheme) == "table" then
+        local ac = Library.Scheme.AccentColor
+        if typeof(ac) == "Color3" then
+            return ac
+        end
+        if type(ac) == "string" then
+            local ok, col = pcall(Color3.fromHex, ac)
+            if ok and col then
+                return col
+            end
+        end
+    end
+    return Color3.fromHex(DEFAULT_ACCENT_HEX)
+end
+
+local function notifyThemeAccentChanged(Library, accentCol)
+    local listeners = type(Library) == "table" and Library._genesisAccentListeners or nil
+    if type(listeners) ~= "table" then
+        return
+    end
+    for _, fn in ipairs(listeners) do
+        if type(fn) == "function" then
+            pcall(fn, accentCol)
+        end
+    end
+end
 
 local SEMANTIC_HEX = {
     gold = "F5B82E",
@@ -491,11 +527,13 @@ local function applyMainFrameRim(Library)
             grad.Name = "GenesisGoldGradient"
             grad.Parent = rim
         end
+        local accentCol = getThemeAccent(Library)
+        local darkAccent = darkenColor3(accentCol, 0.62)
         grad.Rotation = 35
         grad.Color = ColorSequence.new({
-            ColorSequenceKeypoint.new(0, Color3.fromHex("F5B82E")),
-            ColorSequenceKeypoint.new(0.5, Color3.fromHex("B3770E")),
-            ColorSequenceKeypoint.new(1, Color3.fromHex("F5B82E")),
+            ColorSequenceKeypoint.new(0, accentCol),
+            ColorSequenceKeypoint.new(0.5, darkAccent),
+            ColorSequenceKeypoint.new(1, accentCol),
         })
     end)
 end
@@ -528,7 +566,7 @@ local function styleFloatingToggle(floatingToggle)
             stroke.Parent = target
         end
         stroke.Thickness = 1.8
-        stroke.Color = Color3.fromHex("F5B82E")
+        stroke.Color = activeThemeAccent
         stroke.Transparency = 0
         stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     end)
@@ -557,7 +595,7 @@ local function styleGroupbox(groupbox)
                 local bar = Instance.new("Frame")
                 bar.Name = "GenesisAccentBar"
                 bar.Size = UDim2.fromOffset(3, 16)
-                bar.BackgroundColor3 = Color3.fromHex("F5B82E")
+                bar.BackgroundColor3 = activeThemeAccent
                 bar.BorderSizePixel = 0
                 if top:FindFirstChildOfClass("UIListLayout") then
                     bar.LayoutOrder = -100
@@ -617,6 +655,11 @@ local function ensureHeaderCmdButton(Library, mainFrame, titleInst)
     end
     local existing = Library._genesisCmdButton
     if existing and existing.Parent then
+        existing.TextColor3 = activeThemeAccent
+        local exStroke = existing:FindFirstChildOfClass("UIStroke")
+        if exStroke then
+            exStroke.Color = activeThemeAccent
+        end
         return
     end
     local header = (titleInst and titleInst.Parent) or mainFrame:FindFirstChild("Topbar") or mainFrame
@@ -637,7 +680,7 @@ local function ensureHeaderCmdButton(Library, mainFrame, titleInst)
     btn.AutoButtonColor = false
     btn.Font = Enum.Font.GothamBold
     btn.TextSize = 10
-    btn.TextColor3 = Color3.fromHex("F5B82E")
+    btn.TextColor3 = activeThemeAccent
     btn.Text = "Cmd"
     btn.ZIndex = 10
     if header:FindFirstChildOfClass("UIListLayout") then
@@ -654,7 +697,7 @@ local function ensureHeaderCmdButton(Library, mainFrame, titleInst)
     corner.CornerRadius = UDim.new(0, 5)
     corner.Parent = btn
     local stroke = Instance.new("UIStroke")
-    stroke.Color = Color3.fromHex("F5B82E")
+    stroke.Color = activeThemeAccent
     stroke.Thickness = 1
     stroke.Transparency = 0.4
     stroke.Parent = btn
@@ -749,9 +792,36 @@ local function applyGenesisChrome(Library, titleText, floatingToggle)
     if resolvedFloat ~= nil then
         Library._genesisFloatingToggle = resolvedFloat
     end
+    local nextAccent = getThemeAccent(Library)
+    local accentChanged = (Library._genesisLastAccent == nil)
+        or (math.abs(Library._genesisLastAccent.R - nextAccent.R) > 0.002)
+        or (math.abs(Library._genesisLastAccent.G - nextAccent.G) > 0.002)
+        or (math.abs(Library._genesisLastAccent.B - nextAccent.B) > 0.002)
+    activeThemeAccent = nextAccent
+    Library._genesisLastAccent = nextAccent
     applyMainFrameRim(Library)
     fixWindowHeaderTitle(Library, resolvedTitle)
     styleFloatingToggle(resolvedFloat)
+    pcall(function()
+        local sg = Library.ScreenGui
+        if sg then
+            for _, d in ipairs(sg:GetDescendants()) do
+                if (d.Name == "GenesisTabUnderline" or d.Name == "GenesisAccentBar") and d:IsA("GuiObject") then
+                    d.BackgroundColor3 = nextAccent
+                end
+            end
+        end
+        if Library._genesisCmdButton and Library._genesisCmdButton.Parent then
+            Library._genesisCmdButton.TextColor3 = nextAccent
+            local cmdStroke = Library._genesisCmdButton:FindFirstChildOfClass("UIStroke")
+            if cmdStroke then
+                cmdStroke.Color = nextAccent
+            end
+        end
+    end)
+    if accentChanged then
+        notifyThemeAccentChanged(Library, nextAccent)
+    end
 end
 
 local function hookLibraryChromeMethods(Library)
@@ -1183,7 +1253,7 @@ local function hardenTabboxSubTabHeader(subTab, tabbox)
                 underline.AnchorPoint = Vector2.new(0.5, 1)
                 underline.Position = UDim2.new(0.5, 0, 1, 0)
                 underline.Size = UDim2.new(0.75, 0, 0, 2)
-                underline.BackgroundColor3 = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.AccentColor)
+                underline.BackgroundColor3 = activeThemeAccent
                 underline.BorderSizePixel = 0
                 underline.ZIndex = (btnHolder.ZIndex or 1) + 2
                 local uc = Instance.new("UICorner")
@@ -1274,6 +1344,9 @@ local function resolveSemanticColor(colorOrState, fallbackHex)
     end
     if type(colorOrState) == "string" then
         local key = string.lower(colorOrState)
+        if key == "gold" or key == "accent" then
+            return activeThemeAccent
+        end
         local hex = SEMANTIC_HEX[key]
         if hex then
             return Color3.fromHex(hex)
@@ -1283,7 +1356,7 @@ local function resolveSemanticColor(colorOrState, fallbackHex)
             return col
         end
     end
-    return Color3.fromHex(fallbackHex or "F5B82E")
+    return fallbackHex and Color3.fromHex(fallbackHex) or activeThemeAccent
 end
 
 local function sanitizeFiniteNumber(val, defaultVal)
@@ -5758,6 +5831,13 @@ local function makeFallbackHub(fallbackGui, Library)
         toggleCommandPalette = function()
             return false
         end,
+        getAccentColor = function()
+            return Color3.fromHex(DEFAULT_ACCENT_HEX)
+        end,
+        onThemeAccentChanged = function()
+            return function()
+            end
+        end,
         setTabBanner = function()
             return false
         end,
@@ -5902,6 +5982,7 @@ function UIHub.create(opts)
         _floats = {},
         _widgets = {},
         _tabChangedListeners = {},
+        _accentListeners = {},
         _activeTabName = nil,
         mainFrame = Library.ScreenGui and Library.ScreenGui:FindFirstChild("Main") or nil,
         privacyMode = false,
@@ -5999,6 +6080,27 @@ function UIHub.create(opts)
             for i = #self._tabChangedListeners, 1, -1 do
                 if self._tabChangedListeners[i] == callback then
                     table.remove(self._tabChangedListeners, i)
+                end
+            end
+        end
+    end
+
+    Library._genesisAccentListeners = hub._accentListeners
+
+    function hub:getAccentColor()
+        return getThemeAccent(self.Library)
+    end
+
+    function hub:onThemeAccentChanged(callback)
+        if type(callback) ~= "function" then
+            return function()
+            end
+        end
+        table.insert(self._accentListeners, callback)
+        return function()
+            for i = #self._accentListeners, 1, -1 do
+                if self._accentListeners[i] == callback then
+                    table.remove(self._accentListeners, i)
                 end
             end
         end
