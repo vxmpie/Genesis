@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.3.1",
-    commit = "4198ef0",
-    builtAt = "2026-12-29 10:36",
+    version = "v8.4.0",
+    commit = "bb29239",
+    builtAt = "2026-12-29 11:01",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "bb29239", date = "2026-12-29", message = "feat(spts): Phase 6 v8.4.0 Obsidian Sovereign 3.0 tactical radar, AR beacons, Strategy Oracle & chart upgrades" },
+        { hash = "7dbbd89", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.1 at 4198ef0" },
         { hash = "4198ef0", date = "2026-12-29", message = "feat(spts): Phase 5B v8.3.1 Flight Deck overhaul for remaining 5 tabs" },
         { hash = "0a0c5a0", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.0 at f57942a" },
         { hash = "f57942a", date = "2026-12-29", message = "feat(spts): Phase 5A v8.3.0 Tactical Flight Deck widgets, drawer, and telemetry" },
         { hash = "61b66b1", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.0 at 88061d3" },
         { hash = "88061d3", date = "2026-12-29", message = "feat(spts): Phase 5A v8.3.0 Obsidian Sovereign 2.0 dashboard and widgets" },
         { hash = "f4b2fd1", date = "2026-12-29", message = "build(spts): rebuild main.lua for v8.2.5 (601d2c9)" },
-        { hash = "601d2c9", date = "2026-12-29", message = "fix(spts): v8.2.5 Phase 4 NPC locks, TimeCoin handshake, KillLog UI and telemetry" },
-        { hash = "0141a59", date = "2026-12-29", message = "build(spts): rebuild main.lua for v8.2.4 (f530397)" },
     },
 }
 end
@@ -1569,6 +1569,8 @@ local function buildProgressBar(box, opts)
             end
             setFallbackLabelText(lbl, string.format("%s: %s", lText, rText))
         end
+        function ctrl:setThreshold()
+        end
         function ctrl:destroy()
             lbl = nil
         end
@@ -1651,6 +1653,34 @@ local function buildProgressBar(box, opts)
     local fillGrad = Instance.new("UIGradient")
     fillGrad.Parent = fill
 
+    local thresholdMarker = Instance.new("Frame")
+    thresholdMarker.Name = "ThresholdMarker"
+    thresholdMarker.AnchorPoint = Vector2.new(0.5, 0.5)
+    thresholdMarker.Size = UDim2.new(0, 2, 1, 0)
+    thresholdMarker.Position = UDim2.new(0, 0, 0.5, 0)
+    thresholdMarker.BackgroundColor3 = resolveSemanticColor(opts.thresholdColor or "danger", "F87171")
+    thresholdMarker.BorderSizePixel = 0
+    thresholdMarker.ZIndex = 4
+    thresholdMarker.Visible = false
+    thresholdMarker.Parent = track
+
+    local function applyThreshold(pct, colorOrState)
+        if pct == nil then
+            thresholdMarker.Visible = false
+            return
+        end
+        local num = tonumber(pct)
+        if not num or num ~= num or num == math.huge or num == -math.huge or num <= 0 or num >= 100 then
+            thresholdMarker.Visible = false
+            return
+        end
+        thresholdMarker.Position = UDim2.new(math.clamp(num / 100, 0.01, 0.99), 0, 0.5, 0)
+        if colorOrState ~= nil then
+            thresholdMarker.BackgroundColor3 = resolveSemanticColor(colorOrState, "F87171")
+        end
+        thresholdMarker.Visible = true
+    end
+
     local function applyBarColor(state)
         local base = resolveSemanticColor(state or "gold", "F5B82E")
         local hi = base:Lerp(Color3.new(1, 1, 1), 0.22)
@@ -1661,6 +1691,9 @@ local function buildProgressBar(box, opts)
     end
 
     applyBarColor(opts.state or "gold")
+    if opts.thresholdPct ~= nil then
+        applyThreshold(opts.thresholdPct, opts.thresholdColor)
+    end
     local initFrac = math.clamp(sanitizeFiniteNumber(opts.progress, 0) / 100, 0, 1)
     fill.Size = UDim2.new(initFrac, 0, 1, 0)
     resizeGroupContainer(box)
@@ -1670,8 +1703,18 @@ local function buildProgressBar(box, opts)
     local lastLeft = tostring(opts.label or "Progress")
     local lastRight = tostring(opts.valueText or "0%")
     local lastState = opts.state or "gold"
+    local lastThreshSig = tostring(opts.thresholdPct) .. "|" .. tostring(opts.thresholdColor)
     local activeTween = nil
     local ctrl = {}
+    function ctrl:setThreshold(pct, colorOrState)
+        local sig = tostring(pct) .. "|" .. tostring(colorOrState)
+        if sig == lastThreshSig then
+            return
+        end
+        lastThreshSig = sig
+        elevateIdentity()
+        pcall(applyThreshold, pct, colorOrState)
+    end
     function ctrl:setProgress(pct, leftText, rightText, state)
         local clamped = math.clamp(sanitizeFiniteNumber(pct, 0), 0, 100)
         local nextLeft = (leftText ~= nil) and tostring(leftText) or lastLeft
@@ -1738,9 +1781,38 @@ local function buildProgressBar(box, opts)
     return ctrl
 end
 
+local COMPACT_SUFFIXES = { "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc" }
+
+local function formatCompactMetric(val)
+    local n = sanitizeFiniteNumber(val, 0)
+    if n < 0 then
+        return "-" .. formatCompactMetric(-n)
+    end
+    if n < 1000 then
+        if n == math.floor(n) then
+            return tostring(math.floor(n))
+        end
+        return string.format("%.1f", n)
+    end
+    local idx = 0
+    while n >= 1000 and idx < #COMPACT_SUFFIXES do
+        n = n / 1000
+        idx = idx + 1
+    end
+    local suf = COMPACT_SUFFIXES[idx] or ""
+    if n >= 100 then
+        return string.format("%.0f%s", n, suf)
+    end
+    if n >= 10 then
+        return string.format("%.1f%s", n, suf)
+    end
+    return string.format("%.2f%s", n, suf)
+end
+
 local function buildSparkChart(box, opts)
     opts = type(opts) == "table" and opts or {}
     local barCount = math.clamp(math.floor(sanitizeFiniteNumber(opts.bars, 14)), 4, 32)
+    local showFooter = opts.showFooter ~= false
     local container = resolveGroupContainer(box)
     if not container then
         local titleVal = tostring(opts.title or "Telemetry")
@@ -1759,6 +1831,12 @@ local function buildSparkChart(box, opts)
             end
             setFallbackLabelText(lbl, string.format("%s: %s", titleVal, readVal))
         end
+        function ctrl:setTitle(text)
+            if text ~= nil then
+                titleVal = tostring(text)
+                setFallbackLabelText(lbl, string.format("%s: %s", titleVal, readVal))
+            end
+        end
         function ctrl:setColor()
         end
         function ctrl:destroy()
@@ -1768,9 +1846,10 @@ local function buildSparkChart(box, opts)
     end
 
     local chartHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.height, 42)), 24, 96)
+    local footerH = showFooter and 13 or 0
     local root = Instance.new("Frame")
     root.Name = "GenesisSparkChart"
-    root.Size = UDim2.new(1, 0, 0, chartHeight + 30)
+    root.Size = UDim2.new(1, 0, 0, chartHeight + 30 + footerH)
     root.BackgroundColor3 = Color3.fromHex("0E1017")
     root.BorderSizePixel = 0
     root.ClipsDescendants = true
@@ -1817,9 +1896,37 @@ local function buildSparkChart(box, opts)
 
     local plotArea = Instance.new("Frame")
     plotArea.Size = UDim2.new(1, 0, 0, chartHeight)
-    plotArea.Position = UDim2.new(0, 0, 1, -chartHeight)
+    plotArea.Position = UDim2.new(0, 0, 1, -(chartHeight + footerH))
     plotArea.BackgroundTransparency = 1
     plotArea.Parent = root
+
+    local avgLine = Instance.new("Frame")
+    avgLine.Name = "AvgLine"
+    avgLine.AnchorPoint = Vector2.new(0, 1)
+    avgLine.Size = UDim2.new(1, 0, 0, 1)
+    avgLine.Position = UDim2.new(0, 0, 0.5, 0)
+    avgLine.BackgroundColor3 = Color3.fromHex("94A3B8")
+    avgLine.BackgroundTransparency = 0.65
+    avgLine.BorderSizePixel = 0
+    avgLine.ZIndex = 3
+    avgLine.Visible = false
+    avgLine.Parent = plotArea
+
+    local footerLabel = nil
+    if showFooter then
+        footerLabel = Instance.new("TextLabel")
+        footerLabel.Name = "TelemetryFooter"
+        footerLabel.Size = UDim2.new(1, 0, 0, 13)
+        footerLabel.Position = UDim2.new(0, 0, 1, -13)
+        footerLabel.BackgroundTransparency = 1
+        footerLabel.Font = Enum.Font.GothamMedium
+        footerLabel.TextSize = 9
+        footerLabel.TextColor3 = Color3.fromHex("94A3B8")
+        footerLabel.TextXAlignment = Enum.TextXAlignment.Left
+        footerLabel.TextTruncate = Enum.TextTruncate.AtEnd
+        footerLabel.Text = "NOW -- | PEAK -- | AVG --"
+        footerLabel.Parent = root
+    end
 
     local barColor = resolveSemanticColor(opts.color or "gold", "F5B82E")
     local bars = table.create(barCount)
@@ -1841,13 +1948,27 @@ local function buildSparkChart(box, opts)
         bars[i] = bar
     end
 
+    local lastFooter = ""
     local function redrawBars()
         local maxVal = 0
+        local sumVal = 0
+        local nzCount = 0
         for i = 1, barCount do
             local v = values[i]
             if v > maxVal then
                 maxVal = v
             end
+            if v > 0 then
+                sumVal = sumVal + v
+                nzCount = nzCount + 1
+            end
+        end
+        local avgVal = (nzCount > 0) and (sumVal / nzCount) or 0
+        if maxVal > 0 then
+            avgLine.Position = UDim2.new(0, 0, 1 - math.clamp(avgVal / maxVal, 0.06, 0.98), 0)
+            avgLine.Visible = true
+        else
+            avgLine.Visible = false
         end
         for i = 1, barCount do
             local ratio = 0.06
@@ -1856,6 +1977,18 @@ local function buildSparkChart(box, opts)
             end
             bars[i].Size = UDim2.new(1 / barCount, -2, ratio, 0)
             bars[i].BackgroundTransparency = (i == barCount) and 0 or 0.3
+        end
+        if footerLabel then
+            local fText = string.format(
+                "NOW %s | PEAK %s | AVG %s",
+                formatCompactMetric(values[barCount]),
+                formatCompactMetric(maxVal),
+                formatCompactMetric(avgVal)
+            )
+            if fText ~= lastFooter then
+                lastFooter = fText
+                footerLabel.Text = fText
+            end
         end
     end
 
@@ -1894,6 +2027,18 @@ local function buildSparkChart(box, opts)
                 readoutLabel.Text = tostring(readoutText)
             end
             redrawBars()
+        end)
+    end
+    local lastTitleText = tostring(opts.title or "Telemetry")
+    function ctrl:setTitle(text)
+        local nextTitle = tostring(text or "")
+        if nextTitle == "" or nextTitle == lastTitleText then
+            return
+        end
+        lastTitleText = nextTitle
+        elevateIdentity()
+        pcall(function()
+            titleLabel.Text = nextTitle
         end)
     end
     local lastColorKey = tostring(opts.color or "gold")
@@ -5469,6 +5614,8 @@ local function makeFallbackHub(fallbackGui, Library)
             setAccent = function()
             end,
             setProgress = function()
+            end,
+            setThreshold = function()
             end,
             push = function()
             end,
@@ -12929,6 +13076,8 @@ local DEFAULTS = {
     ui_expert_mode = false,
     pause_all = false,
     ui_mini_hud = true,
+    ui_tactical_radar = true,
+    ui_ar_beacons = false,
 }
 
 -- --- State ---
@@ -13287,7 +13436,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.3.1 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.4.0 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -42252,6 +42401,381 @@ end
 return State
 end
 
+-- ================= MODULE: ui/oracle =================
+__modules["ui/oracle"] = function(require)
+-- --- Modules ---
+local Config = require("config")
+local Registry = require("registry")
+local State = require("state")
+local GearService = require("services/gear_service")
+local QuestService = require("services/quest_service")
+local UpgradeService = require("services/upgrade_service")
+
+-- --- Module ---
+local Oracle = {}
+
+local MAX_RECS = 3
+local TRAIN_STATS = { "FS", "BT", "PP" }
+local X2_SPEED_DEFAULT_PRICE = 799
+
+-- --- Helpers ---
+local function isFinite(n)
+    return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge
+end
+
+local function syncToggle(hub, key, val)
+    Config.set(key, val == true)
+    local tog = hub and hub.Toggles and hub.Toggles[key]
+    if tog and type(tog.SetValue) == "function" then
+        pcall(tog.SetValue, tog, val == true)
+    end
+end
+
+local function syncOption(hub, key, val)
+    Config.set(key, val)
+    local opt = hub and hub.Options and hub.Options[key]
+    if opt and type(opt.SetValue) == "function" then
+        pcall(opt.SetValue, opt, tostring(val))
+    end
+end
+
+local function addBreakpointCandidates(list)
+    for _, stat in ipairs(TRAIN_STATS) do
+        local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
+        if okBp and type(bp) == "table" then
+            local pct = tonumber(bp.progressPct) or 0
+            local jump = tonumber(bp.jumpMult) or 1
+            if pct >= 75 and jump >= 2 then
+                local need = math.max(0, (tonumber(bp.req) or 0) - (tonumber(bp.current) or 0))
+                local rateSec = tonumber(State.getRollingRatePerSec(stat)) or 0
+                local etaOrNeed
+                if isFinite(rateSec) and rateSec > 0 and need > 0 then
+                    etaOrNeed = State.formatDuration(need / rateSec)
+                else
+                    etaOrNeed = "Need " .. State.formatNumber(need)
+                end
+                table.insert(list, {
+                    id = "snipe_" .. stat,
+                    score = 90 + (pct * 0.1),
+                    left = "SNIPE " .. stat,
+                    mid = tostring(bp.label or (stat .. " Next Tier")),
+                    right = string.format("x%s | %s", State.formatNumber(jump), etaOrNeed),
+                    sub = "Tap: Switch to " .. stat .. " push",
+                    pct = math.clamp(pct, 0, 100),
+                    color = "gold",
+                    actionKind = "push_stat",
+                    actionArg = stat,
+                })
+            end
+        end
+    end
+end
+
+local function addClaimCandidate(list, snap)
+    local giftAmt = tonumber((snap and snap.pendingTokenGift) or (type(State.getPendingTokenGift) == "function" and State.getPendingTokenGift()) or 0) or 0
+    local mainReady = false
+    pcall(function()
+        mainReady = QuestService.isMainQuestReady() == true
+    end)
+
+    local specialReadyName = nil
+    pcall(function()
+        local evSnap = Registry.getLiveEventsSnapshot()
+        if type(evSnap) == "table" and type(evSnap.quests) == "table" then
+            for _, q in ipairs(evSnap.quests) do
+                if type(q) == "table" and q.claimed ~= true and q.readyToClaim == true then
+                    specialReadyName = tostring(q.name or q.id or "Special Quest")
+                    break
+                end
+            end
+        end
+    end)
+
+    if giftAmt <= 0 and (not mainReady) and (not specialReadyName) then
+        return
+    end
+
+    local parts = {}
+    if giftAmt > 0 then
+        table.insert(parts, "4x Gift +" .. State.formatNumber(giftAmt) .. " Tok")
+    end
+    if mainReady then
+        table.insert(parts, "Main Quest Ready")
+    end
+    if specialReadyName then
+        table.insert(parts, specialReadyName)
+    end
+    table.insert(list, {
+        id = "claim_rewards",
+        score = (giftAmt > 0) and 98 or 93,
+        left = "CLAIM",
+        mid = table.concat(parts, " | "),
+        right = "READY",
+        sub = "Tap: Claim ready quest, gift & collection rewards",
+        pct = 100,
+        color = "active",
+        actionKind = "claim_rewards",
+        actionArg = nil,
+    })
+end
+
+local function addUpgradeCandidate(list)
+    local okAllowed, allowed = pcall(UpgradeService.getAllowedStats)
+    if not okAllowed or type(allowed) ~= "table" or #allowed == 0 then
+        return
+    end
+    local tokens = tonumber(State.getStat("Tokens")) or 0
+    local reserve = math.max(0, tonumber(Config.get("up_token_reserve")) or 0)
+    local bestSave = nil
+
+    for _, code in ipairs(allowed) do
+        local okInfo, price, nextMulti = pcall(UpgradeService.getUpgradeInfo, code)
+        price = okInfo and (tonumber(price) or 0) or 0
+        nextMulti = okInfo and (tonumber(nextMulti) or 0) or 0
+        if price > 0 then
+            if tokens >= (price + reserve) then
+                table.insert(list, {
+                    id = "buy_multi_" .. tostring(code),
+                    score = 95,
+                    left = "BUY " .. tostring(code),
+                    mid = "Multi x" .. State.formatNumber(nextMulti),
+                    right = State.formatNumber(price) .. " Tok",
+                    sub = "Tap: Upgrade " .. tostring(code) .. " multiplier now",
+                    pct = 100,
+                    color = "active",
+                    actionKind = "buy_multi",
+                    actionArg = tostring(code),
+                })
+                return
+            end
+            local pct = math.clamp((tokens / price) * 100, 0, 99.9)
+            if (not bestSave) or pct > bestSave.pct then
+                bestSave = {
+                    code = tostring(code),
+                    price = price,
+                    nextMulti = nextMulti,
+                    pct = pct,
+                }
+            end
+        end
+    end
+
+    if bestSave then
+        table.insert(list, {
+            id = "save_multi_" .. bestSave.code,
+            score = 52 + math.min(24, bestSave.pct * 0.24),
+            left = "SAVE " .. bestSave.code,
+            mid = string.format("x%s (%s/%s)", State.formatNumber(bestSave.nextMulti), State.formatNumber(tokens), State.formatNumber(bestSave.price)),
+            right = string.format("%.0f%%", bestSave.pct),
+            sub = "Tap: Try " .. bestSave.code .. " upgrade once affordable",
+            pct = bestSave.pct,
+            color = "blitz",
+            actionKind = "buy_multi",
+            actionArg = bestSave.code,
+        })
+    end
+end
+
+local function addPackCandidate(list)
+    local okSum, _, nextId = pcall(GearService.getPackPlannerSummary)
+    if not okSum or nextId == nil then
+        return
+    end
+    local okPacks, packs = pcall(Registry.getPacks)
+    if not okPacks or type(packs) ~= "table" then
+        return
+    end
+    local price = 0
+    for _, p in ipairs(packs) do
+        if type(p) == "table" and p.id == nextId then
+            price = tonumber(p.price) or 0
+            break
+        end
+    end
+    if price <= 0 then
+        return
+    end
+    local x9Cost = price * 9
+    local shards = tonumber(State.getStat("Shards")) or 0
+    if shards >= x9Cost then
+        table.insert(list, {
+            id = "pack_x9_" .. tostring(nextId),
+            score = 92,
+            left = "PACK #" .. tostring(nextId),
+            mid = "x9 Ready (+DMG Coll)",
+            right = State.formatNumber(x9Cost) .. " Shd",
+            sub = "Tap: Roll Pack #" .. tostring(nextId) .. " (x9)",
+            pct = 100,
+            color = "gold",
+            actionKind = "roll_pack",
+            actionArg = nextId,
+        })
+    end
+end
+
+local function addTimeCoinAndGuardianCandidate(list)
+    local okTc, tc = pcall(State.getTimeCoinInfo)
+    if okTc and type(tc) == "table" then
+        local coins = tonumber(tc.coins) or 0
+        local x2 = type(tc.x2SkillSpeed) == "table" and tc.x2SkillSpeed or nil
+        if x2 and x2.owned ~= true then
+            local price = (tonumber(x2.price) or 0) > 0 and tonumber(x2.price) or X2_SPEED_DEFAULT_PRICE
+            if coins >= price then
+                table.insert(list, {
+                    id = "buy_x2_speed",
+                    score = 94,
+                    left = "BUY x2 SPD",
+                    mid = "TimeCoin x2 Skill Speed",
+                    right = State.formatNumber(price) .. " TC",
+                    sub = "Tap: Purchase x2 Skill Speed pass",
+                    pct = 100,
+                    color = "gold",
+                    actionKind = "buy_x2_speed",
+                    actionArg = nil,
+                })
+                return
+            end
+            if tc.loaded == true then
+                local pct = math.clamp((coins / price) * 100, 0, 99.9)
+                table.insert(list, {
+                    id = "save_x2_speed",
+                    score = 45,
+                    left = "TIMECOINS",
+                    mid = "x2 Skill Speed Target",
+                    right = string.format("%d/%d TC", math.floor(coins), math.floor(price)),
+                    sub = string.format("Passive +%d TC/hr | Need %d more", tonumber(tc.coinsPerHour) or 1, math.max(0, math.floor(price - coins))),
+                    pct = pct,
+                    color = "muted",
+                    actionKind = "none",
+                    actionArg = nil,
+                })
+                return
+            end
+        end
+    end
+
+    local okG, gInfo = pcall(State.getGuardianInfo)
+    if okG and type(gInfo) == "table" and gInfo.powerSenseUnlocked ~= true then
+        local ptsNeed = tonumber(gInfo.pointsNeeded) or tonumber(gInfo.shortfall) or 0
+        local label = (ptsNeed > 0) and ("Need " .. State.formatNumber(ptsNeed) .. " Squad Pts") or "Unlock Guardian Sense"
+        table.insert(list, {
+            id = "guardian_pts",
+            score = 35,
+            left = "GUARDIAN",
+            mid = label,
+            right = "POWER SENSE",
+            sub = "Stay active in squad to earn points",
+            pct = tonumber(gInfo.progressPct) or 0,
+            color = "muted",
+            actionKind = "none",
+            actionArg = nil,
+        })
+    end
+end
+
+-- --- Public API ---
+function Oracle.getRecommendations(snap, _ctx)
+    local candidates = {}
+    addBreakpointCandidates(candidates)
+    addClaimCandidate(candidates, snap)
+    addUpgradeCandidate(candidates)
+    addPackCandidate(candidates)
+    addTimeCoinAndGuardianCandidate(candidates)
+
+    table.sort(candidates, function(a, b)
+        if (a.score or 0) ~= (b.score or 0) then
+            return (a.score or 0) > (b.score or 0)
+        end
+        return tostring(a.id) < tostring(b.id)
+    end)
+
+    local top = {}
+    for i = 1, math.min(MAX_RECS, #candidates) do
+        top[i] = candidates[i]
+    end
+    return top
+end
+
+function Oracle.execute(rec, hub, ctx)
+    if type(rec) ~= "table" then
+        return false, "Invalid recommendation"
+    end
+    local kind = tostring(rec.actionKind or "none")
+    local arg = rec.actionArg
+
+    if kind == "push_stat" then
+        local stat = tostring(arg or "FS")
+        if ctx and type(ctx.onOraclePushStat) == "function" then
+            local okCb, okRes, msg = pcall(ctx.onOraclePushStat, stat)
+            if okCb then
+                return okRes == true, tostring(msg or ("Switched to " .. stat .. " push"))
+            end
+        end
+        syncToggle(hub, "pause_all", false)
+        syncToggle(hub, "cb_enabled", false)
+        syncToggle(hub, "tr_enabled", true)
+        syncToggle(hub, "dash_cb_enabled", false)
+        syncToggle(hub, "dash_tr_enabled", true)
+        syncOption(hub, "tr_mode", "Single Stat")
+        syncOption(hub, "tr_stat", stat)
+        if stat == "BT" then
+            syncOption(hub, "tr_bt_mode", "Death-Train")
+            syncToggle(hub, "tr_bt_hp_retreat", true)
+            syncToggle(hub, "tr_auto_chain", true)
+        end
+        State.setPaused(State.updateGuardPaused == true)
+        Config.flushIfDirty(true)
+        return true, "Switched to " .. stat .. " push"
+    end
+
+    if kind == "claim_rewards" then
+        task.spawn(function()
+            pcall(QuestService.claimMainNow, true)
+            pcall(QuestService.claimDailyNow)
+            pcall(QuestService.claimWeeklyNow)
+            pcall(QuestService.claimCollectionsNow)
+            pcall(QuestService.claimIndexSetsNow)
+        end)
+        return true, "Claiming ready quests & rewards"
+    end
+
+    if kind == "buy_multi" then
+        local code = tostring(arg or "")
+        if code == "" then
+            return false, "No stat code specified"
+        end
+        local okCall, okUp = pcall(UpgradeService.upgradeStat, code)
+        if not okCall then
+            return false, "Upgrade error: " .. tostring(okUp)
+        end
+        return okUp == true, okUp and ("Upgraded " .. code .. " multiplier") or (code .. " upgrade not ready yet")
+    end
+
+    if kind == "roll_pack" then
+        local packId = tonumber(arg)
+        if not packId then
+            return false, "Invalid pack ID"
+        end
+        task.spawn(function()
+            pcall(GearService.rollPack, packId, 9, { force = true })
+        end)
+        return true, "Rolling Pack #" .. tostring(packId) .. " (x9)"
+    end
+
+    if kind == "buy_x2_speed" then
+        local okCall, okBuy, msg = pcall(UpgradeService.buyX2SkillSpeedNow)
+        if not okCall then
+            return false, "TimeCoin error: " .. tostring(okBuy)
+        end
+        return okBuy == true, tostring(msg or (okBuy and "Purchased x2 Skill Speed" or "x2 Skill Speed purchase failed"))
+    end
+
+    return false, "Informational only: " .. tostring(rec.left or "Oracle")
+end
+
+return Oracle
+end
+
 -- ================= MODULE: ui/tab_combat =================
 __modules["ui/tab_combat"] = function(require)
 -- --- Modules ---
@@ -42912,6 +43436,7 @@ local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local Theme = require("ui/theme")
 local Telemetry = require("ui/telemetry")
+local Oracle = require("ui/oracle")
 
 -- --- Module ---
 local TabCommand = {
@@ -44234,6 +44759,18 @@ local function buildHeroAndControls(ctx, tab)
         end
     end)
 
+    Theme.addToggle(ctrlBox, "ui_tactical_radar", "2D Tactical Radar", "Show floating spatial minimap with clickable monster zones and threat ring", function(val)
+        if ctx.tacticalRadar and type(ctx.tacticalRadar.setVisible) == "function" then
+            ctx.tacticalRadar:setVisible(val)
+        end
+    end)
+
+    Theme.addToggle(ctrlBox, "ui_ar_beacons", "3D World AR Beacons", "Show floating 3D zone status and respawn beacons in Workspace", function(val)
+        if ctx.tacticalRadar and type(ctx.tacticalRadar.setArEnabled) == "function" then
+            ctx.tacticalRadar:setArEnabled(val)
+        end
+    end)
+
     Theme.addToggle(ctrlBox, "ui_expert_mode", "Expert Mode (All Tuning)", "Show advanced low-level sliders and tuning knobs across tabs")
 
     hub:addSectionHeader(ctrlBox, "QUICK ACTIONS")
@@ -44646,6 +45183,40 @@ local function buildPresetSwitcher(ctx, tab)
     ctx.cmdSpecialPresetGrid = hub:addPresetGrid(presetBox, specialPresets, { columns = 2, activeId = (not isCore) and activeBase or nil })
 end
 
+local function updateOracleTable(ctx, sharedSnap)
+    if not ctx or not ctx.cmdOracleTable or type(ctx.cmdOracleTable.setRows) ~= "function" then
+        return
+    end
+    local ok, recs = pcall(Oracle.getRecommendations, sharedSnap, ctx)
+    if not ok or type(recs) ~= "table" then
+        return
+    end
+    local hub = ctx.hub
+    for _, r in ipairs(recs) do
+        local rec = r
+        rec.onTap = function()
+            local okExec, msg = Oracle.execute(rec, hub, ctx)
+            if hub and type(hub.notify) == "function" then
+                hub:notify("Oracle", tostring(msg or (okExec and "Executed" or "Skipped")), 3, okExec and "check" or "alert-triangle")
+            end
+        end
+    end
+    pcall(ctx.cmdOracleTable.setRows, ctx.cmdOracleTable, recs)
+end
+
+local function syncGoalBarThreshold(ctx, snap)
+    if not ctx or not ctx.cmdGoalBar or type(ctx.cmdGoalBar.setThreshold) ~= "function" then
+        return
+    end
+    if snap and snap.isCombat and Config.get("cb_hp_retreat_enabled") == true then
+        pcall(ctx.cmdGoalBar.setThreshold, ctx.cmdGoalBar, tonumber(Config.get("cb_hp_retreat_pct")) or 25, "danger")
+    elseif snap and tostring(snap.activeStat or "") == "BT" and Config.get("tr_bt_hp_retreat") == true then
+        pcall(ctx.cmdGoalBar.setThreshold, ctx.cmdGoalBar, tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35, "gold")
+    else
+        pcall(ctx.cmdGoalBar.setThreshold, ctx.cmdGoalBar, nil)
+    end
+end
+
 local function buildGoalAndTelemetry(ctx, tab)
     local hub = ctx.hub
     local initSnap = TabCommand.getLiveGoalSnapshot()
@@ -44688,6 +45259,10 @@ local function buildGoalAndTelemetry(ctx, tab)
         Text = questInitText,
         DoesWrap = true,
     }))
+
+    local oracleBox = hub:addRightGroupbox(tab, "Strategy Oracle (Tap to Execute)", "sparkles")
+    ctx.cmdOracleTable = hub:addMetricTable(oracleBox, { maxRows = 3, rowHeight = 30, showBars = true })
+    updateOracleTable(ctx, initSnap)
 
     local roadBox = hub:addRightGroupbox(tab, "Progression Roadmap", "compass")
     ctx.cmdRoadmapTable = hub:addMetricTable(roadBox, { maxRows = 4, rowHeight = 30, showBars = true })
@@ -44768,6 +45343,7 @@ function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
 
     if ctx.cmdGoalBar and ctx.cmdSparkChart then
         pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, snap.progressPct, snap.goalLabel, snap.valText, snap.barColor)
+        syncGoalBarThreshold(ctx, snap)
         applyChartSample(ctx, snap, false, now, lastRefreshAt)
     end
 
@@ -44781,6 +45357,7 @@ function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
 
     if (now - (lastRefreshAt["cmdTier2"] or 0)) >= 2.0 then
         lastRefreshAt["cmdTier2"] = now
+        updateOracleTable(ctx, snap)
         updateRoadmapTable(ctx, snap)
         updatePowerTable(ctx, snap)
         if ctx.cmdQuestLabel and Theme.isLabelVisible(ctx.cmdQuestLabel) then
@@ -47146,7 +47723,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.3.1"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.4.0"
 end
 
 function TabSystem.formatHealthRichText()
@@ -47434,10 +48011,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     hub:addPairedButtons(box, {
-        Text = "Verify v8.3.1",
-        Tooltip = "Run automated non-destructive v8.3.1 verification probe (~8s)",
+        Text = "Verify v8.4.0",
+        Tooltip = "Run automated non-destructive v8.4.0 verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.3.1", "Running automated v8.3.1 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.4.0", "Running automated v8.4.0 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -47460,10 +48037,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.3.1", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.4.0", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.3.1", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.4.0", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     }, {
@@ -48232,6 +48809,943 @@ function TabTraining.refresh(ctx, now, lastRefreshAt)
 end
 
 return TabTraining
+end
+
+-- ================= MODULE: ui/tactical_radar =================
+__modules["ui/tactical_radar"] = function(require)
+-- --- Services ---
+local CoreGui = game:GetService("CoreGui")
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+
+-- --- Modules ---
+local Config = require("config")
+local Movement = require("movement")
+local Registry = require("registry")
+local State = require("state")
+local CombatService = require("services/combat_service")
+local KillLogService = require("services/killlog_service")
+local RadarService = require("services/radar_service")
+
+-- --- Constants ---
+local TacticalRadar = {}
+
+local COLOR_BG = Color3.fromHex("090B0F")
+local COLOR_SCOPE = Color3.fromHex("0D1119")
+local COLOR_CARD = Color3.fromHex("141821")
+local COLOR_BORDER = Color3.fromHex("252B3B")
+local COLOR_GRID = Color3.fromHex("1E2433")
+local COLOR_GOLD = Color3.fromHex("F5B82E")
+local COLOR_ACTIVE = Color3.fromHex("34D399")
+local COLOR_BLITZ = Color3.fromHex("38BDF8")
+local COLOR_DANGER = Color3.fromHex("F87171")
+local COLOR_MUTED = Color3.fromHex("94A3B8")
+local COLOR_TEXT = Color3.fromHex("F1F5F9")
+
+local SCOPE_SIZE = 158
+local SCOPE_HALF = SCOPE_SIZE * 0.5
+local BLIP_PAD = 9
+local MAX_ZONE_BLIPS = 12
+local MAX_PLAYER_BLIPS = 12
+local MAX_AR_BEACONS = 4
+
+local ZOOM_LEVELS = {
+    { label = "1x", range = 450, text = "450m" },
+    { label = "2x", range = 1100, text = "1.1km" },
+    { label = "4x", range = 2600, text = "2.6km" },
+}
+
+-- --- Helpers ---
+local function resolveGuiParent()
+    if type(gethui) == "function" then
+        local ok, g = pcall(gethui)
+        if ok and g then
+            return g
+        end
+    end
+    local okCore = pcall(function()
+        return CoreGui:GetChildren()
+    end)
+    if okCore then
+        return CoreGui
+    end
+    local lp = Players.LocalPlayer
+    return lp and lp:FindFirstChildOfClass("PlayerGui") or nil
+end
+
+local function ensureIdentity(hub)
+    if hub and type(hub.ensureIdentity) == "function" then
+        pcall(hub.ensureIdentity, hub)
+    end
+end
+
+local function makeCorner(parent, radiusScale, radiusOffset)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(radiusScale or 0, radiusOffset or 0)
+    c.Parent = parent
+    return c
+end
+
+local function makeStroke(parent, color, thickness, transparency)
+    local s = Instance.new("UIStroke")
+    s.Color = color
+    s.Thickness = thickness or 1
+    s.Transparency = transparency or 0
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = parent
+    return s
+end
+
+local function formatShortRate(num)
+    local n = tonumber(num) or 0
+    if n <= 0 then
+        return ""
+    end
+    return State.formatNumber(n) .. "/h"
+end
+
+local function shortenZoneTag(zone)
+    local raw = tostring((zone and (zone.monsterName or zone.name or zone.areaName)) or "Mob")
+    raw = string.gsub(raw, "%s+%-.*$", "")
+    raw = string.gsub(raw, "%s*%([^)]*%)$", "")
+    local first = string.match(raw, "^(%S+)") or raw
+    if #first > 10 then
+        first = string.sub(first, 1, 10)
+    end
+    return first
+end
+
+local function isPerfSuppressed(hub)
+    if hub and hub.panicHidden == true then
+        return true
+    end
+    return Config.get("perf_3d_disabled") == true or Config.get("perf_extreme_afk") == true
+end
+
+local function classifyPlayer(plr)
+    if not plr or not plr.Parent then
+        return COLOR_MUTED, "Unknown"
+    end
+    if State.isFriendCached(plr, false) then
+        return COLOR_ACTIVE, "Friend"
+    end
+    if KillLogService.isSameSquadMember(plr) then
+        return COLOR_ACTIVE, "Squad"
+    end
+    if KillLogService.isAllySquadMember(plr) then
+        return COLOR_ACTIVE, "Ally"
+    end
+    if KillLogService.isBlackListed(plr) then
+        return COLOR_DANGER, "Blacklist"
+    end
+    if KillLogService.isEnemySquadMember(plr) then
+        return COLOR_DANGER, "Enemy"
+    end
+    if KillLogService.isRevengeTarget(plr) then
+        return COLOR_DANGER, "Revenge"
+    end
+    if plr:GetAttribute("IsModerator") == true then
+        return COLOR_DANGER, "Mod"
+    end
+    local ls = plr:FindFirstChild("leaderstats")
+    local st = ls and ls:FindFirstChild("Status")
+    local statusStr = st and tostring(st.Value) or "Neutral"
+    if statusStr == "Villain" or string.find(statusStr, "Villain", 1, true) then
+        return COLOR_DANGER, "Villain"
+    end
+    return COLOR_MUTED, statusStr
+end
+
+local function getActiveZoneId()
+    local zStr = tostring(State.currentZone or "")
+    local idNum = tonumber(string.match(zStr, "Zone%s+(%d+)"))
+    if idNum then
+        return idNum
+    end
+    return tonumber(string.match(zStr, "^Z(%d+)"))
+end
+
+local function projectToScope(dx, dz, range)
+    local usable = SCOPE_HALF - BLIP_PAD
+    local inv = (range > 0) and (usable / range) or 0
+    local px = dx * inv
+    local pz = dz * inv
+    local distPx = math.sqrt((px * px) + (pz * pz))
+    local clamped = false
+    if distPx > usable then
+        local scale = usable / distPx
+        px = px * scale
+        pz = pz * scale
+        clamped = true
+    end
+    return math.floor(SCOPE_HALF + px + 0.5), math.floor(SCOPE_HALF + pz + 0.5), clamped
+end
+
+local function attachHeaderDrag(header, root, conns)
+    local dragging = false
+    local dragStart = nil
+    local startPos = nil
+
+    table.insert(conns, header.InputBegan:Connect(function(input)
+        local t = input.UserInputType
+        if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = root.Position
+        end
+    end))
+
+    table.insert(conns, UserInputService.InputChanged:Connect(function(input)
+        if not dragging or not dragStart or not startPos then
+            return
+        end
+        local t = input.UserInputType
+        if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
+            local delta = input.Position - dragStart
+            root.Position = UDim2.new(
+                startPos.X.Scale,
+                startPos.X.Offset + delta.X,
+                startPos.Y.Scale,
+                startPos.Y.Offset + delta.Y
+            )
+        end
+    end))
+
+    table.insert(conns, UserInputService.InputEnded:Connect(function(input)
+        local t = input.UserInputType
+        if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end))
+end
+
+-- --- UI Construction ---
+local function buildShell(parent)
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "GenesisTacticalRadar"
+    screenGui.DisplayOrder = 45
+    screenGui.IgnoreGuiInset = true
+    screenGui.ResetOnSpawn = false
+    screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    screenGui.Enabled = false
+    screenGui.Parent = parent
+
+    local root = Instance.new("Frame")
+    root.Name = "RadarRoot"
+    root.Size = UDim2.fromOffset(176, 202)
+    root.Position = UDim2.new(1, -190, 0, 62)
+    root.BackgroundColor3 = COLOR_BG
+    root.BorderSizePixel = 0
+    root.Active = true
+    root.ClipsDescendants = true
+    root.Parent = screenGui
+    makeCorner(root, 0, 8)
+    makeStroke(root, COLOR_BORDER, 1.4, 0)
+
+    local topAccent = Instance.new("Frame")
+    topAccent.Name = "TopAccent"
+    topAccent.Size = UDim2.new(1, 0, 0, 2)
+    topAccent.BackgroundColor3 = COLOR_GOLD
+    topAccent.BorderSizePixel = 0
+    topAccent.ZIndex = 4
+    topAccent.Parent = root
+
+    local header = Instance.new("Frame")
+    header.Name = "Header"
+    header.Size = UDim2.new(1, 0, 0, 24)
+    header.Position = UDim2.fromOffset(0, 2)
+    header.BackgroundColor3 = COLOR_CARD
+    header.BorderSizePixel = 0
+    header.Active = true
+    header.Parent = root
+
+    local titleLbl = Instance.new("TextLabel")
+    titleLbl.Size = UDim2.fromOffset(42, 22)
+    titleLbl.Position = UDim2.fromOffset(8, 1)
+    titleLbl.BackgroundTransparency = 1
+    titleLbl.Font = Enum.Font.GothamBold
+    titleLbl.TextSize = 10
+    titleLbl.TextColor3 = COLOR_GOLD
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    titleLbl.Text = "RADAR"
+    titleLbl.Parent = header
+
+    local rangeLbl = Instance.new("TextLabel")
+    rangeLbl.Size = UDim2.fromOffset(36, 22)
+    rangeLbl.Position = UDim2.fromOffset(48, 1)
+    rangeLbl.BackgroundTransparency = 1
+    rangeLbl.Font = Enum.Font.GothamMedium
+    rangeLbl.TextSize = 9
+    rangeLbl.TextColor3 = COLOR_MUTED
+    rangeLbl.TextXAlignment = Enum.TextXAlignment.Left
+    rangeLbl.Text = ZOOM_LEVELS[2].text
+    rangeLbl.Parent = header
+
+    local function makeMicroBtn(name, text, xOffset, width)
+        local b = Instance.new("TextButton")
+        b.Name = name
+        b.Size = UDim2.fromOffset(width, 16)
+        b.Position = UDim2.new(1, xOffset, 0, 4)
+        b.BackgroundColor3 = COLOR_BG
+        b.BorderSizePixel = 0
+        b.AutoButtonColor = false
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 9
+        b.TextColor3 = COLOR_TEXT
+        b.Text = text
+        b.Parent = header
+        makeCorner(b, 0, 4)
+        local st = makeStroke(b, COLOR_BORDER, 1, 0)
+        return b, st
+    end
+
+    local zoomBtn = makeMicroBtn("ZoomBtn", ZOOM_LEVELS[2].label, -76, 24)
+    local arBtn, arStroke = makeMicroBtn("ArBtn", "AR", -48, 24)
+    local closeBtn = makeMicroBtn("CloseBtn", "X", -20, 16)
+    closeBtn.TextColor3 = COLOR_DANGER
+
+    local scope = Instance.new("Frame")
+    scope.Name = "Scope"
+    scope.Size = UDim2.fromOffset(SCOPE_SIZE, SCOPE_SIZE)
+    scope.Position = UDim2.fromOffset(9, 28)
+    scope.BackgroundColor3 = COLOR_SCOPE
+    scope.BorderSizePixel = 0
+    scope.ClipsDescendants = true
+    scope.Parent = root
+    makeCorner(scope, 0, 6)
+    makeStroke(scope, COLOR_GRID, 1, 0)
+
+    local crossH = Instance.new("Frame")
+    crossH.Size = UDim2.new(1, 0, 0, 1)
+    crossH.Position = UDim2.new(0, 0, 0.5, 0)
+    crossH.BackgroundColor3 = COLOR_GRID
+    crossH.BorderSizePixel = 0
+    crossH.ZIndex = 1
+    crossH.Parent = scope
+
+    local crossV = Instance.new("Frame")
+    crossV.Size = UDim2.new(0, 1, 1, 0)
+    crossV.Position = UDim2.new(0.5, 0, 0, 0)
+    crossV.BackgroundColor3 = COLOR_GRID
+    crossV.BorderSizePixel = 0
+    crossV.ZIndex = 1
+    crossV.Parent = scope
+
+    for _, frac in ipairs({ 0.45, 0.85 }) do
+        local ring = Instance.new("Frame")
+        local d = math.floor(SCOPE_SIZE * frac)
+        ring.AnchorPoint = Vector2.new(0.5, 0.5)
+        ring.Size = UDim2.fromOffset(d, d)
+        ring.Position = UDim2.fromScale(0.5, 0.5)
+        ring.BackgroundTransparency = 1
+        ring.BorderSizePixel = 0
+        ring.ZIndex = 1
+        ring.Parent = scope
+        makeCorner(ring, 1, 0)
+        makeStroke(ring, COLOR_MUTED, 1, 0.72)
+    end
+
+    local northLbl = Instance.new("TextLabel")
+    northLbl.Size = UDim2.fromOffset(14, 10)
+    northLbl.AnchorPoint = Vector2.new(0.5, 0)
+    northLbl.Position = UDim2.new(0.5, 0, 0, 2)
+    northLbl.BackgroundTransparency = 1
+    northLbl.Font = Enum.Font.GothamBold
+    northLbl.TextSize = 8
+    northLbl.TextColor3 = COLOR_MUTED
+    northLbl.Text = "N"
+    northLbl.ZIndex = 2
+    northLbl.Parent = scope
+
+    local threatRing = Instance.new("Frame")
+    threatRing.Name = "ThreatRing"
+    threatRing.AnchorPoint = Vector2.new(0.5, 0.5)
+    threatRing.Size = UDim2.fromOffset(36, 36)
+    threatRing.Position = UDim2.fromScale(0.5, 0.5)
+    threatRing.BackgroundColor3 = COLOR_DANGER
+    threatRing.BackgroundTransparency = 0.92
+    threatRing.BorderSizePixel = 0
+    threatRing.Visible = false
+    threatRing.ZIndex = 2
+    threatRing.Parent = scope
+    makeCorner(threatRing, 1, 0)
+    makeStroke(threatRing, COLOR_DANGER, 1, 0.35)
+
+    local meDot = Instance.new("Frame")
+    meDot.Name = "LocalPlayerDot"
+    meDot.AnchorPoint = Vector2.new(0.5, 0.5)
+    meDot.Size = UDim2.fromOffset(7, 7)
+    meDot.Position = UDim2.fromScale(0.5, 0.5)
+    meDot.BackgroundColor3 = COLOR_GOLD
+    meDot.BorderSizePixel = 0
+    meDot.Rotation = 45
+    meDot.ZIndex = 6
+    meDot.Parent = scope
+
+    local footer = Instance.new("TextLabel")
+    footer.Name = "Footer"
+    footer.Size = UDim2.new(1, -14, 0, 14)
+    footer.Position = UDim2.fromOffset(7, 187)
+    footer.BackgroundTransparency = 1
+    footer.Font = Enum.Font.GothamMedium
+    footer.TextSize = 9
+    footer.TextColor3 = COLOR_MUTED
+    footer.TextXAlignment = Enum.TextXAlignment.Left
+    footer.TextTruncate = Enum.TextTruncate.AtEnd
+    footer.Text = "Standby | Plrs: 0 | Safe"
+    footer.Parent = root
+
+    return {
+        screenGui = screenGui,
+        root = root,
+        header = header,
+        rangeLbl = rangeLbl,
+        zoomBtn = zoomBtn,
+        arBtn = arBtn,
+        arStroke = arStroke,
+        closeBtn = closeBtn,
+        scope = scope,
+        threatRing = threatRing,
+        footer = footer,
+    }
+end
+
+local function createBlipPools(scope, guiParent, conns, hub)
+    local zonePool = table.create(MAX_ZONE_BLIPS)
+    local playerPool = table.create(MAX_PLAYER_BLIPS)
+    local arPool = table.create(MAX_AR_BEACONS)
+
+    for i = 1, MAX_ZONE_BLIPS do
+        local btn = Instance.new("TextButton")
+        btn.Name = "ZoneBlip_" .. tostring(i)
+        btn.AnchorPoint = Vector2.new(0.5, 0.5)
+        btn.Size = UDim2.fromOffset(10, 10)
+        btn.BackgroundColor3 = COLOR_ACTIVE
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.Text = ""
+        btn.Visible = false
+        btn.ZIndex = 4
+        btn.Parent = scope
+        makeCorner(btn, 1, 0)
+        makeStroke(btn, COLOR_BG, 1, 0.2)
+
+        local tag = Instance.new("TextLabel")
+        tag.Name = "Tag"
+        tag.Size = UDim2.fromOffset(22, 9)
+        tag.AnchorPoint = Vector2.new(0.5, 0)
+        tag.Position = UDim2.new(0.5, 0, 1, 1)
+        tag.BackgroundTransparency = 1
+        tag.Font = Enum.Font.GothamBold
+        tag.TextSize = 7
+        tag.TextColor3 = COLOR_TEXT
+        tag.Text = ""
+        tag.ZIndex = 4
+        tag.Parent = btn
+
+        local slot = { btn = btn, tag = tag, zone = nil }
+        table.insert(conns, btn.MouseButton1Click:Connect(function()
+            local z = slot.zone
+            if not z or not z.position then
+                return
+            end
+            local h = tonumber(Config.get("cb_hover_height")) or 26
+            pcall(Movement.hoverAbove, z.position, h)
+            local zName = "Z" .. tostring(z.id) .. " " .. shortenZoneTag(z)
+            if hub and type(hub.notify) == "function" then
+                pcall(hub.notify, hub, "Radar Warp", "Radar Warp: " .. zName, 2, "crosshair")
+            end
+        end))
+        zonePool[i] = slot
+    end
+
+    for i = 1, MAX_PLAYER_BLIPS do
+        local btn = Instance.new("TextButton")
+        btn.Name = "PlayerBlip_" .. tostring(i)
+        btn.AnchorPoint = Vector2.new(0.5, 0.5)
+        btn.Size = UDim2.fromOffset(7, 7)
+        btn.BackgroundColor3 = COLOR_MUTED
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.Text = ""
+        btn.Visible = false
+        btn.ZIndex = 5
+        btn.Parent = scope
+        makeCorner(btn, 1, 0)
+        makeStroke(btn, COLOR_BG, 1, 0.25)
+
+        local slot = { btn = btn, info = nil }
+        table.insert(conns, btn.MouseButton1Click:Connect(function()
+            local info = slot.info
+            if not info then
+                return
+            end
+            local msg = string.format("%s | %dm | %s", tostring(info.name), tonumber(info.dist) or 0, tostring(info.verdict))
+            if hub and type(hub.notify) == "function" then
+                pcall(hub.notify, hub, "Radar", msg, 3, "radio")
+            end
+        end))
+        playerPool[i] = slot
+    end
+
+    for i = 1, MAX_AR_BEACONS do
+        local bb = Instance.new("BillboardGui")
+        bb.Name = "GenesisArBeacon_" .. tostring(i)
+        bb.AlwaysOnTop = true
+        bb.MaxDistance = 1200
+        bb.StudsOffset = Vector3.new(0, 18, 0)
+        bb.Size = UDim2.fromOffset(176, 22)
+        bb.Enabled = false
+        bb.ResetOnSpawn = false
+        bb.Parent = guiParent
+
+        local pill = Instance.new("Frame")
+        pill.Size = UDim2.fromScale(1, 1)
+        pill.BackgroundColor3 = COLOR_BG
+        pill.BackgroundTransparency = 0.12
+        pill.BorderSizePixel = 0
+        pill.Parent = bb
+        makeCorner(pill, 0, 5)
+        local stroke = makeStroke(pill, COLOR_ACTIVE, 1, 0.15)
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1, -10, 1, 0)
+        lbl.Position = UDim2.fromOffset(5, 0)
+        lbl.BackgroundTransparency = 1
+        lbl.Font = Enum.Font.GothamBold
+        lbl.TextSize = 10
+        lbl.TextColor3 = COLOR_TEXT
+        lbl.TextTruncate = Enum.TextTruncate.AtEnd
+        lbl.Text = ""
+        lbl.Parent = pill
+
+        arPool[i] = { gui = bb, stroke = stroke, label = lbl, lastSig = "" }
+    end
+
+    return zonePool, playerPool, arPool
+end
+
+-- --- Update Helpers ---
+local function updateZoneBlips(zonePool, myPos, range, activeZoneId)
+    local zones = Registry.getMonsterZones() or {}
+    local idx = 0
+    local primaryZone = nil
+    local arCandidates = {}
+
+    for _, z in ipairs(zones) do
+        if type(z) == "table" and z.position and z.centerPart then
+            local safe = false
+            local sniper = false
+            pcall(function()
+                safe = CombatService.isZoneSafe(z) == true
+            end)
+            if not safe then
+                pcall(function()
+                    sniper = CombatService.isZoneSniperEligible(z, true) == true
+                end)
+            end
+            local isActive = (activeZoneId ~= nil and z.id == activeZoneId)
+            if isActive then
+                primaryZone = z
+            end
+            local color = COLOR_DANGER
+            if isActive then
+                color = COLOR_BLITZ
+            elseif safe then
+                color = COLOR_ACTIVE
+            elseif sniper then
+                color = COLOR_GOLD
+            end
+
+            if isActive or safe or sniper then
+                table.insert(arCandidates, { zone = z, active = isActive, safe = safe, color = color })
+            end
+
+            if idx < MAX_ZONE_BLIPS then
+                idx = idx + 1
+                local slot = zonePool[idx]
+                local dx = z.position.X - myPos.X
+                local dz = z.position.Z - myPos.Z
+                local px, pz, clamped = projectToScope(dx, dz, range)
+                slot.zone = z
+                slot.btn.Position = UDim2.fromOffset(px, pz)
+                slot.btn.BackgroundColor3 = color
+                slot.btn.BackgroundTransparency = clamped and 0.35 or 0
+                slot.btn.Size = isActive and UDim2.fromOffset(11, 11) or UDim2.fromOffset(9, 9)
+                slot.tag.Text = "Z" .. tostring(z.id)
+                slot.tag.TextColor3 = isActive and COLOR_BLITZ or COLOR_TEXT
+                slot.btn.Visible = true
+            end
+        end
+    end
+
+    for i = idx + 1, MAX_ZONE_BLIPS do
+        local slot = zonePool[i]
+        slot.zone = nil
+        slot.btn.Visible = false
+    end
+
+    return primaryZone, arCandidates
+end
+
+local function updatePlayerBlips(playerPool, myPos, range)
+    local lp = Players.LocalPlayer
+    local idx = 0
+    local totalPlrs = 0
+    local threatCount = 0
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= lp then
+            totalPlrs = totalPlrs + 1
+            local char = plr.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                local color, label = classifyPlayer(plr)
+                if color == COLOR_DANGER then
+                    threatCount = threatCount + 1
+                end
+                if idx < MAX_PLAYER_BLIPS then
+                    idx = idx + 1
+                    local slot = playerPool[idx]
+                    local dx = hrp.Position.X - myPos.X
+                    local dz = hrp.Position.Z - myPos.Z
+                    local dist = math.floor(math.sqrt((dx * dx) + (dz * dz)))
+                    local px, pz = projectToScope(dx, dz, range)
+                    local verdict = label
+                    if color == COLOR_DANGER and type(RadarService.inspectPlayer) == "function" then
+                        local okInsp, insp = pcall(RadarService.inspectPlayer, plr)
+                        if okInsp and type(insp) == "table" and type(insp.verdict) == "string" then
+                            verdict = insp.verdict
+                        end
+                    end
+                    slot.info = { name = plr.Name, dist = dist, verdict = verdict }
+                    slot.btn.Position = UDim2.fromOffset(px, pz)
+                    slot.btn.BackgroundColor3 = color
+                    slot.btn.Visible = true
+                end
+            end
+        end
+    end
+
+    for i = idx + 1, MAX_PLAYER_BLIPS do
+        local slot = playerPool[i]
+        slot.info = nil
+        slot.btn.Visible = false
+    end
+
+    return totalPlrs, threatCount
+end
+
+local function updateArBeacons(arPool, arCandidates, allowAr)
+    if not allowAr then
+        for i = 1, MAX_AR_BEACONS do
+            local slot = arPool[i]
+            if slot.gui.Enabled then
+                slot.gui.Enabled = false
+                slot.gui.Adornee = nil
+                slot.lastSig = ""
+            end
+        end
+        return
+    end
+
+    table.sort(arCandidates, function(a, b)
+        if a.active ~= b.active then
+            return a.active
+        end
+        if a.safe ~= b.safe then
+            return a.safe
+        end
+        return a.zone.id > b.zone.id
+    end)
+
+    local yieldByZone = {}
+    local okY, ySum = pcall(CombatService.getBlitzYieldSummary)
+    if okY and type(ySum) == "table" then
+        for _, entry in ipairs(ySum) do
+            if type(entry) == "table" and entry.zoneId then
+                yieldByZone[entry.zoneId] = entry
+            end
+        end
+    end
+
+    local used = 0
+    for i = 1, math.min(MAX_AR_BEACONS, #arCandidates) do
+        local item = arCandidates[i]
+        local z = item.zone
+        if z.centerPart and z.centerPart.Parent then
+            used = used + 1
+            local slot = arPool[used]
+            local okM, liveMobs = pcall(Registry.getLiveMonsters, z.id)
+            local liveCount = (okM and type(liveMobs) == "table") and #liveMobs or 0
+            local yInfo = yieldByZone[z.id]
+            local zTag = string.format("Z%d %s", z.id, string.upper(shortenZoneTag(z)))
+            local text
+            if liveCount > 0 then
+                local rate = yInfo and formatShortRate(yInfo.shardsPerHr) or ""
+                if rate ~= "" then
+                    text = string.format("[%s] LIVE (%d) | %s", zTag, liveCount, rate)
+                else
+                    text = string.format("[%s] LIVE (%d)", zTag, liveCount)
+                end
+            else
+                local resp = yInfo and tonumber(yInfo.waveRespawnSec) or nil
+                if resp and resp > 0 then
+                    text = string.format("[%s] RESPAWN ~%ds", zTag, math.max(1, math.floor(resp + 0.5)))
+                else
+                    text = string.format("[%s] RESPAWN ...", zTag)
+                end
+            end
+            local sig = text .. "|" .. tostring(z.centerPart)
+            if slot.lastSig ~= sig then
+                slot.lastSig = sig
+                slot.label.Text = text
+                slot.stroke.Color = item.color
+                slot.label.TextColor3 = liveCount > 0 and COLOR_TEXT or COLOR_MUTED
+            end
+            slot.gui.Adornee = z.centerPart
+            slot.gui.Enabled = true
+        end
+    end
+
+    for i = used + 1, MAX_AR_BEACONS do
+        local slot = arPool[i]
+        if slot.gui.Enabled then
+            slot.gui.Enabled = false
+            slot.gui.Adornee = nil
+            slot.lastSig = ""
+        end
+    end
+end
+
+-- --- Factory ---
+function TacticalRadar.create(hub, _opts)
+    ensureIdentity(hub)
+    local guiParent = resolveGuiParent()
+    if not guiParent then
+        return {
+            screenGui = nil,
+            update = function()
+            end,
+            setVisible = function()
+            end,
+            setArEnabled = function()
+            end,
+            setZoom = function()
+            end,
+            destroy = function()
+            end,
+        }
+    end
+
+    local existing = guiParent:FindFirstChild("GenesisTacticalRadar")
+    if existing then
+        pcall(function()
+            existing:Destroy()
+        end)
+    end
+    for i = 1, MAX_AR_BEACONS do
+        local oldBb = guiParent:FindFirstChild("GenesisArBeacon_" .. tostring(i))
+        if oldBb then
+            pcall(function()
+                oldBb:Destroy()
+            end)
+        end
+    end
+
+    local conns = {}
+    local ui = buildShell(guiParent)
+    local zonePool, playerPool, arPool = createBlipPools(ui.scope, guiParent, conns, hub)
+    attachHeaderDrag(ui.header, ui.root, conns)
+
+    local zoomIdx = 2
+    local lastFooterSig = ""
+    local destroyed = false
+
+    local function syncArButtonStyle()
+        local arOn = Config.get("ui_ar_beacons") == true
+        ui.arBtn.TextColor3 = arOn and COLOR_GOLD or COLOR_MUTED
+        ui.arStroke.Color = arOn and COLOR_GOLD or COLOR_BORDER
+    end
+
+    local function syncZoomLabel()
+        local lvl = ZOOM_LEVELS[zoomIdx] or ZOOM_LEVELS[2]
+        ui.zoomBtn.Text = lvl.label
+        ui.rangeLbl.Text = lvl.text
+    end
+
+    local function applyVisibility()
+        local suppressed = isPerfSuppressed(hub)
+        local wantRadar = (not suppressed) and (Config.get("ui_tactical_radar") == true)
+        local wantAr = (not suppressed) and (Config.get("ui_ar_beacons") == true)
+        if ui.screenGui.Enabled ~= wantRadar then
+            ui.screenGui.Enabled = wantRadar
+        end
+        syncArButtonStyle()
+        return wantRadar, wantAr
+    end
+
+    local function updateThreatRing(range)
+        local isCombat = (State.isCombatEngaged == true) or (tostring(State.activeMode or "") == "Combat")
+        local enabled = isCombat and (Config.get("surv_prox_farm_enabled") == true) or (not isCombat and Config.get("surv_prox_train_enabled") == true)
+        if not enabled then
+            ui.threatRing.Visible = false
+            return
+        end
+        local proxR = isCombat
+            and (tonumber(Config.get("surv_prox_farm_radius")) or 160)
+            or (tonumber(Config.get("surv_prox_train_radius")) or 140)
+        local diameter = math.clamp(math.floor((proxR / math.max(range, 1)) * SCOPE_SIZE), 12, SCOPE_SIZE)
+        ui.threatRing.Size = UDim2.fromOffset(diameter, diameter)
+        ui.threatRing.Visible = true
+    end
+
+    local ctrl = {
+        screenGui = ui.screenGui,
+    }
+
+    function ctrl:setZoom(nextIdxOrRange)
+        if destroyed then
+            return
+        end
+        if type(nextIdxOrRange) == "number" then
+            if nextIdxOrRange >= 1 and nextIdxOrRange <= #ZOOM_LEVELS then
+                zoomIdx = math.floor(nextIdxOrRange)
+            else
+                for i, lvl in ipairs(ZOOM_LEVELS) do
+                    if lvl.range >= nextIdxOrRange then
+                        zoomIdx = i
+                        break
+                    end
+                end
+            end
+        end
+        ensureIdentity(hub)
+        pcall(syncZoomLabel)
+        self:update()
+    end
+
+    function ctrl:setVisible(flag)
+        if destroyed then
+            return
+        end
+        Config.set("ui_tactical_radar", flag == true)
+        ensureIdentity(hub)
+        pcall(applyVisibility)
+        if flag == true then
+            self:update()
+        end
+    end
+
+    function ctrl:setArEnabled(flag)
+        if destroyed then
+            return
+        end
+        Config.set("ui_ar_beacons", flag == true)
+        ensureIdentity(hub)
+        local _, wantAr = applyVisibility()
+        if not wantAr then
+            pcall(updateArBeacons, arPool, {}, false)
+        else
+            self:update()
+        end
+    end
+
+    function ctrl:update()
+        if destroyed then
+            return
+        end
+        ensureIdentity(hub)
+        local wantRadar, wantAr = applyVisibility()
+        if not wantRadar and not wantAr then
+            updateArBeacons(arPool, {}, false)
+            return
+        end
+
+        local myHrp = State.getHRP()
+        if not myHrp then
+            updateArBeacons(arPool, {}, false)
+            return
+        end
+        local myPos = myHrp.Position
+        local range = (ZOOM_LEVELS[zoomIdx] or ZOOM_LEVELS[2]).range
+        local activeZoneId = getActiveZoneId()
+
+        updateThreatRing(range)
+        local primaryZone, arCandidates = updateZoneBlips(zonePool, myPos, range, activeZoneId)
+        local totalPlrs, threatCount = updatePlayerBlips(playerPool, myPos, range)
+        updateArBeacons(arPool, arCandidates, wantAr)
+
+        if wantRadar then
+            local zLabel = primaryZone and ("Z" .. tostring(primaryZone.id) .. " " .. shortenZoneTag(primaryZone)) or "Roaming"
+            local statusTag = (threatCount > 0) and ("Threat:" .. tostring(threatCount)) or "Safe"
+            local footerText = string.format("%s | Plrs: %d | %s", zLabel, totalPlrs, statusTag)
+            if footerText ~= lastFooterSig then
+                lastFooterSig = footerText
+                ui.footer.Text = footerText
+                ui.footer.TextColor3 = (threatCount > 0) and COLOR_DANGER or COLOR_MUTED
+            end
+        end
+    end
+
+    function ctrl:destroy()
+        if destroyed then
+            return
+        end
+        destroyed = true
+        for _, c in ipairs(conns) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        conns = {}
+        for i = 1, MAX_AR_BEACONS do
+            local slot = arPool[i]
+            if slot and slot.gui then
+                pcall(function()
+                    slot.gui:Destroy()
+                end)
+            end
+        end
+        if ui.screenGui then
+            pcall(function()
+                ui.screenGui:Destroy()
+            end)
+        end
+    end
+
+    table.insert(conns, ui.zoomBtn.MouseButton1Click:Connect(function()
+        zoomIdx = (zoomIdx % #ZOOM_LEVELS) + 1
+        syncZoomLabel()
+        ctrl:update()
+    end))
+
+    table.insert(conns, ui.arBtn.MouseButton1Click:Connect(function()
+        local nextVal = not (Config.get("ui_ar_beacons") == true)
+        ctrl:setArEnabled(nextVal)
+        local tog = hub and hub.Toggles and hub.Toggles.ui_ar_beacons
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, nextVal)
+        end
+        if hub and type(hub.notify) == "function" then
+            pcall(hub.notify, hub, "AR Beacons", nextVal and "3D World AR Beacons enabled" or "3D World AR Beacons disabled", 2, "compass")
+        end
+    end))
+
+    table.insert(conns, ui.closeBtn.MouseButton1Click:Connect(function()
+        ctrl:setVisible(false)
+        local tog = hub and hub.Toggles and hub.Toggles.ui_tactical_radar
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, false)
+        end
+    end))
+
+    syncZoomLabel()
+    applyVisibility()
+    return ctrl
+end
+
+return TacticalRadar
 end
 
 -- ================= MODULE: ui/telemetry =================
@@ -49950,6 +51464,8 @@ local UniversalDumper = require("universal_dumper")
 local UniversalTab = require("universal_tab")
 local Theme = require("ui/theme")
 local Telemetry = require("ui/telemetry")
+local Oracle = require("ui/oracle")
+local TacticalRadar = require("ui/tactical_radar")
 local TabCommand = require("ui/tab_command")
 local TabTraining = require("ui/tab_training")
 local TabCombat = require("ui/tab_combat")
@@ -50353,6 +51869,15 @@ local function registerQuickCommands(hub, ctx)
         { id = "tp_safe", title = "TP: SafeZone", subtitle = "Teleport inside SafeZone shield", category = "Teleport", keywords = "tp teleport safezone", run = function() Movement.tpToSafeZone() end },
         { id = "tp_sky", title = "TP: Sky Perch", subtitle = "In-bounds high-altitude evade perch", category = "Teleport", keywords = "tp teleport sky perch", run = function() Movement.tpToSkyPerch() end },
         { id = "tp_outside", title = "TP: Outside SafeZone", subtitle = "Step outside for Rank/Token ticks", category = "Teleport", keywords = "tp teleport outside safezone", run = function() Movement.tpToOutsideSafeZone() end },
+        { id = "go_command", title = "Go: Command Tab", subtitle = "Switch to Command Flight Deck", category = "Navigate", keywords = "go tab command dashboard home", run = function() if ctx.commandTab then hub:selectTab(ctx.commandTab) end end },
+        { id = "go_training", title = "Go: Training Tab", subtitle = "Switch to Training Flight Deck", category = "Navigate", keywords = "go tab training fs bt pp", run = function() if ctx.trainingTab then hub:selectTab(ctx.trainingTab) end end },
+        { id = "go_combat", title = "Go: Combat Tab", subtitle = "Switch to Combat Tactical Deck", category = "Navigate", keywords = "go tab combat mob blitz pvp", run = function() if ctx.combatTab then hub:selectTab(ctx.combatTab) end end },
+        { id = "go_survival", title = "Go: Survival Tab", subtitle = "Switch to Survival Defense Deck", category = "Navigate", keywords = "go tab survival dodge radar", run = function() if ctx.survivalTab then hub:selectTab(ctx.survivalTab) end end },
+        { id = "go_progression", title = "Go: Progression Tab", subtitle = "Switch to Progression & Economy", category = "Navigate", keywords = "go tab progression quest upgrade pack", run = function() if ctx.progressionTab then hub:selectTab(ctx.progressionTab) end end },
+        { id = "go_system", title = "Go: System Tab", subtitle = "Switch to System Health Console", category = "Navigate", keywords = "go tab system perf diag watchdog", run = function() if ctx.systemTab then hub:selectTab(ctx.systemTab) end end },
+        { id = "act_toggle_radar", title = "Toggle 2D Tactical Radar", subtitle = "Show or hide floating spatial minimap", category = "Action", keywords = "radar minimap spatial toggle zone", run = function() local nextVal = not (Config.get("ui_tactical_radar") == true); Config.set("ui_tactical_radar", nextVal); local tog = hub.Toggles and hub.Toggles.ui_tactical_radar; if tog and type(tog.SetValue) == "function" then pcall(tog.SetValue, tog, nextVal) end; if ctx.tacticalRadar and type(ctx.tacticalRadar.setVisible) == "function" then ctx.tacticalRadar:setVisible(nextVal) end; hub:notify("Radar", nextVal and "2D Tactical Radar ON" or "2D Tactical Radar OFF", 2, "compass") end },
+        { id = "act_toggle_ar", title = "Toggle 3D World AR Beacons", subtitle = "Show or hide floating 3D zone beacons", category = "Action", keywords = "ar beacons 3d world billboard toggle", run = function() local nextVal = not (Config.get("ui_ar_beacons") == true); Config.set("ui_ar_beacons", nextVal); local tog = hub.Toggles and hub.Toggles.ui_ar_beacons; if tog and type(tog.SetValue) == "function" then pcall(tog.SetValue, tog, nextVal) end; if ctx.tacticalRadar and type(ctx.tacticalRadar.setArEnabled) == "function" then ctx.tacticalRadar:setArEnabled(nextVal) end; hub:notify("AR Beacons", nextVal and "3D World AR Beacons ON" or "3D World AR Beacons OFF", 2, "compass") end },
+        { id = "act_oracle_best", title = "Execute Top Oracle Recommendation", subtitle = "Run highest-leverage Strategy Oracle move", category = "Action", keywords = "oracle best recommend execute strategy", run = function() local recs = Oracle.getRecommendations(TabCommand.getLiveGoalSnapshot(), ctx); if type(recs) == "table" and recs[1] then local okExec, msg = Oracle.execute(recs[1], hub, ctx); hub:notify("Oracle", tostring(msg or (okExec and "Executed" or "Skipped")), 3, okExec and "check" or "alert-triangle") else hub:notify("Oracle", "No actionable recommendation right now", 2, "info") end end },
     }
     pcall(function()
         local snap = Registry.getLiveEventsSnapshot()
@@ -50865,8 +52390,27 @@ local function startLiveRefreshLoop(ctx)
     UI.refreshThread = task.spawn(function()
         local lastAfkAt = 0
         local lastMiniHudAt = 0
+        local lastMainLoopAt = 0
+        local lastRadarAt = 0
         while UI.running and State.running do
             local okTick, tickErr = xpcall(function()
+                local t0 = os.clock()
+                local radarActive = ctx.tacticalRadar ~= nil
+                    and (Config.get("ui_tactical_radar") == true or Config.get("ui_ar_beacons") == true)
+                    and Config.get("perf_3d_disabled") ~= true
+                    and Config.get("perf_extreme_afk") ~= true
+                if ctx.tacticalRadar and (t0 - lastRadarAt) >= 0.5 then
+                    lastRadarAt = t0
+                    if radarActive then
+                        pcall(ctx.tacticalRadar.update, ctx.tacticalRadar)
+                    elseif ctx.tacticalRadar.screenGui and ctx.tacticalRadar.screenGui.Enabled then
+                        pcall(ctx.tacticalRadar.update, ctx.tacticalRadar)
+                    end
+                end
+                if (t0 - lastMainLoopAt) < 1.0 then
+                    return
+                end
+                lastMainLoopAt = t0
                 if ctx.hub and type(ctx.hub.ensureIdentity) == "function" then
                     ctx.hub:ensureIdentity()
                 end
@@ -50876,7 +52420,6 @@ local function startLiveRefreshLoop(ctx)
                 local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
                 local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
                 if mainVisible or miniVisible or afkVisible then
-                    local t0 = os.clock()
                     if mainVisible or afkVisible then
                         local perf = Watcher.getPerfSnapshot()
                         local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot)
@@ -50912,7 +52455,7 @@ local function startLiveRefreshLoop(ctx)
                 UI.refreshStats.lastErr = tostring(tickErr)
                 Watcher.recordRuntimeError("ui_refresh", tickErr)
             end
-            task.wait(1.0)
+            task.wait(0.5)
         end
     end)
 end
@@ -51002,6 +52545,10 @@ function UI.init(onUnload)
         end,
     }
     ctx.miniHudPill = setupMiniHud(hub, ctx)
+    ctx.tacticalRadar = TacticalRadar.create(hub, { ctx = ctx })
+    if ctx.tacticalRadar and type(hub._floats) == "table" then
+        table.insert(hub._floats, ctx.tacticalRadar)
+    end
     UI.ctx = ctx
 
     local function safeBuildTab(tabName, fn)
@@ -51055,6 +52602,12 @@ function UI.destroy()
     if UI.postBootThread then
         pcall(task.cancel, UI.postBootThread)
         UI.postBootThread = nil
+    end
+    if UI.ctx and UI.ctx.tacticalRadar and type(UI.ctx.tacticalRadar.destroy) == "function" then
+        pcall(function()
+            UI.ctx.tacticalRadar:destroy()
+        end)
+        UI.ctx.tacticalRadar = nil
     end
     if UI.ctx and type(UI.ctx.radarConns) == "table" then
         for _, c in ipairs(UI.ctx.radarConns) do
@@ -51567,7 +53120,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.1"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -52817,7 +54370,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -52868,7 +54421,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.3.1 already running", nil
+        return false, "Verify v8.4.0 already running", nil
     end
     verifyState.running = true
 
@@ -52888,7 +54441,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -53133,7 +54686,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.3.1: %d/%d passed (%d failed)%s",
+            "Verify v8.4.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -53145,7 +54698,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.3.1 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.4.0 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
@@ -54083,7 +55636,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -54575,7 +56128,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.0",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
