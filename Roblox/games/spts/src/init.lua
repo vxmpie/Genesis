@@ -20,6 +20,7 @@ local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local UI = require("ui")
+local okVerify, VerifyV135 = pcall(require, "verify_v135")
 local okBi, BuildInfo = pcall(require, "build_info")
 
 -- --- Teardown ---
@@ -124,7 +125,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS " .. tostring((okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2") .. " initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS " .. tostring((okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.3") .. " initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -255,6 +256,54 @@ local function handleRemoteCommand(action, args)
             end or nil,
         })
         return okSt == true, tostring(summary or "selftest_done")
+    elseif action == "run_full_audit" then
+        if not okVerify or type(VerifyV135) ~= "table" then
+            return false, "verify_v135_unavailable"
+        end
+        return "async", function()
+            local fullServices = {
+                State = State,
+                Registry = Registry,
+                Config = Config,
+                TrainService = TrainService,
+                CombatService = CombatService,
+                RepService = RepService,
+                QuestService = QuestService,
+                UpgradeService = UpgradeService,
+                GearService = GearService,
+                KillLogService = KillLogService,
+                RadarService = RadarService,
+                PerfService = PerfService,
+                DodgeService = DodgeService,
+                universalAlive = (UI.ctx and UI.ctx.universalCtrl ~= nil) or false,
+                kpiGridReady = (UI.ctx and UI.ctx.cmdKpiGrid ~= nil) or false,
+                getChromeDiagnostics = (UI.hub and type(UI.hub.getChromeDiagnostics) == "function") and function()
+                    return UI.hub:getChromeDiagnostics()
+                end or nil,
+            }
+            Config.flushIfDirty(true)
+            local vOk, _vSum, vRep = VerifyV135.run(fullServices)
+            local pOk, _pSum, pRep = VerifyV135.runFullAuditProbe(fullServices)
+            pcall(Watcher.dumpNow)
+            local stPass = (type(vRep) == "table" and type(vRep.health) == "table" and tonumber(vRep.health.passed)) or 0
+            local stFail = (type(vRep) == "table" and type(vRep.health) == "table" and tonumber(vRep.health.failed)) or 0
+            local vPass = (type(vRep) == "table" and tonumber(vRep.passed)) or 0
+            local vFail = (type(vRep) == "table" and tonumber(vRep.failed)) or 0
+            local pPass = (type(pRep) == "table" and tonumber(pRep.passed)) or 0
+            local pFail = (type(pRep) == "table" and tonumber(pRep.failed)) or 0
+            local rtErr = select(1, Watcher.getRuntimeErrorTotal())
+            local summary = string.format(
+                "ST:%d/%d | V:%d/%d | P:%d/%d | Err:%d",
+                stPass,
+                stPass + stFail,
+                vPass,
+                vPass + vFail,
+                pPass,
+                pPass + pFail,
+                rtErr
+            )
+            return (vOk == true and pOk == true and rtErr == 0), summary
+        end
     end
     return false, "action_not_allowlisted:" .. tostring(action)
 end

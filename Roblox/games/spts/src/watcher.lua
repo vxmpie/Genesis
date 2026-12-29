@@ -66,6 +66,7 @@ local growthLedgerState = {
 local remoteCmdState = {
     lastPollAt = 0,
     lastProcessedCmdId = nil,
+    asyncInFlight = false,
 }
 
 local rateWatchdog = {
@@ -969,7 +970,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.3",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -1223,6 +1224,16 @@ local function sampleGrowthLedger()
     writeJsonAtomic(GROWTH_LEDGER_PATH, growthLedgerState.entries)
 end
 
+local function writeBusyRemoteAck(cmdId, action)
+    writeJsonAtomic(REMOTE_CMD_ACK_PATH, {
+        id = cmdId,
+        action = action,
+        ok = false,
+        detail = "async_cmd_busy",
+        processedAt = os.time(),
+    })
+end
+
 function Watcher.pollRemoteCommand(handler)
     if Config.get("remote_cmd_bridge_enabled") ~= true then
         return false
@@ -1268,6 +1279,32 @@ function Watcher.pollRemoteCommand(handler)
     remoteCmdState.lastProcessedCmdId = cmdId
     local args = type(cmd.args) == "table" and cmd.args or {}
     local okCall, okRes, detail = pcall(handler, action, args, cmd)
+    if okCall and okRes == "async" and type(detail) == "function" then
+        if remoteCmdState.asyncInFlight == true then
+            writeBusyRemoteAck(cmdId, action)
+            Watcher.recordAction("REMOTE_CMD", string.format("%s [FAIL] async_cmd_busy", action))
+            return false, "async_cmd_busy"
+        end
+        remoteCmdState.asyncInFlight = true
+        task.spawn(function()
+            local okAsync, asyncResOk, asyncDetail = pcall(detail)
+            local finalOk = okAsync and (asyncResOk == true)
+            local finalDetail = okAsync and tostring(asyncDetail or "") or tostring(asyncResOk or "async_error")
+            if finalOk == true then
+                pcall(Watcher.dumpNow)
+            end
+            writeJsonAtomic(REMOTE_CMD_ACK_PATH, {
+                id = cmdId,
+                action = action,
+                ok = finalOk,
+                detail = finalDetail,
+                processedAt = os.time(),
+            })
+            Watcher.recordAction("REMOTE_CMD", string.format("%s [%s] %s", action, finalOk and "OK" or "FAIL", finalDetail))
+            remoteCmdState.asyncInFlight = false
+        end)
+        return true, "async_started"
+    end
     local ackOk = okCall and (okRes == true)
     local ackDetail = okCall and tostring(detail or "") or tostring(okRes or "handler_error")
     if ackOk == true then
@@ -1617,7 +1654,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.3",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
@@ -1661,6 +1698,7 @@ function Watcher.destroy()
     growthLedgerState.loaded = false
     growthLedgerState.lastSampleAt = 0
     remoteCmdState.lastPollAt = 0
+    remoteCmdState.asyncInFlight = false
     perfMetaProvider = nil
     recoveryHandlers = nil
     rateWatchdog.peakWindow = {}
