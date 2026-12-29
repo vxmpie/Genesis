@@ -693,6 +693,13 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
                 }
             ],
         },
+        {
+            "type": 1,
+            "components": [
+                {"type": 2, "style": 3, "label": tr(mode, "Audit & Sync", "ตรวจและซิงก์"), "custom_id": "cmd:spts_audit_sync", "emoji": _emoji("wrench")},
+                {"type": 2, "style": 2, "label": tr(mode, "Sync Bridge", "ซิงก์ Bridge"), "custom_id": "cmd:bridge_sync", "emoji": _emoji("sync")},
+            ],
+        },
     ]
     return {"embeds": [embed], "components": components}
 
@@ -1148,6 +1155,8 @@ def build_server_blueprint_markdown(state: dict | None = None, slash_commands: l
             "| Toggle Pause / Resume | `toggle_pause` | `{}` |",
             "| Toggle Extreme AFK | `toggle_extreme_afk` | `{}` |",
             "| Run Self-Test + Verify | `run_selftest` | `{}` |",
+            "| Audit & Sync (Row 3 Button `cmd:spts_audit_sync`) | `run_full_audit` | `{}` (async, ACK <=25s + lightweight pull + Bridge sync) |",
+            "| Sync Bridge (Row 3 Button `cmd:bridge_sync`) | `POST /api/bridge/sync` | `all=true` |",
             "",
             "## 5. Pure-Python PNG Chart Engine (`discord_charts.py`)",
             "- Zero third-party dependencies (stdlib `zlib`, `struct`, `math` only).",

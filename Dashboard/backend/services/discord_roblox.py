@@ -43,8 +43,32 @@ SPTS_LAST_DEATH_REMOTE_PATH = (
     "/storage/emulated/0/Delta/Workspace/GenesisHub/diagnostics/last_death.json"
 )
 ALLOWED_REMOTE_ACTIONS: frozenset[str] = frozenset(
-    {"auto_best", "set_mode", "toggle_pause", "toggle_extreme_afk", "toggle_3d", "run_selftest"}
+    {
+        "auto_best",
+        "set_mode",
+        "toggle_pause",
+        "toggle_extreme_afk",
+        "toggle_3d",
+        "run_selftest",
+        "run_full_audit",
+    }
 )
+GENESIS_HUB_REMOTE_ROOT = "/storage/emulated/0/Delta/Workspace/GenesisHub"
+DEFAULT_LIVE_SPTS_DIR = Path(r"G:\My Drive\AGY-Bridge\General\Genesis\01_LIVE_SPTS")
+DEFAULT_GAME_DUMPS_DIR = Path(r"G:\My Drive\AGY-Bridge\General\Genesis\99_GAME_DUMPS")
+LIGHT_SPTS_DIAG_FILES: tuple[str, ...] = (
+    "spts_diag.json",
+    "spts_selftest.json",
+    "spts_verify_v135.json",
+    "spts_audit_probe.json",
+    "spts_growth_history.json",
+    "last_death.json",
+    "rejoin_history.json",
+    "delta_key_state.json",
+)
+_OBSOLETE_DUMP_VERSIONS: frozenset[str] = frozenset({"v1644", "v1645", "v1664"})
+_MAX_ACK_WAIT_SEC = 25.0
+_DUMP_MAX_BYTES = 5 * 1024 * 1024
 
 _SHORT_NUM_SUFFIXES = (
     "", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc",
@@ -1178,7 +1202,7 @@ def send_spts_remote_command_adb(
             except OSError:
                 pass
 
-    budget = max(0.0, float(wait_ack_sec))
+    budget = max(0.0, min(_MAX_ACK_WAIT_SEC, float(wait_ack_sec)))
     deadline = time.monotonic() + budget
     acked = False
     ack_succeeded = True
@@ -1266,3 +1290,168 @@ def get_spts_last_death_adb(instance_idx: int | None = None) -> dict | None:
     _ensure_adb_connected(adb, serial)
     raw = read_adb_json_file(adb, serial, SPTS_LAST_DEATH_REMOTE_PATH)
     return raw if isinstance(raw, dict) else None
+
+
+def _redact_light_json_text(text: str) -> str:
+    cleaned = re.sub(
+        r"https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/[^\s\"'<>\)]+",
+        "[REDACTED_WEBHOOK]",
+        text,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"\b(?:ghp_|AIza|sk-|sbp_|figd_|rk_(?:live|test)_|sk_(?:live|test)_|pk_(?:live|test)_)[A-Za-z0-9_\-\.]{4,}",
+        "[REDACTED]",
+        cleaned,
+    )
+    return re.sub(
+        r'(?i)("(?:discord_bot_token|pin_hash|salt|[A-Za-z0-9_.\-]*(?:token|api_?key|secret|password|webhook(?:_url)?))"\s*:\s*)"([^"]*)"',
+        r'\1"[REDACTED]"',
+        cleaned,
+    )
+
+
+def pull_spts_lightweight_files(
+    dest_dir: Path | None = None,
+    instance_idx: int | None = None,
+    include_dumps: bool = False,
+) -> dict:
+    target_dir = Path(dest_dir) if dest_dir is not None else DEFAULT_LIVE_SPTS_DIR
+    dumps_dir = target_dir.parent / "99_GAME_DUMPS" if dest_dir is not None else DEFAULT_GAME_DUMPS_DIR
+    adb, serial = _resolve_adb_serial(instance_idx)
+    if not adb or not serial:
+        return {
+            "ok": False,
+            "serial": serial,
+            "pulled_count": 0,
+            "dumps_pulled": 0,
+            "place_version": "",
+            "detail": "MuMu ADB device unavailable",
+        }
+
+    _ensure_adb_connected(adb, serial)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    settings_dst = target_dir / "settings" / "SPTS"
+    settings_dst.mkdir(parents=True, exist_ok=True)
+
+    pulled_files: list[str] = []
+    place_version = ""
+
+    with tempfile.TemporaryDirectory(prefix="spts_light_") as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str)
+        for fname in LIGHT_SPTS_DIAG_FILES:
+            remote_file = f"{GENESIS_HUB_REMOTE_ROOT}/diagnostics/{fname}"
+            local_tmp = tmp_dir / fname
+            try:
+                res = subprocess.run(
+                    [str(adb), "-s", serial, "pull", remote_file, str(local_tmp)],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+            except (subprocess.SubprocessError, OSError):
+                continue
+            if res.returncode == 0 and local_tmp.is_file():
+                raw = local_tmp.read_text(encoding="utf-8", errors="replace")
+                (target_dir / fname).write_text(_redact_light_json_text(raw), encoding="utf-8", newline="\n")
+                pulled_files.append(fname)
+                if fname == "spts_diag.json":
+                    try:
+                        diag = json.loads(raw)
+                        if isinstance(diag, dict):
+                            ug = diag.get("updateGuard")
+                            if isinstance(ug, dict) and ug.get("placeVersion") is not None:
+                                place_version = str(ug["placeVersion"])
+                    except (ValueError, json.JSONDecodeError):
+                        pass
+
+        try:
+            ls_res = subprocess.run(
+                [str(adb), "-s", serial, "shell", f"ls -1 {shlex.quote(GENESIS_HUB_REMOTE_ROOT + '/settings/SPTS')} 2>/dev/null"],
+                capture_output=True,
+                text=True,
+                timeout=6,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+            setting_names = [line.strip() for line in (ls_res.stdout or "").splitlines() if line.strip().endswith(".json")]
+        except (subprocess.SubprocessError, OSError):
+            setting_names = []
+
+        for sname in setting_names:
+            local_tmp = tmp_dir / f"settings_{sname}"
+            remote_file = f"{GENESIS_HUB_REMOTE_ROOT}/settings/SPTS/{sname}"
+            try:
+                res = subprocess.run(
+                    [str(adb), "-s", serial, "pull", remote_file, str(local_tmp)],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+            except (subprocess.SubprocessError, OSError):
+                continue
+            if res.returncode == 0 and local_tmp.is_file():
+                raw = local_tmp.read_text(encoding="utf-8", errors="replace")
+                (settings_dst / sname).write_text(_redact_light_json_text(raw), encoding="utf-8", newline="\n")
+                pulled_files.append(f"settings/SPTS/{sname}")
+
+        dumps_pulled = 0
+        marker = dumps_dir / ".last_place_version.txt"
+        prev_ver = marker.read_text(encoding="utf-8", errors="replace").strip() if marker.is_file() else ""
+        if include_dumps or (place_version and place_version != prev_ver):
+            dumps_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                d_ls = subprocess.run(
+                    [str(adb), "-s", serial, "shell", f"ls -1 {shlex.quote(GENESIS_HUB_REMOTE_ROOT + '/dumps')} 2>/dev/null"],
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+                dump_folders = [line.strip() for line in (d_ls.stdout or "").splitlines() if line.strip()]
+            except (subprocess.SubprocessError, OSError):
+                dump_folders = []
+            for folder in dump_folders:
+                if "warnetopia" in folder.lower():
+                    continue
+                if "super_power_training_simulator" not in folder.lower():
+                    continue
+                local_dump_dir = tmp_dir / "dumps" / folder
+                local_dump_dir.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    pull_d = subprocess.run(
+                        [str(adb), "-s", serial, "pull", f"{GENESIS_HUB_REMOTE_ROOT}/dumps/{folder}", str(local_dump_dir)],
+                        capture_output=True,
+                        text=True,
+                        timeout=45,
+                        creationflags=_CREATE_NO_WINDOW,
+                    )
+                except (subprocess.SubprocessError, OSError):
+                    continue
+                if pull_d.returncode != 0 or not local_dump_dir.is_dir():
+                    continue
+                for fpath in local_dump_dir.rglob("*"):
+                    if not fpath.is_file():
+                        continue
+                    rel = fpath.relative_to(local_dump_dir)
+                    if any(part in _OBSOLETE_DUMP_VERSIONS for part in rel.parts):
+                        continue
+                    if fpath.stat().st_size > _DUMP_MAX_BYTES:
+                        continue
+                    out_file = dumps_dir / folder / rel
+                    out_file.parent.mkdir(parents=True, exist_ok=True)
+                    out_file.write_bytes(fpath.read_bytes())
+                    dumps_pulled += 1
+            if place_version:
+                marker.write_text(place_version, encoding="utf-8", newline="\n")
+
+    return {
+        "ok": len(pulled_files) > 0,
+        "serial": serial,
+        "pulled_count": len(pulled_files),
+        "pulled_files": pulled_files,
+        "dumps_pulled": dumps_pulled,
+        "place_version": place_version,
+        "detail": f"Pulled {len(pulled_files)} live files" + (f" + {dumps_pulled} dump files" if dumps_pulled else ""),
+    }

@@ -19,6 +19,7 @@ import websockets
 
 from backend.core.config import CONFIG, DATA_DIR
 from backend.core.events import add_event
+from backend.services.bridge_sync import run_spts_audit_and_sync, trigger_bridge_sync_now
 from backend.services.discord_charts import (
     render_pc_telemetry_chart_png,
     render_spts_growth_chart_png,
@@ -2442,6 +2443,53 @@ async def _execute_command_action(
                         "Non-critical role pings are suppressed during Quiet Hours. Critical alerts (`script_dead`, `mumu_crash`, `ram_critical`, `update_guard`) ALWAYS ping."
                     ),
                     "color": 0x8B5CF6 if next_qh else 0x64748B,
+                    "timestamp": _utc_iso_now(),
+                }
+            ]
+        }, None
+
+    if action == "spts_audit_sync":
+        res = await run_spts_audit_and_sync(include_dumps=False, wait_ack_sec=25.0)
+        asyncio.create_task(refresh_spts_board())
+        ok = bool(res.get("ok"))
+        rep = res.get("reports") or {}
+        ack = res.get("ack") or {}
+        pull = res.get("pull") or {}
+        icon = UI_ICONS["green"] if ok else UI_ICONS["yellow"]
+        color = 0x10B981 if ok else 0xF59E0B
+        return {
+            "embeds": [
+                {
+                    "title": f"{icon} {tr(lang, 'SPTS Audit & Sync Complete', 'ตรวจและซิงก์ SPTS เรียบร้อย')}",
+                    "description": (
+                        f"Summary: `{res.get('summary_line', 'n/a')}`\n"
+                        f"Self-Test: `{rep.get('selftest', 'n/a')}` | Verify: `{rep.get('verify', 'n/a')}` | Probe: `{rep.get('probe', 'n/a')}` | Errors: `{rep.get('errors', 0)}`\n"
+                        f"Remote ACK: `{ack.get('detail', 'none')}`\n"
+                        f"Live Pull: `{pull.get('pulled_count', 0)}` files | Duration: `{res.get('duration_sec', 0)}s`"
+                    ),
+                    "color": color,
+                    "timestamp": _utc_iso_now(),
+                }
+            ]
+        }, None
+
+    if action == "bridge_sync":
+        res = await trigger_bridge_sync_now(all_projects=True, sync_agy=True, force=True)
+        ok = bool(res.get("ok"))
+        icon = UI_ICONS["green"] if ok else UI_ICONS["red"]
+        color = 0x10B981 if ok else 0xEF4444
+        br_ok = bool((res.get("results") or {}).get("bridge", {}).get("ok"))
+        agy_ok = bool((res.get("results") or {}).get("agy_config", {}).get("ok"))
+        return {
+            "embeds": [
+                {
+                    "title": f"{icon} {tr(lang, 'AGY-Bridge v2 Sync', 'ซิงก์ AGY-Bridge v2')}",
+                    "description": (
+                        f"Projects (`sync-bridge.ps1`): `{'OK' if br_ok else 'FAIL'}`\n"
+                        f"System Config (`sync-agy-config.ps1`): `{'OK' if agy_ok else 'FAIL'}`\n"
+                        f"Duration: `{res.get('duration_sec', 0)}s`"
+                    ),
+                    "color": color,
                     "timestamp": _utc_iso_now(),
                 }
             ]

@@ -8,6 +8,7 @@ from backend.api.routes import FRONTEND_DIST_DIR, router
 from backend.api.ws import broadcast_event, websocket_endpoint
 from backend.core.config import CONFIG
 from backend.core.events import add_event, set_event_broadcaster
+from backend.services.bridge_sync import bridge_watcher_loop
 from backend.services.discord_bot import discord_bot_service
 from backend.services.discord_notifier import heartbeat_loop, notifier, run_auto_discord_purge
 from backend.services.maintenance import (
@@ -52,6 +53,7 @@ async def lifespan(fastapi_app: FastAPI):
         asyncio.create_task(maintenance_loop()),
         asyncio.create_task(heartbeat_loop()),
         asyncio.create_task(tunnel_supervisor_loop()),
+        asyncio.create_task(bridge_watcher_loop()),
     ]
 
     try:

@@ -28,8 +28,13 @@ from backend.core.config import (
     update_alerts_config,
 )
 from backend.core.events import add_event, get_recent_events
+from backend.services.bridge_sync import run_spts_audit_and_sync, trigger_bridge_sync_now
 from backend.services.discord_notifier import notifier, purge_discord_channel_messages
 from backend.services.maintenance import (
+    component_cleanup_preview,
+    run_component_store_cleanup_async,
+    shadow_copy_preview,
+    run_shadow_copy_cleanup_async,
     add_custom_clean_target,
     check_hardening_drift,
     compact_stopped_mumu_vdis,
@@ -76,6 +81,17 @@ def _require_auth(request: Request) -> JSONResponse | None:
     if not is_request_authenticated(request):
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
     return None
+
+
+def _require_auth_or_direct_localhost(request: Request) -> JSONResponse | None:
+    if is_request_authenticated(request):
+        return None
+    peer_ip = request.client.host if request.client else ""
+    has_cf = request.headers.get("CF-Connecting-IP") is not None
+    has_xff = request.headers.get("X-Forwarded-For") is not None
+    if peer_ip in ("127.0.0.1", "::1") and not has_cf and not has_xff:
+        return None
+    return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
 
 # --- SPA & PWA Static Routes ---
@@ -670,6 +686,55 @@ async def api_restart_tunnel(request: Request):
     res = await asyncio.to_thread(request_tunnel_restart)
     status_code = 200 if res.get("ok") else 400
     return JSONResponse(res, status_code=status_code)
+
+
+@router.post("/api/spts/audit-sync")
+async def api_spts_audit_sync(request: Request):
+    auth_err = _require_auth_or_direct_localhost(request)
+    if auth_err:
+        return auth_err
+    include_dumps = False
+    instance_idx = None
+    try:
+        body = await request.json()
+        if isinstance(body, dict):
+            include_dumps = bool(body.get("include_dumps", False))
+            if body.get("instance_idx") is not None:
+                instance_idx = int(body["instance_idx"])
+    except Exception:
+        pass
+    result = await run_spts_audit_and_sync(include_dumps=include_dumps, instance_idx=instance_idx)
+    status_code = 200 if result.get("ok") else 502
+    return JSONResponse(result, status_code=status_code)
+
+
+@router.post("/api/bridge/sync")
+async def api_bridge_sync(request: Request):
+    auth_err = _require_auth_or_direct_localhost(request)
+    if auth_err:
+        return auth_err
+    all_projects = True
+    project = None
+    sync_agy = False
+    try:
+        body = await request.json()
+        if isinstance(body, dict):
+            if "project" in body and body.get("project"):
+                project = str(body["project"]).strip()
+                all_projects = bool(body.get("all", False))
+            elif "all" in body:
+                all_projects = bool(body.get("all"))
+            sync_agy = bool(body.get("sync_agy", False))
+    except Exception:
+        pass
+    result = await trigger_bridge_sync_now(
+        project=project,
+        all_projects=all_projects,
+        sync_agy=sync_agy,
+        force=True,
+    )
+    status_code = 200 if result.get("ok") else 500
+    return JSONResponse(result, status_code=status_code)
 
 
 @router.post("/api/system/restart")
