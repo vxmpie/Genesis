@@ -269,6 +269,55 @@ local function addTimeCoinAndGuardianCandidate(list)
 end
 
 -- --- Public API ---
+function Oracle.getAutoSnipeTarget(minPct)
+    local threshold = tonumber(minPct) or tonumber(Config.get("tr_auto_snipe_min_pct")) or 90
+    if type(Registry.getNextTrainingBreakpoint) ~= "function" then
+        return nil
+    end
+    local best = nil
+    local bestScore = -1
+    for _, stat in ipairs(TRAIN_STATS) do
+        local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
+        if okBp and type(bp) == "table" and bp.unlocked ~= false then
+            local pct = tonumber(bp.progressPct) or 0
+            local jm = tonumber(bp.jumpMult) or 1
+            local req = tonumber(bp.req) or 0
+            local cur = tonumber(bp.current) or (tonumber(State.getStat(stat)) or 0)
+            if pct >= threshold and jm >= 2 and req > cur then
+                local areaUnlocked = true
+                if type(Registry.getTrainingAreas) == "function" then
+                    local okAreas, areas = pcall(Registry.getTrainingAreas, stat)
+                    if okAreas and type(areas) == "table" and #areas > 0 then
+                        areaUnlocked = false
+                        for _, a in ipairs(areas) do
+                            if type(a) == "table" and a.verified == true then
+                                if type(Registry.canUseTrainingArea) ~= "function" or Registry.canUseTrainingArea(stat, a) then
+                                    areaUnlocked = true
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+                if areaUnlocked then
+                    local score = 90 + (pct * 0.1) + math.min(5, jm * 0.1)
+                    if score > bestScore then
+                        bestScore = score
+                        best = {
+                            stat = stat,
+                            targetReq = req,
+                            label = tostring(bp.label or (stat .. " Next Tier")),
+                            jumpMult = jm,
+                            pct = pct,
+                        }
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
 function Oracle.getRecommendations(snap, _ctx)
     local candidates = {}
     addBreakpointCandidates(candidates)

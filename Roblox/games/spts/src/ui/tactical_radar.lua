@@ -225,7 +225,7 @@ local function buildShell(parent)
     root.ClipsDescendants = true
     root.Parent = screenGui
     makeCorner(root, 0, 8)
-    makeStroke(root, COLOR_BORDER, 1.4, 0)
+    local rootStroke = makeStroke(root, COLOR_BORDER, 1.4, 0)
 
     local topAccent = Instance.new("Frame")
     topAccent.Name = "TopAccent"
@@ -383,6 +383,10 @@ local function buildShell(parent)
     return {
         screenGui = screenGui,
         root = root,
+        rootStroke = rootStroke,
+        topAccent = topAccent,
+        titleLbl = titleLbl,
+        meDot = meDot,
         header = header,
         rangeLbl = rangeLbl,
         zoomBtn = zoomBtn,
@@ -573,11 +577,13 @@ local function updateZoneBlips(zonePool, myPos, range, activeZoneId)
     return primaryZone, arCandidates
 end
 
-local function updatePlayerBlips(playerPool, myPos, range)
+local function updatePlayerBlips(playerPool, myPos, range, proxRadius)
     local lp = Players.LocalPlayer
     local idx = 0
     local totalPlrs = 0
     local threatCount = 0
+    local nearestProxThreat = nil
+    local maxProx = tonumber(proxRadius) or 0
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= lp then
@@ -586,15 +592,20 @@ local function updatePlayerBlips(playerPool, myPos, range)
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if hrp then
                 local color, label = classifyPlayer(plr)
+                local dx = hrp.Position.X - myPos.X
+                local dz = hrp.Position.Z - myPos.Z
+                local dist = math.floor(math.sqrt((dx * dx) + (dz * dz)))
                 if color == COLOR_DANGER then
                     threatCount = threatCount + 1
+                    if maxProx > 0 and dist <= maxProx then
+                        if (not nearestProxThreat) or dist < nearestProxThreat.dist then
+                            nearestProxThreat = { name = plr.Name, dist = dist, label = label }
+                        end
+                    end
                 end
                 if idx < MAX_PLAYER_BLIPS then
                     idx = idx + 1
                     local slot = playerPool[idx]
-                    local dx = hrp.Position.X - myPos.X
-                    local dz = hrp.Position.Z - myPos.Z
-                    local dist = math.floor(math.sqrt((dx * dx) + (dz * dz)))
                     local px, pz = projectToScope(dx, dz, range)
                     local verdict = label
                     if color == COLOR_DANGER and type(RadarService.inspectPlayer) == "function" then
@@ -618,7 +629,7 @@ local function updatePlayerBlips(playerPool, myPos, range)
         slot.btn.Visible = false
     end
 
-    return totalPlrs, threatCount
+    return totalPlrs, threatCount, nearestProxThreat
 end
 
 local function updateArBeacons(arPool, arCandidates, allowAr)
@@ -746,11 +757,40 @@ function TacticalRadar.create(hub, _opts)
     local zoomIdx = 2
     local lastFooterSig = ""
     local destroyed = false
+    local accentColor = (hub and type(hub.getAccentColor) == "function" and hub:getAccentColor()) or COLOR_GOLD
+    local dangerBorderActive = false
+    local unsubAccent = nil
+
+    local function applyThemeAccent(col)
+        if typeof(col) == "Color3" then
+            accentColor = col
+        end
+        if ui.titleLbl then
+            ui.titleLbl.TextColor3 = accentColor
+        end
+        if ui.meDot then
+            ui.meDot.BackgroundColor3 = accentColor
+        end
+        if not dangerBorderActive then
+            if ui.topAccent then
+                ui.topAccent.BackgroundColor3 = accentColor
+            end
+            if ui.rootStroke then
+                ui.rootStroke.Color = COLOR_BORDER
+                ui.rootStroke.Transparency = 0
+            end
+        end
+        local arOn = Config.get("ui_ar_beacons") == true
+        if arOn then
+            ui.arBtn.TextColor3 = accentColor
+            ui.arStroke.Color = accentColor
+        end
+    end
 
     local function syncArButtonStyle()
         local arOn = Config.get("ui_ar_beacons") == true
-        ui.arBtn.TextColor3 = arOn and COLOR_GOLD or COLOR_MUTED
-        ui.arStroke.Color = arOn and COLOR_GOLD or COLOR_BORDER
+        ui.arBtn.TextColor3 = arOn and accentColor or COLOR_MUTED
+        ui.arStroke.Color = arOn and accentColor or COLOR_BORDER
     end
 
     local function syncZoomLabel()
@@ -773,16 +813,17 @@ function TacticalRadar.create(hub, _opts)
     local function updateThreatRing(range)
         local isCombat = (State.isCombatEngaged == true) or (tostring(State.activeMode or "") == "Combat")
         local enabled = isCombat and (Config.get("surv_prox_farm_enabled") == true) or (not isCombat and Config.get("surv_prox_train_enabled") == true)
-        if not enabled then
-            ui.threatRing.Visible = false
-            return
-        end
         local proxR = isCombat
             and (tonumber(Config.get("surv_prox_farm_radius")) or 160)
             or (tonumber(Config.get("surv_prox_train_radius")) or 140)
+        if not enabled then
+            ui.threatRing.Visible = false
+            return 0
+        end
         local diameter = math.clamp(math.floor((proxR / math.max(range, 1)) * SCOPE_SIZE), 12, SCOPE_SIZE)
         ui.threatRing.Size = UDim2.fromOffset(diameter, diameter)
         ui.threatRing.Visible = true
+        return proxR
     end
 
     local ctrl = {
@@ -856,19 +897,45 @@ function TacticalRadar.create(hub, _opts)
         local range = (ZOOM_LEVELS[zoomIdx] or ZOOM_LEVELS[2]).range
         local activeZoneId = getActiveZoneId()
 
-        updateThreatRing(range)
+        local proxRadius = updateThreatRing(range)
         local primaryZone, arCandidates = updateZoneBlips(zonePool, myPos, range, activeZoneId)
-        local totalPlrs, threatCount = updatePlayerBlips(playerPool, myPos, range)
+        local totalPlrs, threatCount, nearestProxThreat = updatePlayerBlips(playerPool, myPos, range, proxRadius)
         updateArBeacons(arPool, arCandidates, wantAr)
 
         if wantRadar then
-            local zLabel = primaryZone and ("Z" .. tostring(primaryZone.id) .. " " .. shortenZoneTag(primaryZone)) or "Roaming"
-            local statusTag = (threatCount > 0) and ("Threat:" .. tostring(threatCount)) or "Safe"
-            local footerText = string.format("%s | Plrs: %d | %s", zLabel, totalPlrs, statusTag)
+            if nearestProxThreat then
+                dangerBorderActive = true
+                local pulse = 0.25 + (0.25 * math.sin(os.clock() * 6.0))
+                if ui.rootStroke then
+                    ui.rootStroke.Color = COLOR_DANGER
+                    ui.rootStroke.Transparency = math.clamp(pulse, 0, 0.65)
+                end
+                if ui.topAccent then
+                    ui.topAccent.BackgroundColor3 = COLOR_DANGER
+                end
+            elseif dangerBorderActive then
+                dangerBorderActive = false
+                if ui.rootStroke then
+                    ui.rootStroke.Color = COLOR_BORDER
+                    ui.rootStroke.Transparency = 0
+                end
+                if ui.topAccent then
+                    ui.topAccent.BackgroundColor3 = accentColor
+                end
+            end
+
+            local footerText
+            if nearestProxThreat then
+                footerText = string.format("THREAT: %s (%dm)", tostring(nearestProxThreat.name), tonumber(nearestProxThreat.dist) or 0)
+            else
+                local zLabel = primaryZone and ("Z" .. tostring(primaryZone.id) .. " " .. shortenZoneTag(primaryZone)) or "Roaming"
+                local statusTag = (threatCount > 0) and ("Threat:" .. tostring(threatCount)) or "Safe"
+                footerText = string.format("%s | Plrs: %d | %s", zLabel, totalPlrs, statusTag)
+            end
             if footerText ~= lastFooterSig then
                 lastFooterSig = footerText
                 ui.footer.Text = footerText
-                ui.footer.TextColor3 = (threatCount > 0) and COLOR_DANGER or COLOR_MUTED
+                ui.footer.TextColor3 = (nearestProxThreat or threatCount > 0) and COLOR_DANGER or COLOR_MUTED
             end
         end
     end
@@ -878,6 +945,10 @@ function TacticalRadar.create(hub, _opts)
             return
         end
         destroyed = true
+        if type(unsubAccent) == "function" then
+            pcall(unsubAccent)
+            unsubAccent = nil
+        end
         for _, c in ipairs(conns) do
             pcall(function()
                 c:Disconnect()
@@ -925,6 +996,14 @@ function TacticalRadar.create(hub, _opts)
         end
     end))
 
+    if hub and type(hub.onThemeAccentChanged) == "function" then
+        unsubAccent = hub:onThemeAccentChanged(function(nextCol)
+            if not destroyed then
+                applyThemeAccent(nextCol)
+            end
+        end)
+    end
+    applyThemeAccent(accentColor)
     syncZoomLabel()
     applyVisibility()
     return ctrl

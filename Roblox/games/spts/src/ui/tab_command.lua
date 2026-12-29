@@ -141,6 +141,12 @@ local function resolveDecisionTraceBase()
         return "Combat Priority > " .. tostring(State.currentZone or "Mob Farm")
     end
     if string.sub(mode, 1, 5) == "Train" then
+        if type(TrainService.getActiveBreakpointSnipe) == "function" then
+            local snipe = TrainService.getActiveBreakpointSnipe()
+            if type(snipe) == "table" and snipe.stat then
+                return string.format("Breakpoint Snipe: %s -> %s", tostring(snipe.stat), tostring(snipe.label or (snipe.stat .. " Next Tier")))
+            end
+        end
         if State.activeTrainReason == "zone_push" then
             local zp = TrainService.getActiveZonePushInfo()
             if type(zp) == "table" then
@@ -786,6 +792,13 @@ local function updatePipelineBar(ctx, sharedSnap)
     end
     local ok, stages = pcall(Telemetry.getDecisionPipeline, sharedSnap)
     if ok and type(stages) == "table" then
+        if type(TrainService.getActiveBreakpointSnipe) == "function" then
+            local snipe = TrainService.getActiveBreakpointSnipe()
+            if type(snipe) == "table" and snipe.stat and stages[#stages] then
+                stages[#stages].text = string.format("Breakpoint Snipe: %s -> %s", tostring(snipe.stat), tostring(snipe.label or snipe.stat))
+                stages[#stages].color = "gold"
+            end
+        end
         pcall(ctx.cmdPipelineBar.setStages, ctx.cmdPipelineBar, stages)
     end
 end

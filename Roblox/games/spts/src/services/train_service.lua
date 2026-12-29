@@ -115,6 +115,7 @@ local tsState = {
     lastSyncedFlyVal = nil,
     lastGuardSquadCheckAt = 0,
     lastGuardSquadFireAt = 0,
+    breakpointSnipe = nil,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -919,6 +920,10 @@ end
 local function getLiveDumbbellTier()
     local char = State.getCharacter()
     if (not char) or char:FindFirstChild("Fist Training2") == nil then
+        appliedDumbbellIdx = 0
+        if os.clock() >= (gearState.pendingDumbbellCheckAt or 0) then
+            gearState.dumbbellEquipAt = 0
+        end
         return 0
     end
     local hasChild, suffixTier = detectCharacterWeightChild(char, "SPTS_Dumbell_Weight")
@@ -941,7 +946,12 @@ local function getLiveDumbbellTier()
         return tonumber(attr) or 0
     end
     local data = State.getClientData()
-    return type(data) == "table" and (tonumber(data.EquippedFSWeight or data.FSWeight) or 0) or 0
+    local rawTier = type(data) == "table" and (tonumber(data.EquippedFSWeight or data.FSWeight) or 0) or 0
+    if rawTier == 0 and os.clock() >= (gearState.pendingDumbbellCheckAt or 0) then
+        appliedDumbbellIdx = 0
+        gearState.dumbbellEquipAt = 0
+    end
+    return rawTier
 end
 
 local function formatGearTier(tier, items)
@@ -963,8 +973,11 @@ function TrainService.getChainDumbbellStatus()
         chainTier = appliedChainIdx
     end
     local dbTier = getLiveDumbbellTier()
-    if dbTier <= 0 and char and char:FindFirstChild("Fist Training2") ~= nil and appliedDumbbellIdx > 0 then
-        dbTier = appliedDumbbellIdx
+    if dbTier <= 0 and char and char:FindFirstChild("Fist Training2") ~= nil
+        and gearState.pendingDumbbellTier > 0
+        and os.clock() < (gearState.pendingDumbbellCheckAt or 0)
+    then
+        dbTier = gearState.pendingDumbbellTier
     end
     return string.format(
         "Live Chain: %s | Dumbbell: %s",
@@ -1030,8 +1043,17 @@ function TrainService.applyDumbbellNow(idx, force)
         local now = os.clock()
         verifyPendingDumbbell(now)
         local liveTier = getLiveDumbbellTier()
-        if char:FindFirstChild("Fist Training2") ~= nil and (liveTier == target or appliedDumbbellIdx == target) then
-            if gearState.pendingDumbbellTier == target and now < gearState.pendingDumbbellCheckAt then
+        local hasTool = char:FindFirstChild("Fist Training2") ~= nil
+        local pendingSame = gearState.pendingDumbbellTier == target and now < (gearState.pendingDumbbellCheckAt or 0)
+        if (not hasTool) or (liveTier == 0 and not pendingSame) then
+            appliedDumbbellIdx = 0
+            if not pendingSame then
+                gearState.dumbbellEquipAt = 0
+            end
+        end
+        local trusted = hasTool and (liveTier == target or pendingSame)
+        if trusted then
+            if pendingSame then
                 hideWeightFrame("FistUpgradeFrame")
                 return true
             end
@@ -1051,7 +1073,7 @@ function TrainService.applyDumbbellNow(idx, force)
         if (now - State.lastSwapAt) < swapWait then
             return false
         end
-        if char:FindFirstChild("Fist Training2") == nil then
+        if not hasTool then
             TrainService.equipToolNow("Fist Training2")
             gearState.dumbbellEquipAt = now
             return false
@@ -1059,7 +1081,7 @@ function TrainService.applyDumbbellNow(idx, force)
         if gearState.dumbbellEquipAt > 0 and (now - gearState.dumbbellEquipAt) < 0.08 then
             return false
         end
-        if getLiveDumbbellTier() ~= target then
+        if getLiveDumbbellTier() ~= target and (now - (gearState.lastDumbbellFireAt or 0)) >= swapWait then
             local ok = State.fireRemote({ "FistWeight_Request", target })
             if not ok then
                 return false
@@ -1374,8 +1396,13 @@ function TrainService.ensureCombatDumbbellNonBlocking()
     end
     local tool = char:FindFirstChild("Fist Training2")
     if not tool then
+        appliedDumbbellIdx = 0
+        if now >= (gearState.pendingDumbbellCheckAt or 0) then
+            gearState.dumbbellEquipAt = 0
+        end
         if TrainService.equipToolNow("Fist Training2") then
             gearState.combatEquipAt = now
+            gearState.dumbbellEquipAt = now
         end
         return false
     end
@@ -1384,12 +1411,17 @@ function TrainService.ensureCombatDumbbellNonBlocking()
         local db = pickBestDumbbell()
         if db then
             local liveTier = getLiveDumbbellTier()
+            local pendingSame = gearState.pendingDumbbellTier == db.id and now < (gearState.pendingDumbbellCheckAt or 0)
+            if liveTier == 0 and not pendingSame then
+                appliedDumbbellIdx = 0
+                gearState.dumbbellEquipAt = 0
+            end
             local trusted = char:FindFirstChild("Fist Training2") ~= nil
-                and (liveTier == db.id or appliedDumbbellIdx == db.id)
-            local pendingSame = gearState.pendingDumbbellTier == db.id and now < gearState.pendingDumbbellCheckAt
+                and (liveTier == db.id or pendingSame)
             local backedOff = gearState.dumbbellBackoffTier == db.id and now < gearState.dumbbellBackoffUntil
             local swapWait = (gearState.chainUnequippedAt > 0 and (now - gearState.chainUnequippedAt) < 10.0) and 0.65 or SWAP_COOLDOWN
-            if (not trusted) and (not pendingSame) and (not backedOff) and liveTier ~= db.id and (now - State.lastSwapAt) >= swapWait then
+            local fireReady = (now - (gearState.lastDumbbellFireAt or 0)) >= swapWait
+            if (not trusted) and (not pendingSame) and (not backedOff) and liveTier ~= db.id and (now - State.lastSwapAt) >= swapWait and fireReady then
                 local ok = State.fireRemote({ "FistWeight_Request", db.id })
                 if ok then
                     State.lastSwapAt = now
@@ -1401,7 +1433,9 @@ function TrainService.ensureCombatDumbbellNonBlocking()
                     Watcher.recordAction("DUMBBELL", "Requested Dumbbell tier " .. tostring(db.id))
                 end
             elseif trusted then
-                appliedDumbbellIdx = db.id
+                if liveTier == db.id then
+                    appliedDumbbellIdx = db.id
+                end
                 hideWeightFrame("FistUpgradeFrame")
             end
         end
@@ -1722,6 +1756,10 @@ function TrainService.getActiveZonePushInfo()
     return zonePushState.activeInfo
 end
 
+function TrainService.getActiveBreakpointSnipe()
+    return tsState.breakpointSnipe
+end
+
 function TrainService.getActiveZonePushEta()
     local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") ~= true
@@ -1807,6 +1845,83 @@ end
 
 function TrainService.resolveTargetStat()
     local mode = tostring(Config.get("tr_mode") or "Single Stat")
+    if Config.get("tr_auto_snipe_breakpoint") ~= true then
+        tsState.breakpointSnipe = nil
+    elseif Config.get("tr_enabled") == true
+        and State.paused ~= true
+        and State.updateGuardPaused ~= true
+        and State.isEvading ~= true
+        and State.isCombatRetreating ~= true
+        and State.isQuestTalking ~= true
+        and State.isRollingPack ~= true
+        and Config.get("event_xmas_auto_enabled") ~= true
+    then
+        if type(tsState.breakpointSnipe) == "table" then
+            local active = tsState.breakpointSnipe
+            local cur = tonumber(State.getStat(active.stat)) or 0
+            if cur >= (tonumber(active.targetReq) or math.huge) then
+                Watcher.recordAction("SNIPE", string.format("Reached %s breakpoint %s (%s)", tostring(active.stat), tostring(active.label), State.formatNumber(cur)))
+                tsState.breakpointSnipe = nil
+            end
+        end
+        local best = nil
+        local bestScore = -1
+        if type(Registry.getNextTrainingBreakpoint) == "function" then
+            local minPct = tonumber(Config.get("tr_auto_snipe_min_pct")) or 90
+            for _, stat in ipairs({ "FS", "BT", "PP" }) do
+                local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
+                if okBp and type(bp) == "table" and bp.unlocked ~= false then
+                    local pct = tonumber(bp.progressPct) or 0
+                    local jm = tonumber(bp.jumpMult) or 1
+                    local req = tonumber(bp.req) or 0
+                    local cur = tonumber(bp.current) or (tonumber(State.getStat(stat)) or 0)
+                    if pct >= minPct and jm >= 2 and req > cur then
+                        local areaUnlocked = true
+                        if type(Registry.getTrainingAreas) == "function" then
+                            local okAreas, areas = pcall(Registry.getTrainingAreas, stat)
+                            if okAreas and type(areas) == "table" and #areas > 0 then
+                                areaUnlocked = false
+                                for _, a in ipairs(areas) do
+                                    if type(a) == "table" and a.verified == true then
+                                        if type(Registry.canUseTrainingArea) ~= "function" or Registry.canUseTrainingArea(stat, a) then
+                                            areaUnlocked = true
+                                            break
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                        if areaUnlocked then
+                            local score = 90 + (pct * 0.1) + math.min(5, jm * 0.1)
+                            if score > bestScore then
+                                bestScore = score
+                                best = {
+                                    stat = stat,
+                                    targetReq = req,
+                                    label = tostring(bp.label or (stat .. " Next Tier")),
+                                    jumpMult = jm,
+                                    pct = pct,
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        tsState.breakpointSnipe = best
+        if best and best.stat then
+            zonePushState.activeInfo = {
+                kind = "breakpoint_snipe",
+                stat = best.stat,
+                label = best.label,
+                jumpMult = best.jumpMult,
+                pct = best.pct,
+                current = tonumber(State.getStat(best.stat)) or 0,
+                req = best.targetReq,
+            }
+            return best.stat, "breakpoint_snipe"
+        end
+    end
     local preTarget = nil
     if mode == "Quest Priority Auto" or mode == "Main Quest Auto" then
         preTarget = QuestService.getNextPrioritizedTarget()

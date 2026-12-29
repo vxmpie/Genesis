@@ -44,6 +44,8 @@ local DEFAULTS = {
     tr_target_jf = "1M",
     tr_auto_push_next_zone = false,
     tr_zone_push_min_pct = 80,
+    tr_auto_snipe_breakpoint = true,
+    tr_auto_snipe_min_pct = 90,
     tr_weekend_x2_pivot = false,
 
     -- --- Respawn & Anti-PvP ---
@@ -221,6 +223,7 @@ local DEFAULTS = {
     -- --- Gear, Packs & Shop ---
     gear_auto_best = false,
     gear_auto_best_on_stat_switch = true,
+    gear_smart_loadout_enabled = true,
     gear_skin_preset = {},
     pack_auto_roll = false,
     pack_id = 1,

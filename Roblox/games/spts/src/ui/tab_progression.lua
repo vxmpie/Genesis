@@ -650,6 +650,11 @@ local function buildGearSkinsSubTab(ctx, box)
     })
     Theme.addToggle(box, "gear_auto_best", "Auto Equip Best Gear", "Monitors data.Items (excluding Shard) and auto-equips best")
     Theme.addToggle(box, "gear_auto_best_on_stat_switch", "Auto Equip Best on Stat Switch (Presence)", "Syncs 1.25 Presence gear 1.5s after training stat switches")
+    Theme.addToggle(box, "gear_smart_loadout_enabled", "Smart Context Gear Loadout", "Auto-swaps verified Armor/Wing slots for Combat Damage vs BT/FS/PP training (>=6s debounce)")
+    ctx.smartLoadoutLabel = box:AddLabel({
+        Text = "Smart Gear: Standby",
+        DoesWrap = true,
+    })
     hub:addPairedButtons(box, {
         Text = "Equip Best",
         Tooltip = "Equip best available equipment now",
@@ -1232,6 +1237,13 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
             local ok, txt = pcall(Theme.getEquippedLoadoutText)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("loadout", ctx.loadoutLabel, txt)
+            end
+        end
+        if ctx.smartLoadoutLabel and Theme.isLabelVisible(ctx.smartLoadoutLabel) and type(GearService.getSmartLoadoutStatus) == "function" then
+            local okSm, sm = pcall(GearService.getSmartLoadoutStatus)
+            if okSm and type(sm) == "table" then
+                local smTxt = string.format("Smart Gear [%s]: %s", tostring(sm.context or "Idle"), tostring(sm.equippedSummary or "Standby"))
+                ctx.setLabelIfChanged("smartLoadout", ctx.smartLoadoutLabel, smTxt)
             end
         end
         if type(ctx.upgradeBtns) == "table" and ctx.upgradeStatusLabel and Theme.isLabelVisible(ctx.upgradeStatusLabel) then

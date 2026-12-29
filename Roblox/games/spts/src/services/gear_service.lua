@@ -23,6 +23,19 @@ local lastSeenTrainStat = nil
 local trainStatChangedAt = 0
 local lastPresenceSyncStat = nil
 local lastEquippedPresence = nil
+local lastSmartSwapAt = 0
+local lastSmartContext = "Idle"
+local lastSmartEquipped = {}
+local VERIFIED_SMART_SLOTS = { "Helmet", "Body", "Shoulder", "Hand", "Leg", "Wing" }
+local VERIFIED_SMART_SLOT_SET = {
+    Helmet = true,
+    Body = true,
+    Shoulder = true,
+    Hand = true,
+    Leg = true,
+    Wing = true,
+}
+local SMART_SWAP_DEBOUNCE_SEC = 6.0
 local needShardNpcProximity = false
 local isAutoRolling = false
 local isRollInFlight = false
@@ -788,6 +801,160 @@ function GearService.getActivePresenceInfo()
     }
 end
 
+-- --- Smart Context Gear Optimizer (v1672 verified) ---
+local function resolveSmartLoadoutContext()
+    if State.isCombatEngaged == true or tostring(State.activeMode or "") == "Combat" then
+        return "Combat"
+    end
+    local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+    if FULL_STAT_NAMES[stat] then
+        return stat
+    end
+    return "FS"
+end
+
+local function scoreItemForContext(meta, context)
+    if type(meta) ~= "table" or type(meta.Stat) ~= "table" then
+        return 0
+    end
+    local st = meta.Stat
+    local dmg = tonumber(st.Damage) or 0
+    local bt = tonumber(st.BodyToughness) or 0
+    local hp = tonumber(st.MaxHealth) or 0
+    local fs = tonumber(st.FistStrength) or 0
+    local pp = tonumber(st.PsychicPower) or 0
+    local ms = tonumber(st.MovementSpeed) or 0
+    local jf = tonumber(st.JumpForce) or 0
+    if context == "Combat" then
+        return (dmg * 1000) + ((fs + pp) * 0.5) + (hp * 0.05)
+    elseif context == "BT" then
+        return bt + hp
+    elseif context == "FS" then
+        return fs + (dmg * 0.01)
+    elseif context == "PP" then
+        return pp + (dmg * 0.01)
+    elseif context == "MS" then
+        return ms + (jf * 0.01)
+    elseif context == "JF" then
+        return jf + (ms * 0.01)
+    end
+    return dmg + bt + fs + pp
+end
+
+local function getEquippedNonAuraBySlot(data, cfgItems)
+    local equipped = {}
+    if type(data) ~= "table" then
+        return equipped
+    end
+    for _, fieldName in ipairs({ "Equipped", "Equipment", "EquippedItems" }) do
+        local tbl = data[fieldName]
+        if type(tbl) == "table" then
+            for k, v in pairs(tbl) do
+                local itemId = (type(v) == "string" or type(v) == "number") and v or k
+                local meta = type(cfgItems) == "table" and cfgItems[itemId] or nil
+                if type(meta) == "table" and meta.Type ~= "Aura" then
+                    local slotName = (meta.Type == "Armor" and meta.Category) or meta.Type
+                    if slotName and VERIFIED_SMART_SLOT_SET[tostring(slotName)] then
+                        equipped[tostring(slotName)] = itemId
+                    end
+                elseif VERIFIED_SMART_SLOT_SET[tostring(k)] and itemId ~= nil and itemId ~= false and itemId ~= "" then
+                    equipped[tostring(k)] = itemId
+                end
+            end
+        end
+    end
+    return equipped
+end
+
+local function stepSmartLoadout(now)
+    if Config.get("gear_smart_loadout_enabled") ~= true then
+        return false
+    end
+    if State.isRollingPack == true or State.isDead == true or State.isEvading == true then
+        return false
+    end
+    if (now - lastSmartSwapAt) < SMART_SWAP_DEBOUNCE_SEC then
+        return false
+    end
+    local data = State.getClientData()
+    local itemCfg = Registry.getItemConfig()
+    local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
+    local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+    if not items or not cfgItems or next(cfgItems) == nil then
+        return false
+    end
+
+    local context = resolveSmartLoadoutContext()
+    lastSmartContext = context
+    local currentBySlot = getEquippedNonAuraBySlot(data, cfgItems)
+    local bestBySlot = {}
+    for itemId, rawQty in pairs(items) do
+        local qty = type(rawQty) == "number" and rawQty
+            or (type(rawQty) == "table" and (tonumber(rawQty.Amount) or tonumber(rawQty.Count) or tonumber(rawQty.Value) or tonumber(rawQty.Qty) or 0) or 0)
+        if qty > 0 then
+            local meta = cfgItems[itemId]
+            if type(meta) == "table" and (meta.Type == "Armor" or meta.Type == "Wing") then
+                local slotName = (meta.Type == "Armor" and meta.Category) or meta.Type
+                slotName = tostring(slotName or "")
+                if VERIFIED_SMART_SLOT_SET[slotName] then
+                    local score = scoreItemForContext(meta, context)
+                    local prev = bestBySlot[slotName]
+                    if (not prev) or score > prev.score then
+                        bestBySlot[slotName] = {
+                            uid = itemId,
+                            name = tostring(meta.Name or itemId),
+                            score = score,
+                        }
+                    end
+                end
+            end
+        end
+    end
+
+    local swappedSlot = nil
+    local swappedName = nil
+    for _, slotName in ipairs(VERIFIED_SMART_SLOTS) do
+        local best = bestBySlot[slotName]
+        local curId = currentBySlot[slotName]
+        if best and best.score > 0 and tostring(curId or "") ~= tostring(best.uid) then
+            local ok = State.fireRemoteThrottled("smart_gear_" .. slotName, 1.0, { "InvRequest", "Equip", { UID = best.uid } })
+            if ok then
+                lastSmartSwapAt = now
+                currentBySlot[slotName] = best.uid
+                lastSmartEquipped[slotName] = best.name
+                swappedSlot = slotName
+                swappedName = best.name
+                Watcher.recordAction("GEAR", string.format("Smart Gear [%s] %s -> %s", context, slotName, best.name))
+                break
+            end
+        elseif curId ~= nil and cfgItems[curId] then
+            lastSmartEquipped[slotName] = tostring(cfgItems[curId].Name or curId)
+        end
+    end
+    return swappedSlot ~= nil, swappedSlot, swappedName
+end
+
+function GearService.getSmartLoadoutStatus()
+    local parts = {}
+    for _, slotName in ipairs(VERIFIED_SMART_SLOTS) do
+        local nm = lastSmartEquipped[slotName]
+        if nm and nm ~= "" then
+            table.insert(parts, slotName .. ":" .. nm)
+        end
+    end
+    local summary = (#parts > 0) and table.concat(parts, " | ") or "Awaiting swap / inventory"
+    return {
+        context = lastSmartContext,
+        equippedSummary = summary,
+        lastSwapAt = lastSmartSwapAt,
+        verifiedSlots = VERIFIED_SMART_SLOTS,
+    }
+end
+
+function GearService.stepFast()
+    return stepSmartLoadout(os.clock())
+end
+
 -- --- Auto Step ---
 local function computePackMissProb(packId, ownedGroups)
     local packItems = Registry.getPackItems(packId)
@@ -870,6 +1037,8 @@ function GearService.stepAuto()
             end
         end
     end
+
+    stepSmartLoadout(now)
 
     if Config.get("pack_auto_roll") == true
         and not isAutoRolling
@@ -1005,6 +1174,9 @@ function GearService.destroy()
     trainStatChangedAt = 0
     lastPresenceSyncStat = nil
     lastEquippedPresence = nil
+    lastSmartSwapAt = 0
+    lastSmartContext = "Idle"
+    lastSmartEquipped = {}
 end
 
 return GearService
