@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.2.1",
-    commit = "d38c236",
-    builtAt = "2026-12-29 07:29",
+    version = "v8.2.2",
+    commit = "84cac42",
+    builtAt = "2026-12-29 07:42",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "84cac42", date = "2026-12-29", message = "fix(spts): v8.2.2 resolve Phase 2 live regressions and cross-service collisions" },
+        { hash = "5dc6762", date = "2026-12-29", message = "build(spts): rebuild v8.2.1 main.lua bundle (d38c236)" },
         { hash = "d38c236", date = "2026-12-29", message = "feat(spts): v8.2.1 fix false quest-complete/ETA defects & add Full Audit Probe" },
         { hash = "c587db6", date = "2026-12-29", message = "build(spts): rebuild v8.2.0 main.lua bundle (92f1c19)" },
         { hash = "92f1c19", date = "2026-12-29", message = "feat(spts): v8.2.0 peak efficiency overdrive (compact HUD, safe index, opp, skill cache, SkillLooks)" },
         { hash = "ac8568c", date = "2026-12-29", message = "build(spts): rebuild v8.1.5 main.lua bundle (be14c20)" },
         { hash = "be14c20", date = "2026-12-29", message = "feat(spts): v8.1.5 Update 1.39 native armor (MonsterBeam, Top-1000 tags, privacy guard)" },
         { hash = "61ba800", date = "2026-12-29", message = "chore(spts): rebuild v8.1.4 main.lua bundle" },
-        { hash = "75fce83", date = "2026-12-29", message = "fix(spts): v8.1.4 quest ETA crash, rolling rate, NextRankReq units, log spam, and dumper diff guard" },
-        { hash = "a5a495a", date = "2026-12-28", message = "build(spts): rebuild v8.1.3 bundle (commit 6aa1f2d)" },
     },
 }
 end
@@ -12203,7 +12203,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.2.1 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.2.2 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -12319,9 +12319,11 @@ task.spawn(function()
                                         and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
                                         and Config.get("cb_quest_override") == true
                                         and CombatService.getQuestMobZoneId() ~= nil
+                                    local autoFinishSafeIndexActive = CombatService.isAutoFinishSafeIndexActive() == true
                                     local mobTakesPriority = (Config.get("tr_enabled") ~= true)
                                         or (Config.get("cb_prioritize_mob_over_train") == true)
                                         or questOverrideActive
+                                        or autoFinishSafeIndexActive
                                         or (State.isDumbbellMobSync == true)
                                     local runningCombat = CombatService.hasActiveWork() and mobTakesPriority
                                     if runningCombat then
@@ -17490,6 +17492,17 @@ local function isZoneSelectable(zone, readOnly)
     return CombatService.isZoneSniperEligible(zone, readOnly)
 end
 
+function CombatService.isAutoFinishSafeIndexActive()
+    if Config.get("cb_auto_finish_safe_index") == true
+        and Config.get("tr_enabled") == true
+        and Config.get("cb_enabled") ~= true
+        and Config.get("cb_hunt_index_enabled") ~= true
+    then
+        return select(1, v3State.resolveSafeAutoFinishIndex(nil, true)) ~= nil
+    end
+    return false
+end
+
 function CombatService.hasActiveWork()
     if Config.get("cb_enabled") == true or Config.get("cb_hunt_index_enabled") == true or State.isDumbbellMobSync == true then
         return true
@@ -21824,6 +21837,18 @@ function CombatService.stepChristmasEventPilot()
     local needArmor = (Config.get("event_xmas_farm_armor") == true and set101 ~= nil and (not armorClaimed or armorOwned < armorTotal))
 
     if (not needKills) and (not needArmor) then
+        if krampusQuest ~= nil and krampusQuest.started ~= true and krampusQuest.claimed ~= true then
+            xp.active = false
+            xp.status = "Locked (49 TC)"
+            xp.trace = "Krampus Quest Locked (49 TC)"
+            setConfigAndSync("event_xmas_auto_enabled", false)
+            CombatService.cleanupIfIdle()
+            Watcher.recordAction("EVENT", "Christmas Event Pilot stopped: Krampus Quest locked (49 TC) and armor farming disabled/complete")
+            if type(notifier) == "function" then
+                pcall(notifier, "Christmas Event", "Krampus Quest locked (49 TC); armor farming disabled/complete", 4, "alert-triangle")
+            end
+            return false
+        end
         xp.active = false
         xp.status = "Complete"
         xp.trace = "Complete (Returned)"
@@ -21856,10 +21881,13 @@ function CombatService.stepChristmasEventPilot()
     xp.status = summary
     xp.trace = "Krampus (" .. summary .. ")"
 
+    local zone101Unsafe = false
     local snap = beginTickSnapshot()
     local okRun, errRun = pcall(function()
         if not CombatService.isZoneSafe(zone101) then
+            zone101Unsafe = true
             xp.status = "Zone 101 Unsafe"
+            xp.trace = "Zone 101 Unsafe (Yielding)"
             State.setDoing("Christmas Event: Zone 101 unsafe (training?)", "Combat")
             return
         end
@@ -21907,6 +21935,10 @@ function CombatService.stepChristmasEventPilot()
         attackMob(mob, zone101, clusterPos, stance, mobs, hazards)
     end)
     endTickSnapshot()
+    if zone101Unsafe then
+        CombatService.cleanupIfIdle()
+        return false
+    end
     if not okRun then
         Watcher.recordRuntimeError("xmas_pilot", errRun)
     end
@@ -21924,7 +21956,7 @@ function CombatService.getSkillCooldownStrip()
             return
         end
         local last = tonumber(customLast) or tonumber(lastSkillAt[key]) or 0
-        local cdSec = tonumber(customCd) or (Registry.getSkillCooldown(key) * speedMult)
+        local cdSec = tonumber(customCd) or Registry.getSkillCooldown(key)
         local rem = math.max(0, (last + cdSec) - now)
         local ready = rem <= 0.05
         local cdText = activeFlag and "ACT" or (ready and "RDY" or string.format("%.1fs", rem))
@@ -23155,14 +23187,39 @@ function remoteBindState.hookNutcrackerFolder(folder)
     end
 end
 
+function remoteBindState.pruneSkillLooksConns()
+    for f, entry in pairs(remoteBindState.skillLooksConns) do
+        if (not f) or (not f.Parent) then
+            if type(entry) == "table" then
+                if entry.childConn then
+                    pcall(function()
+                        entry.childConn:Disconnect()
+                    end)
+                end
+                if entry.ancestryConn then
+                    pcall(function()
+                        entry.ancestryConn:Disconnect()
+                    end)
+                end
+            elseif entry then
+                pcall(function()
+                    entry:Disconnect()
+                end)
+            end
+            remoteBindState.skillLooksConns[f] = nil
+        end
+    end
+end
+
 function remoteBindState.hookSkillLooksFolder(folder)
     if not folder or not folder:IsA("Folder") then
         return
     end
+    remoteBindState.pruneSkillLooksConns()
     if remoteBindState.skillLooksConns[folder] then
         return
     end
-    remoteBindState.skillLooksConns[folder] = folder.ChildAdded:Connect(function(sub)
+    local childConn = folder.ChildAdded:Connect(function(sub)
         if not sub or not sub.Parent then
             return
         end
@@ -23190,7 +23247,31 @@ function remoteBindState.hookSkillLooksFolder(folder)
             end
         end
     end)
-    table.insert(connections, remoteBindState.skillLooksConns[folder])
+    local ancestryConn = nil
+    local function cleanupFolderConn()
+        if childConn then
+            pcall(function()
+                childConn:Disconnect()
+            end)
+            childConn = nil
+        end
+        if ancestryConn then
+            pcall(function()
+                ancestryConn:Disconnect()
+            end)
+            ancestryConn = nil
+        end
+        remoteBindState.skillLooksConns[folder] = nil
+    end
+    ancestryConn = folder.AncestryChanged:Connect(function(_, parent)
+        if parent == nil or folder.Parent == nil then
+            cleanupFolderConn()
+        end
+    end)
+    remoteBindState.skillLooksConns[folder] = {
+        childConn = childConn,
+        ancestryConn = ancestryConn,
+    }
 end
 
 local function hookEffectsFolder(effects)
@@ -24047,6 +24128,25 @@ function DodgeService.destroy()
     remoteBindState.lastNpcBeamStartPos = nil
     remoteBindState.lastNpcBeamDir = nil
     remoteBindState.lastNpcBeamNpc = nil
+    for f, entry in pairs(remoteBindState.skillLooksConns) do
+        if type(entry) == "table" then
+            if entry.childConn then
+                pcall(function()
+                    entry.childConn:Disconnect()
+                end)
+            end
+            if entry.ancestryConn then
+                pcall(function()
+                    entry.ancestryConn:Disconnect()
+                end)
+            end
+        elseif entry then
+            pcall(function()
+                entry:Disconnect()
+            end)
+        end
+        remoteBindState.skillLooksConns[f] = nil
+    end
     remoteBindState.skillLooksConns = {}
     trackedProjectiles = {}
     State.isUltraInstinctDodging = false
@@ -26282,9 +26382,19 @@ local function pushBoundedQueue(queue, entry, maxLen, onEvict)
     table.insert(queue, entry)
 end
 
+function cpuKillState.isProtectedEffectContainer(inst)
+    if not inst or not inst.Parent then
+        return false
+    end
+    return inst:IsA("Folder") and inst.Name == "SkillLooks"
+end
+
 function cpuKillState.isActivePlayerAuraOrSkill(inst)
     if not inst or not inst.Parent then
         return false
+    end
+    if cpuKillState.isProtectedEffectContainer(inst) then
+        return true
     end
     if SKILL_DEBRIS_NAMES[inst.Name] then
         return false
@@ -26475,6 +26585,27 @@ local function sweepEffectExpiryQueue(now)
         local directLooks = Workspace:FindFirstChild("SkillLooks")
         if directLooks then
             for _, child in ipairs(directLooks:GetChildren()) do
+                local seenAt = cpuKillState.effectFirstSeenAt[child]
+                if seenAt == nil then
+                    cpuKillState.effectFirstSeenAt[child] = now
+                elseif (now - seenAt) >= PHASE2_LIMITS.STALE_EFFECT_TTL_SEC then
+                    pcall(function()
+                        child:Destroy()
+                    end)
+                    cpuKillState.effectFirstSeenAt[child] = nil
+                    nukedCount = nukedCount + 1
+                    cpuKillState.staleEffectsPurged = cpuKillState.staleEffectsPurged + 1
+                    count = count + 1
+                end
+            end
+        end
+        local effectsLooks = effects and effects:FindFirstChild("SkillLooks") or nil
+        if effectsLooks and effectsLooks:IsA("Folder") then
+            local dodgeActive = isDodgeTrackingActive()
+            for _, child in ipairs(effectsLooks:GetChildren()) do
+                if dodgeActive and not suppressedEffects[child] then
+                    suppressEffectVisuals(child)
+                end
                 local seenAt = cpuKillState.effectFirstSeenAt[child]
                 if seenAt == nil then
                     cpuKillState.effectFirstSeenAt[child] = now
@@ -26690,7 +26821,14 @@ local function cleanEffectsFolder()
     if effects then
         local dodgeActive = isDodgeTrackingActive()
         for _, child in ipairs(effects:GetChildren()) do
-            if dodgeActive then
+            if cpuKillState.isProtectedEffectContainer(child) then
+                if dodgeActive then
+                    for _, sub in ipairs(child:GetChildren()) do
+                        suppressEffectVisuals(sub)
+                        cleaned = cleaned + 1
+                    end
+                end
+            elseif dodgeActive then
                 suppressEffectVisuals(child)
                 cleaned = cleaned + 1
             else
@@ -26732,6 +26870,9 @@ function PerfService.applyVfxNuke(enabled)
             if not shouldVfxNuke() then
                 return
             end
+            if cpuKillState.isProtectedEffectContainer(child) then
+                return
+            end
             if isDodgeTrackingActive() then
                 cpuKillState.effectFirstSeenAt[child] = os.clock()
                 task.defer(function()
@@ -26746,7 +26887,7 @@ function PerfService.applyVfxNuke(enabled)
             else
                 task.defer(function()
                     pcall(function()
-                        if child and child.Parent then
+                        if child and child.Parent and not cpuKillState.isProtectedEffectContainer(child) then
                             child:Destroy()
                             nukedCount = nukedCount + 1
                         end
@@ -27722,7 +27863,18 @@ function PerfService.purgeRuntimeGarbage()
     if effects then
         local dodgeActive = isDodgeTrackingActive()
         for _, child in ipairs(effects:GetChildren()) do
-            if dodgeActive then
+            if cpuKillState.isProtectedEffectContainer(child) then
+                if dodgeActive then
+                    for _, sub in ipairs(child:GetChildren()) do
+                        if cpuKillState.effectFirstSeenAt[sub] == nil then
+                            cpuKillState.effectFirstSeenAt[sub] = now
+                        end
+                        if not suppressedEffects[sub] then
+                            suppressEffectVisuals(sub)
+                        end
+                    end
+                end
+            elseif dodgeActive then
                 if cpuKillState.effectFirstSeenAt[child] == nil then
                     cpuKillState.effectFirstSeenAt[child] = now
                 end
@@ -29117,6 +29269,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         tostring(skipConcurrentRemoteMsJf == true),
         table.concat(order, ","),
         tostring(Config.get("tr_concurrent_ms_jf") == true),
+        tostring(Config.get("surv_strict_stealth") == true),
         tostring(Config.get("tr_ms_jf_method") or "Remote"),
         tostring(Config.get("tr_fallback_stat") or "PP"),
         tostring(Config.get("event_auto_farm_enabled") == true),
@@ -29163,6 +29316,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
     end
     local concurrentMsJfBlocked = (underlyingStat == "PP")
     local skipMsJf = skipConcurrentRemoteMsJf == true
+        and Config.get("surv_strict_stealth") ~= true
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
     local chosen = nil
@@ -35862,7 +36016,10 @@ function TrainService.syncF2pGiftGuard()
     end
     local data = State.getClientData()
     local settings = (type(data) == "table" and type(data.Settings) == "table") and data.Settings or nil
-    local acceptGifts = settings and settings.AcceptGifts or nil
+    local acceptGifts = nil
+    if type(settings) == "table" then
+        acceptGifts = settings.AcceptGifts
+    end
     if acceptGifts == false then
         tsState.lastF2pGuardApplied = true
         return false
@@ -41381,6 +41538,9 @@ local function resolveDecisionTraceBase()
         if Config.get("cb_hunt_index_enabled") == true then
             return "Combat Priority > Hunt Index"
         end
+        if CombatService.isAutoFinishSafeIndexActive() == true then
+            return "Combat Priority > Auto-Finish Safe Index"
+        end
         local zm = tostring(Config.get("cb_zone_mode") or "Combat")
         if string.find(zm, "Blitz", 1, true) or string.find(doing, "Blitz", 1, true) then
             return "Combat Priority > Shard Blitz"
@@ -42041,7 +42201,12 @@ function TabCommand.formatQuestEtaRichText(sharedSnap)
         if #remParts > 0 then
             table.insert(lines, "Main: " .. table.concat(remParts, " | "))
         else
-            table.insert(lines, '<font color="#94A3B8">Main: Complete / Loading</font>')
+            local okQds, qds = pcall(Registry.getQuestDataStatus)
+            if okQds and type(qds) == "table" and qds.questInfoLoaded == true then
+                table.insert(lines, string.format('<font color="#34D399">Main: All Complete (#%s)</font>', tostring(State.getStat("MainQuestNo"))))
+            else
+                table.insert(lines, '<font color="#94A3B8">Main: Loading...</font>')
+            end
         end
     end
 
@@ -44896,7 +45061,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.2.1"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.2.2"
 end
 
 function TabSystem.formatHealthRichText()
@@ -45081,10 +45246,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v8.2.1",
-        Tooltip = "Run automated non-destructive v8.2.1 verification probe (~8s)",
+        Text = "Verify v8.2.2",
+        Tooltip = "Run automated non-destructive v8.2.2 verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.2.1", "Running automated v8.2.1 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.2.2", "Running automated v8.2.2 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -45107,10 +45272,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.2.1", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.2.2", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.2.1", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.2.2", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -47543,7 +47708,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.1"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.2"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -48793,7 +48958,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.2",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -48844,7 +49009,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.2.1 already running", nil
+        return false, "Verify v8.2.2 already running", nil
     end
     verifyState.running = true
 
@@ -48864,7 +49029,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.2",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -49109,7 +49274,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.2.1: %d/%d passed (%d failed)%s",
+            "Verify v8.2.2: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -49121,7 +49286,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.2.1 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.2.2 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
@@ -50038,7 +50203,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.2",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -50530,7 +50695,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.2",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
