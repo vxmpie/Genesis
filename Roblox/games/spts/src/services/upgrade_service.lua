@@ -29,6 +29,7 @@ local EVENT_GEAR_PRIORITY = {
     { key = "MerryYeti", price = 19 },
     { key = "KrampusKing", price = 49 },
     { key = "MrFlurry", price = 99 },
+    { key = "NorthStarSeller", price = 199 },
     { key = "CandyReaper", price = 499 },
 }
 

@@ -516,11 +516,14 @@ function GearService.rollPack(packId, count, opts)
 
         local function fireNearNpc()
             local liveHrp = State.getHRP()
-            if not npcPos or not liveHrp then
-                return State.getStat("Shards")
+            if not npcPos or not liveHrp or State.isQuestTalking == true then
+                return beforeShards
+            end
+            if not State.acquireActionLock("gear_roll_npc", 4.0) then
+                return beforeShards
             end
             State.isRollingPack = true
-            local after = State.getStat("Shards")
+            local after = beforeShards
             local ok, err = pcall(function()
                 local prevCf = liveHrp.CFrame
                 local prevAirborne = (prevCf.Position.Y >= 40)
@@ -532,6 +535,7 @@ function GearService.rollPack(packId, count, opts)
                 Movement.tpTo(prevCf, { skyPlatform = prevAirborne })
             end)
             State.isRollingPack = false
+            State.releaseActionLock("gear_roll_npc")
             if not ok then
                 Watcher.recordAction("GEAR", "fireNearNpc error: " .. tostring(err))
             end
@@ -870,6 +874,7 @@ function GearService.stepAuto()
     if Config.get("pack_auto_roll") == true
         and not isAutoRolling
         and not State.isQuestTalking
+        and not State.isActionLockedByOther("gear_roll_npc")
         and not State.isDead
         and not State.isCounterAttacking
         and not State.uiDodgeHopRequested

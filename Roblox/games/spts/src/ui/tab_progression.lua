@@ -247,10 +247,22 @@ function TabProgression.formatRankProgressRichText()
     local gInfo = (type(State.getGuardianInfo) == "function" and State.getGuardianInfo()) or nil
     local gLine = "Guardian: Syncing..."
     if type(gInfo) == "table" then
-        local m1 = string.format("M1 %d/%d", math.floor(tonumber(gInfo.mission1Pts) or 0), math.floor(tonumber(gInfo.mission1Goal) or 500))
-        local m2 = string.format("M2 %d/%dm", math.floor(tonumber(gInfo.mission2Min) or 0), math.floor(tonumber(gInfo.mission2Goal) or 300))
+        local m1Pts = math.floor(tonumber(gInfo.mission1Pts) or 0)
+        local m1Goal = math.floor(tonumber(gInfo.mission1Goal) or 500)
+        local m2Min = math.floor(tonumber(gInfo.mission2Min) or 0)
+        local m2Goal = math.floor(tonumber(gInfo.mission2Goal) or 300)
+        local m1 = string.format("M1 %d/%d", m1Pts, m1Goal)
+        local m2 = string.format("M2 %d/%dm", m2Min, m2Goal)
         local psTag = (gInfo.powerSenseUnlocked == true) and "UNLOCKED" or "Locked"
         gLine = string.format("Guardian: %s | %s | PowerSense: %s", m1, m2, psTag)
+        if gInfo.unlocked ~= true then
+            local needPts = math.max(0, m1Goal - m1Pts)
+            gLine = gLine .. string.format(" (Need %d Squad Pts)", needPts)
+        elseif type(gInfo.guardingName) == "string" and #gInfo.guardingName > 0 then
+            gLine = gLine .. " | Guarding: " .. gInfo.guardingName
+        elseif gInfo.powerSenseUnlocked ~= true then
+            gLine = gLine .. " | Ready (<=56m squadmate)"
+        end
     end
     return string.format(
         '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d) | %s Tok/min\nRep Bonus: %s\n%s\nAlive Time: %s | Total Power: %s\nSquad: %s%s | Ticks: %s\n%s',
@@ -396,7 +408,7 @@ local function buildLiveEventsSubTab(ctx, box)
         Text = "Unlock 49 TC",
         Tooltip = "Unlock Krampus (49 TC) - Manual purchase ONLY: spend 49 Time Coins to unlock Krampus King's Hunt",
         Func = function()
-            local ok, msg = QuestService.purchaseSpecialNpcWithTimeCoins("KrampusKing")
+            local ok, msg = UpgradeService.buyEventNpcWithTimeCoins("KrampusKing")
             hub:notify("Event Shop", tostring(msg), 4, ok and "check" or "alert-triangle")
         end,
     })
@@ -939,7 +951,8 @@ local function buildPacksShopSubTab(ctx, box)
         }
     end
     hub:addPairedButtons(box, makeNpcBuySpec("MerryYeti"), makeNpcBuySpec("KrampusKing"))
-    hub:addPairedButtons(box, makeNpcBuySpec("MrFlurry"), makeNpcBuySpec("CandyReaper"))
+    hub:addPairedButtons(box, makeNpcBuySpec("MrFlurry"), makeNpcBuySpec("NorthStarSeller"))
+    box:AddButton(makeNpcBuySpec("CandyReaper"))
     box:AddButton({
         Text = "Buy Offer",
         Tooltip = "Trigger F2P-safe SetBuy for the current active TimeCoin Offer",

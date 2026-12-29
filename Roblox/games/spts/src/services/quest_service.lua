@@ -537,7 +537,7 @@ end
 
 -- --- Manual & Auto Claimers ---
 function QuestService.claimMainNow(force)
-    if State.isQuestTalking then
+    if State.isQuestTalking or State.isRollingPack == true then
         return false
     end
     local nextNo, q = getNextMainQuest()
@@ -1705,6 +1705,9 @@ local function advanceSpecialNpcDialogPage(frame, btn)
 end
 
 local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectClaim)
+    if State.isRollingPack == true then
+        return false, "pack_roll_in_progress"
+    end
     local rem = getSpecialNpcRemote()
     if not rem then
         return false, "SpecialNpcRemote not found"
@@ -1864,48 +1867,16 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
 end
 
 function QuestService.purchaseSpecialNpcWithTimeCoins(npcKey)
-    local keyStr = tostring(npcKey or "")
-    if #keyStr == 0 then
-        return false, "Invalid NPC key"
+    local okUp, upSvc = pcall(require, "services/upgrade_service")
+    if not okUp or type(upSvc) ~= "table" or type(upSvc.buyEventNpcWithTimeCoins) ~= "function" then
+        return false, "UpgradeService unavailable"
     end
-    local snap = Registry.getLiveEventsSnapshot() or {}
-    local item = nil
-    for _, entry in ipairs(snap.eventShop or {}) do
-        if entry.npcKey == keyStr then
-            item = entry
-            break
-        end
-    end
-    if not item then
-        return false, "Item not found in Event Shop: " .. keyStr
-    end
-    if item.owned == true or item.started == true then
-        return false, tostring(item.name or keyStr) .. " is already unlocked/started"
-    end
-    local tc = State.getTimeCoinInfo() or {}
-    local coins = tonumber(tc.coins) or 0
-    local price = tonumber(item.price) or 0
-    if price > 0 and coins < price then
-        return false, string.format("Need %d Time Coins (have %d)", price, coins)
-    end
-    local rem = getSpecialNpcRemote()
-    if not rem then
-        return false, "SpecialNpcRemote not found"
-    end
-    local okFire, errFire = pcall(function()
-        rem:FireServer({ "Buy", keyStr })
-    end)
-    if not okFire then
-        return false, "Purchase remote error: " .. tostring(errFire)
-    end
-    State.remoteCount = State.remoteCount + 1
-    Watcher.recordAction("EVENT_SHOP", string.format("Manual purchase requested: %s (%d TC)", tostring(item.name or keyStr), price))
-    return true, string.format("Requested unlock for %s (%d TC)", tostring(item.name or keyStr), price)
+    return upSvc.buyEventNpcWithTimeCoins(npcKey)
 end
 
 function QuestService.acceptSpecialQuestNow()
     local now = os.clock()
-    if isAcceptingSpecial or State.isQuestTalking == true or State.isCombatEngaged == true or isSurvivalBusy() then
+    if isAcceptingSpecial or State.isQuestTalking == true or State.isRollingPack == true or State.isCombatEngaged == true or isSurvivalBusy() then
         return false
     end
     if (now - lastSpecialAcceptAt) < 5.0 then
@@ -1970,7 +1941,7 @@ end
 
 function QuestService.claimSpecialQuestNow(targetQuestId)
     local now = os.clock()
-    if (now - lastSpecialClaimAt) < 10.0 or State.isQuestTalking == true or State.isCombatEngaged == true or isSurvivalBusy() then
+    if (now - lastSpecialClaimAt) < 10.0 or State.isQuestTalking == true or State.isRollingPack == true or State.isCombatEngaged == true or isSurvivalBusy() then
         return false
     end
     lastSpecialClaimAt = now
@@ -2283,7 +2254,7 @@ function QuestService.stepAuto()
             Watcher.recordAction("TOKEN_GIFT", "Claiming v1.38 Token Gift (+" .. State.formatNumber(amt) .. ")")
         end
     end
-    if Config.get("q_auto_main") == true and (not isClaimingMain) and (not isSurvivalBusy()) and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
+    if Config.get("q_auto_main") == true and (not isClaimingMain) and (not State.isRollingPack) and (not isSurvivalBusy()) and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
         local _, q = getNextMainQuest()
         if isMainQuestReady(q) then
             lastMainAttemptAt = now
@@ -2320,12 +2291,12 @@ function QuestService.stepAuto()
             pcall(QuestService.claimIndexSetsNow)
         end)
     end
-    if Config.get("event_auto_accept_enabled") == true and (not isAcceptingSpecial) and (not State.isQuestTalking) and (not isSurvivalBusy()) and (now - lastSpecialAcceptAt) >= 15.0 then
+    if Config.get("event_auto_accept_enabled") == true and (not isAcceptingSpecial) and (not State.isQuestTalking) and (not State.isRollingPack) and (not isSurvivalBusy()) and (now - lastSpecialAcceptAt) >= 15.0 then
         task.spawn(function()
             pcall(QuestService.acceptSpecialQuestNow)
         end)
     end
-    if Config.get("event_auto_claim_enabled") == true and (not isClaimingSpecial) and (not State.isQuestTalking) and (not isSurvivalBusy()) and (now - lastSpecialClaimAt) >= 15.0 then
+    if Config.get("event_auto_claim_enabled") == true and (not isClaimingSpecial) and (not State.isQuestTalking) and (not State.isRollingPack) and (not isSurvivalBusy()) and (now - lastSpecialClaimAt) >= 15.0 then
         isClaimingSpecial = true
         task.spawn(function()
             pcall(QuestService.claimSpecialQuestNow)

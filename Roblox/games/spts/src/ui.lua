@@ -766,6 +766,9 @@ local function startLiveRefreshLoop(ctx)
     if ctx.hub and type(ctx.hub.onTabChanged) == "function" then
         UI.tabChangedUnsub = ctx.hub:onTabChanged(function()
             lastRefreshAt = {}
+            local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
+            local activeTab = (mainVisible and type(ctx.hub.getActiveTabName) == "function" and ctx.hub:getActiveTabName()) or ""
+            KillLogService.setUiActive(mainVisible and activeTab == "Survival")
             pcall(refreshActiveTab, ctx, lastRefreshAt, nil)
         end)
     end
@@ -778,6 +781,8 @@ local function startLiveRefreshLoop(ctx)
                     ctx.hub:ensureIdentity()
                 end
                 local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
+                local activeTab = (mainVisible and type(ctx.hub.getActiveTabName) == "function" and ctx.hub:getActiveTabName()) or ""
+                KillLogService.setUiActive(mainVisible and activeTab == "Survival")
                 local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
                 local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
                 if mainVisible or miniVisible or afkVisible then
@@ -952,6 +957,7 @@ end
 
 function UI.destroy()
     UI.running = false
+    KillLogService.setUiActive(false)
     if UI.refreshThread then
         pcall(task.cancel, UI.refreshThread)
         UI.refreshThread = nil

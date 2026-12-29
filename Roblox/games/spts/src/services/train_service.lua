@@ -175,6 +175,7 @@ local v7State = {
     skillLvl = {
         lastFireAt = 0,
         attempts = {},
+        pendingLog = {},
         cachePath = "GenesisHub/cache/skill_lvl_caps.json",
         cacheLoaded = false,
         caps = {},
@@ -1198,7 +1199,7 @@ function TrainService.applyBodyChainNow(idx, force)
             Watcher.recordAction("CHAIN", "Unequipped Body Chain")
         end
     end
-    if char and hum and char:FindFirstChild("BTWeight") ~= nil and not firedRemote then
+    if char and hum and char:FindFirstChild("BTWeight") ~= nil and ((not isWarpUnequip) or (not firedRemote)) then
         pcall(hum.UnequipTools, hum)
     end
     if firedOk or liveTier == 0 then
@@ -1479,6 +1480,7 @@ function TrainService.stepAutoMaxSkillLevel()
     sl.stale = sl.stale or {}
     sl.backoffUntil = sl.backoffUntil or {}
     sl.staleStat = sl.staleStat or {}
+    sl.pendingLog = sl.pendingLog or {}
     sl.caps = sl.caps or {}
     sl.cachePath = sl.cachePath or "GenesisHub/cache/skill_lvl_caps.json"
     if not sl.cacheLoaded then
@@ -1539,6 +1541,13 @@ function TrainService.stepAutoMaxSkillLevel()
             end
         end
         if prevLv ~= nil and curLv > prevLv then
+            local pending = sl.pendingLog[skillName]
+            sl.pendingLog[skillName] = nil
+            if type(pending) == "table" then
+                local fromLv = tonumber(pending.fromLv) or prevLv
+                local logMaxLv = tonumber(pending.maxLv) or maxLv
+                Watcher.recordAction("SKILL", string.format("Auto Skill LVL: %s %d -> %d (max %d)", skillName, fromLv, curLv, logMaxLv))
+            end
             sl.stale[skillName] = 0
             sl.backoffUntil[skillName] = 0
             sl.staleStat[skillName] = nil
@@ -1547,6 +1556,7 @@ function TrainService.stepAutoMaxSkillLevel()
             sl.stale[skillName] = 0
             sl.backoffUntil[skillName] = 0
             sl.staleStat[skillName] = nil
+            sl.pendingLog[skillName] = nil
             sl.lastLv[skillName] = curLv
             if sl.caps[skillName] ~= nil then
                 sl.caps[skillName] = nil
@@ -1564,13 +1574,18 @@ function TrainService.stepAutoMaxSkillLevel()
                         sl.backoffUntil[skillName] = now + 600.0
                         sl.staleStat[skillName] = gateStat
                         sl.lastLv[skillName] = curLv
+                        sl.pendingLog[skillName] = nil
                         sl.caps[skillName] = { lv = curLv, gateStat = gateStat, updatedAt = os.time() }
                         saveCaps()
+                        Watcher.recordAction("SKILL", string.format("Auto Skill LVL cap cached: %s @ LVL %d", skillName, curLv))
                     else
                         sl.stale[skillName] = nextStale
                         sl.lastFireAt = now
                         sl.lastLv[skillName] = curLv
-                        State.fireRemote({ "ChangeSkillLVL_Request", skillName, "Next" })
+                        local ok = State.fireRemote({ "ChangeSkillLVL_Request", skillName, "Next" })
+                        if ok then
+                            sl.pendingLog[skillName] = { fromLv = curLv, maxLv = maxLv }
+                        end
                         return true
                     end
                 else
@@ -1578,7 +1593,7 @@ function TrainService.stepAutoMaxSkillLevel()
                     sl.lastLv[skillName] = curLv
                     local ok = State.fireRemote({ "ChangeSkillLVL_Request", skillName, "Next" })
                     if ok then
-                        Watcher.recordAction("SKILL", string.format("Auto Skill LVL: %s %d -> %d (max %d)", skillName, curLv, math.min(maxLv, curLv + 1), maxLv))
+                        sl.pendingLog[skillName] = { fromLv = curLv, maxLv = maxLv }
                     end
                     return true
                 end
@@ -4958,6 +4973,7 @@ function TrainService.destroy()
     tsState.respawnWalkedChar = nil
     tsState.respawnWalkUntil = 0
     tsState.lastKeyLockLogAt = 0
+    gearState.chainUnequippedAt = 0
     v7State.weekendPivotActive = false
     v7State.skillLvl = {
         lastFireAt = 0,
@@ -4965,6 +4981,7 @@ function TrainService.destroy()
         lastLv = {},
         stale = {},
         backoffUntil = {},
+        pendingLog = {},
         cachePath = "GenesisHub/cache/skill_lvl_caps.json",
         cacheLoaded = false,
         caps = {},
