@@ -86,6 +86,8 @@ _IGNORED_EXTS: frozenset[str] = frozenset(
         ".bak",
         ".old",
         ".tmp",
+        ".log",
+        ".csv",
     }
 )
 _IGNORED_NAMES: frozenset[str] = frozenset(
@@ -95,6 +97,7 @@ _IGNORED_NAMES: frozenset[str] = frozenset(
         "desktop.ini",
         ".remote_plugin_sync_state.lock",
         "remote_plugin_sync_state.json",
+        "package-lock.json",
     }
 )
 
@@ -150,8 +153,11 @@ def scan_root_latest_mtime(root: Path) -> float:
                 for entry in it:
                     name_low = entry.name.lower()
                     if entry.is_dir(follow_symlinks=False):
-                        if name_low not in _IGNORED_DIRS:
-                            stack.append(Path(entry.path))
+                        if name_low in _IGNORED_DIRS:
+                            continue
+                        if name_low == "data" and current.name.lower() == "dashboard":
+                            continue
+                        stack.append(Path(entry.path))
                         continue
                     if name_low in _IGNORED_NAMES or _is_env_blocked(name_low):
                         continue
@@ -311,7 +317,12 @@ async def run_spts_audit_and_sync(
         bridge_res = await trigger_bridge_sync_now(project="Genesis", all_projects=False, sync_agy=False, force=True)
         reports = summarize_live_spts_reports(DEFAULT_LIVE_SPTS_DIR)
         dur = round(time.monotonic() - t0, 2)
-        ok = bool(ack.get("ok")) and bool(bridge_res.get("ok"))
+        ok = (
+            bool(ack.get("ok"))
+            and bool(ack.get("acked"))
+            and bool(pull_res.get("ok"))
+            and bool(bridge_res.get("ok"))
+        )
         add_event(
             "system",
             f"SPTS Audit & Sync: {reports['summary_line']} | pull={pull_res.get('pulled_count', 0)} | {dur:.1f}s",

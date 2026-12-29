@@ -1,6 +1,8 @@
 import asyncio
 import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -113,6 +115,41 @@ class TestBridgeSyncRedactionAndDebounce(unittest.TestCase):
         self.assertTrue(bridge_sync.should_flush_debounced(70.0, 100.0, 30.0))
         self.assertTrue(bridge_sync.should_flush_debounced(60.0, 100.0, 30.0))
 
+    def test_scan_root_latest_mtime_ignores_dashboard_data_and_noise_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_file = root / "Dashboard" / "backend" / "app.py"
+            src_file.parent.mkdir(parents=True, exist_ok=True)
+            src_file.write_text("# app\n", encoding="utf-8")
+            base_ts = 1_700_000_000.0
+            os.utime(src_file, (base_ts, base_ts))
+
+            before = bridge_sync.scan_root_latest_mtime(root)
+            self.assertAlmostEqual(before, base_ts, places=1)
+
+            noise_files = [
+                root / "Dashboard" / "data" / "chart_history.json",
+                root / "Dashboard" / "data" / "history.json",
+                root / "Dashboard" / "data" / "discord" / "station.json",
+                root / "Dashboard" / "frontend" / "package-lock.json",
+                root / "app.log",
+                root / "results" / "export.csv",
+            ]
+            newer_ts = base_ts + 500.0
+            for nf in noise_files:
+                nf.parent.mkdir(parents=True, exist_ok=True)
+                nf.write_text("noise\n", encoding="utf-8")
+                os.utime(nf, (newer_ts, newer_ts))
+
+            after_noise = bridge_sync.scan_root_latest_mtime(root)
+            self.assertAlmostEqual(after_noise, base_ts, places=1)
+
+            real_update_ts = base_ts + 800.0
+            src_file.write_text("# updated\n", encoding="utf-8")
+            os.utime(src_file, (real_update_ts, real_update_ts))
+            after_src = bridge_sync.scan_root_latest_mtime(root)
+            self.assertAlmostEqual(after_src, real_update_ts, places=1)
+
 
 # --- Remote Audit Allowlist, ACK Flow & Discord Component Limits ---
 class TestSptsAuditAndDiscordLayout(unittest.IsolatedAsyncioTestCase):
@@ -189,6 +226,48 @@ class TestSptsAuditAndDiscordLayout(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ST:25/25 | V:29/29 | P:5/5 | Err:0", resp_a["embeds"][0]["description"])
         self.assertIn("6.4s", resp_a["embeds"][0]["description"])
         self.assertIn("3.2s", resp_b["embeds"][0]["description"])
+
+    async def test_run_spts_audit_and_sync_requires_ack_and_pull_ok(self) -> None:
+        base_bridge = {"ok": True, "duration_sec": 1.0, "results": {}}
+        base_reports = {"selftest": "25/25", "verify": "29/29", "probe": "5/5", "errors": 0, "summary_line": "ST:25/25 | V:29/29 | P:5/5 | Err:0"}
+
+        with patch.object(
+            bridge_sync, "send_spts_remote_command_adb", return_value={"ok": True, "acked": False, "detail": "pending"}
+        ), patch.object(
+            bridge_sync, "pull_spts_lightweight_files", return_value={"ok": True, "pulled_count": 5}
+        ), patch.object(
+            bridge_sync, "trigger_bridge_sync_now", new_callable=AsyncMock, return_value=base_bridge
+        ), patch.object(
+            bridge_sync, "summarize_live_spts_reports", return_value=base_reports
+        ), patch.object(bridge_sync, "add_event"):
+            res_unacked = await bridge_sync.run_spts_audit_and_sync()
+        self.assertFalse(res_unacked["ok"])
+        self.assertFalse(res_unacked["ack"]["acked"])
+
+        with patch.object(
+            bridge_sync, "send_spts_remote_command_adb", return_value={"ok": True, "acked": True, "detail": "ok"}
+        ), patch.object(
+            bridge_sync, "pull_spts_lightweight_files", return_value={"ok": False, "pulled_count": 0}
+        ), patch.object(
+            bridge_sync, "trigger_bridge_sync_now", new_callable=AsyncMock, return_value=base_bridge
+        ), patch.object(
+            bridge_sync, "summarize_live_spts_reports", return_value=base_reports
+        ), patch.object(bridge_sync, "add_event"):
+            res_pull_fail = await bridge_sync.run_spts_audit_and_sync()
+        self.assertFalse(res_pull_fail["ok"])
+        self.assertFalse(res_pull_fail["pull"]["ok"])
+
+        with patch.object(
+            bridge_sync, "send_spts_remote_command_adb", return_value={"ok": True, "acked": True, "detail": "ok"}
+        ), patch.object(
+            bridge_sync, "pull_spts_lightweight_files", return_value={"ok": True, "pulled_count": 8}
+        ), patch.object(
+            bridge_sync, "trigger_bridge_sync_now", new_callable=AsyncMock, return_value=base_bridge
+        ), patch.object(
+            bridge_sync, "summarize_live_spts_reports", return_value=base_reports
+        ), patch.object(bridge_sync, "add_event"):
+            res_ok = await bridge_sync.run_spts_audit_and_sync()
+        self.assertTrue(res_ok["ok"])
 
 
 if __name__ == "__main__":
