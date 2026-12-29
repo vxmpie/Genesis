@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.2.4",
-    commit = "f530397",
-    builtAt = "2026-12-29 08:42",
+    version = "v8.2.5",
+    commit = "601d2c9",
+    builtAt = "2026-12-29 08:53",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "601d2c9", date = "2026-12-29", message = "fix(spts): v8.2.5 Phase 4 NPC locks, TimeCoin handshake, KillLog UI and telemetry" },
+        { hash = "0141a59", date = "2026-12-29", message = "build(spts): rebuild main.lua for v8.2.4 (f530397)" },
         { hash = "f530397", date = "2026-12-29", message = "fix(spts): v8.2.4 cold periodic ETA, dumbbell chain guard & self-tp block" },
         { hash = "b583d33", date = "2026-12-29", message = "build(spts): rebuild main.lua for v8.2.3 (b93382c)" },
         { hash = "b93382c", date = "2026-12-29", message = "feat(spts): v8.2.3 Phase 3 ETA filter, Rep safety, FrostWraith, BT ladder & ROI fixes" },
         { hash = "977fbdb", date = "2026-12-29", message = "build(spts): rebuild v8.2.2 main.lua bundle (84cac42)" },
         { hash = "84cac42", date = "2026-12-29", message = "fix(spts): v8.2.2 resolve Phase 2 live regressions and cross-service collisions" },
         { hash = "5dc6762", date = "2026-12-29", message = "build(spts): rebuild v8.2.1 main.lua bundle (d38c236)" },
-        { hash = "d38c236", date = "2026-12-29", message = "feat(spts): v8.2.1 fix false quest-complete/ETA defects & add Full Audit Probe" },
-        { hash = "c587db6", date = "2026-12-29", message = "build(spts): rebuild v8.2.0 main.lua bundle (92f1c19)" },
     },
 }
 end
@@ -12203,7 +12203,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.2.4 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.2.5 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -24719,11 +24719,14 @@ function GearService.rollPack(packId, count, opts)
 
         local function fireNearNpc()
             local liveHrp = State.getHRP()
-            if not npcPos or not liveHrp then
-                return State.getStat("Shards")
+            if not npcPos or not liveHrp or State.isQuestTalking == true then
+                return beforeShards
+            end
+            if not State.acquireActionLock("gear_roll_npc", 4.0) then
+                return beforeShards
             end
             State.isRollingPack = true
-            local after = State.getStat("Shards")
+            local after = beforeShards
             local ok, err = pcall(function()
                 local prevCf = liveHrp.CFrame
                 local prevAirborne = (prevCf.Position.Y >= 40)
@@ -24735,6 +24738,7 @@ function GearService.rollPack(packId, count, opts)
                 Movement.tpTo(prevCf, { skyPlatform = prevAirborne })
             end)
             State.isRollingPack = false
+            State.releaseActionLock("gear_roll_npc")
             if not ok then
                 Watcher.recordAction("GEAR", "fireNearNpc error: " .. tostring(err))
             end
@@ -25073,6 +25077,7 @@ function GearService.stepAuto()
     if Config.get("pack_auto_roll") == true
         and not isAutoRolling
         and not State.isQuestTalking
+        and not State.isActionLockedByOther("gear_roll_npc")
         and not State.isDead
         and not State.isCounterAttacking
         and not State.uiDodgeHopRequested
@@ -28651,7 +28656,7 @@ end
 
 -- --- Manual & Auto Claimers ---
 function QuestService.claimMainNow(force)
-    if State.isQuestTalking then
+    if State.isQuestTalking or State.isRollingPack == true then
         return false
     end
     local nextNo, q = getNextMainQuest()
@@ -29819,6 +29824,9 @@ local function advanceSpecialNpcDialogPage(frame, btn)
 end
 
 local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectClaim)
+    if State.isRollingPack == true then
+        return false, "pack_roll_in_progress"
+    end
     local rem = getSpecialNpcRemote()
     if not rem then
         return false, "SpecialNpcRemote not found"
@@ -29978,48 +29986,16 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
 end
 
 function QuestService.purchaseSpecialNpcWithTimeCoins(npcKey)
-    local keyStr = tostring(npcKey or "")
-    if #keyStr == 0 then
-        return false, "Invalid NPC key"
+    local okUp, upSvc = pcall(require, "services/upgrade_service")
+    if not okUp or type(upSvc) ~= "table" or type(upSvc.buyEventNpcWithTimeCoins) ~= "function" then
+        return false, "UpgradeService unavailable"
     end
-    local snap = Registry.getLiveEventsSnapshot() or {}
-    local item = nil
-    for _, entry in ipairs(snap.eventShop or {}) do
-        if entry.npcKey == keyStr then
-            item = entry
-            break
-        end
-    end
-    if not item then
-        return false, "Item not found in Event Shop: " .. keyStr
-    end
-    if item.owned == true or item.started == true then
-        return false, tostring(item.name or keyStr) .. " is already unlocked/started"
-    end
-    local tc = State.getTimeCoinInfo() or {}
-    local coins = tonumber(tc.coins) or 0
-    local price = tonumber(item.price) or 0
-    if price > 0 and coins < price then
-        return false, string.format("Need %d Time Coins (have %d)", price, coins)
-    end
-    local rem = getSpecialNpcRemote()
-    if not rem then
-        return false, "SpecialNpcRemote not found"
-    end
-    local okFire, errFire = pcall(function()
-        rem:FireServer({ "Buy", keyStr })
-    end)
-    if not okFire then
-        return false, "Purchase remote error: " .. tostring(errFire)
-    end
-    State.remoteCount = State.remoteCount + 1
-    Watcher.recordAction("EVENT_SHOP", string.format("Manual purchase requested: %s (%d TC)", tostring(item.name or keyStr), price))
-    return true, string.format("Requested unlock for %s (%d TC)", tostring(item.name or keyStr), price)
+    return upSvc.buyEventNpcWithTimeCoins(npcKey)
 end
 
 function QuestService.acceptSpecialQuestNow()
     local now = os.clock()
-    if isAcceptingSpecial or State.isQuestTalking == true or State.isCombatEngaged == true or isSurvivalBusy() then
+    if isAcceptingSpecial or State.isQuestTalking == true or State.isRollingPack == true or State.isCombatEngaged == true or isSurvivalBusy() then
         return false
     end
     if (now - lastSpecialAcceptAt) < 5.0 then
@@ -30084,7 +30060,7 @@ end
 
 function QuestService.claimSpecialQuestNow(targetQuestId)
     local now = os.clock()
-    if (now - lastSpecialClaimAt) < 10.0 or State.isQuestTalking == true or State.isCombatEngaged == true or isSurvivalBusy() then
+    if (now - lastSpecialClaimAt) < 10.0 or State.isQuestTalking == true or State.isRollingPack == true or State.isCombatEngaged == true or isSurvivalBusy() then
         return false
     end
     lastSpecialClaimAt = now
@@ -30397,7 +30373,7 @@ function QuestService.stepAuto()
             Watcher.recordAction("TOKEN_GIFT", "Claiming v1.38 Token Gift (+" .. State.formatNumber(amt) .. ")")
         end
     end
-    if Config.get("q_auto_main") == true and (not isClaimingMain) and (not isSurvivalBusy()) and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
+    if Config.get("q_auto_main") == true and (not isClaimingMain) and (not State.isRollingPack) and (not isSurvivalBusy()) and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
         local _, q = getNextMainQuest()
         if isMainQuestReady(q) then
             lastMainAttemptAt = now
@@ -30434,12 +30410,12 @@ function QuestService.stepAuto()
             pcall(QuestService.claimIndexSetsNow)
         end)
     end
-    if Config.get("event_auto_accept_enabled") == true and (not isAcceptingSpecial) and (not State.isQuestTalking) and (not isSurvivalBusy()) and (now - lastSpecialAcceptAt) >= 15.0 then
+    if Config.get("event_auto_accept_enabled") == true and (not isAcceptingSpecial) and (not State.isQuestTalking) and (not State.isRollingPack) and (not isSurvivalBusy()) and (now - lastSpecialAcceptAt) >= 15.0 then
         task.spawn(function()
             pcall(QuestService.acceptSpecialQuestNow)
         end)
     end
-    if Config.get("event_auto_claim_enabled") == true and (not isClaimingSpecial) and (not State.isQuestTalking) and (not isSurvivalBusy()) and (now - lastSpecialClaimAt) >= 15.0 then
+    if Config.get("event_auto_claim_enabled") == true and (not isClaimingSpecial) and (not State.isQuestTalking) and (not State.isRollingPack) and (not isSurvivalBusy()) and (now - lastSpecialClaimAt) >= 15.0 then
         isClaimingSpecial = true
         task.spawn(function()
             pcall(QuestService.claimSpecialQuestNow)
@@ -32226,6 +32202,7 @@ local v7State = {
     skillLvl = {
         lastFireAt = 0,
         attempts = {},
+        pendingLog = {},
         cachePath = "GenesisHub/cache/skill_lvl_caps.json",
         cacheLoaded = false,
         caps = {},
@@ -33249,7 +33226,7 @@ function TrainService.applyBodyChainNow(idx, force)
             Watcher.recordAction("CHAIN", "Unequipped Body Chain")
         end
     end
-    if char and hum and char:FindFirstChild("BTWeight") ~= nil and not firedRemote then
+    if char and hum and char:FindFirstChild("BTWeight") ~= nil and ((not isWarpUnequip) or (not firedRemote)) then
         pcall(hum.UnequipTools, hum)
     end
     if firedOk or liveTier == 0 then
@@ -33530,6 +33507,7 @@ function TrainService.stepAutoMaxSkillLevel()
     sl.stale = sl.stale or {}
     sl.backoffUntil = sl.backoffUntil or {}
     sl.staleStat = sl.staleStat or {}
+    sl.pendingLog = sl.pendingLog or {}
     sl.caps = sl.caps or {}
     sl.cachePath = sl.cachePath or "GenesisHub/cache/skill_lvl_caps.json"
     if not sl.cacheLoaded then
@@ -33590,6 +33568,13 @@ function TrainService.stepAutoMaxSkillLevel()
             end
         end
         if prevLv ~= nil and curLv > prevLv then
+            local pending = sl.pendingLog[skillName]
+            sl.pendingLog[skillName] = nil
+            if type(pending) == "table" then
+                local fromLv = tonumber(pending.fromLv) or prevLv
+                local logMaxLv = tonumber(pending.maxLv) or maxLv
+                Watcher.recordAction("SKILL", string.format("Auto Skill LVL: %s %d -> %d (max %d)", skillName, fromLv, curLv, logMaxLv))
+            end
             sl.stale[skillName] = 0
             sl.backoffUntil[skillName] = 0
             sl.staleStat[skillName] = nil
@@ -33598,6 +33583,7 @@ function TrainService.stepAutoMaxSkillLevel()
             sl.stale[skillName] = 0
             sl.backoffUntil[skillName] = 0
             sl.staleStat[skillName] = nil
+            sl.pendingLog[skillName] = nil
             sl.lastLv[skillName] = curLv
             if sl.caps[skillName] ~= nil then
                 sl.caps[skillName] = nil
@@ -33615,13 +33601,18 @@ function TrainService.stepAutoMaxSkillLevel()
                         sl.backoffUntil[skillName] = now + 600.0
                         sl.staleStat[skillName] = gateStat
                         sl.lastLv[skillName] = curLv
+                        sl.pendingLog[skillName] = nil
                         sl.caps[skillName] = { lv = curLv, gateStat = gateStat, updatedAt = os.time() }
                         saveCaps()
+                        Watcher.recordAction("SKILL", string.format("Auto Skill LVL cap cached: %s @ LVL %d", skillName, curLv))
                     else
                         sl.stale[skillName] = nextStale
                         sl.lastFireAt = now
                         sl.lastLv[skillName] = curLv
-                        State.fireRemote({ "ChangeSkillLVL_Request", skillName, "Next" })
+                        local ok = State.fireRemote({ "ChangeSkillLVL_Request", skillName, "Next" })
+                        if ok then
+                            sl.pendingLog[skillName] = { fromLv = curLv, maxLv = maxLv }
+                        end
                         return true
                     end
                 else
@@ -33629,7 +33620,7 @@ function TrainService.stepAutoMaxSkillLevel()
                     sl.lastLv[skillName] = curLv
                     local ok = State.fireRemote({ "ChangeSkillLVL_Request", skillName, "Next" })
                     if ok then
-                        Watcher.recordAction("SKILL", string.format("Auto Skill LVL: %s %d -> %d (max %d)", skillName, curLv, math.min(maxLv, curLv + 1), maxLv))
+                        sl.pendingLog[skillName] = { fromLv = curLv, maxLv = maxLv }
                     end
                     return true
                 end
@@ -37009,6 +37000,7 @@ function TrainService.destroy()
     tsState.respawnWalkedChar = nil
     tsState.respawnWalkUntil = 0
     tsState.lastKeyLockLogAt = 0
+    gearState.chainUnequippedAt = 0
     v7State.weekendPivotActive = false
     v7State.skillLvl = {
         lastFireAt = 0,
@@ -37016,6 +37008,7 @@ function TrainService.destroy()
         lastLv = {},
         stale = {},
         backoffUntil = {},
+        pendingLog = {},
         cachePath = "GenesisHub/cache/skill_lvl_caps.json",
         cacheLoaded = false,
         caps = {},
@@ -37059,6 +37052,7 @@ local EVENT_GEAR_PRIORITY = {
     { key = "MerryYeti", price = 19 },
     { key = "KrampusKing", price = 49 },
     { key = "MrFlurry", price = 99 },
+    { key = "NorthStarSeller", price = 199 },
     { key = "CandyReaper", price = 499 },
 }
 
@@ -43507,10 +43501,22 @@ function TabProgression.formatRankProgressRichText()
     local gInfo = (type(State.getGuardianInfo) == "function" and State.getGuardianInfo()) or nil
     local gLine = "Guardian: Syncing..."
     if type(gInfo) == "table" then
-        local m1 = string.format("M1 %d/%d", math.floor(tonumber(gInfo.mission1Pts) or 0), math.floor(tonumber(gInfo.mission1Goal) or 500))
-        local m2 = string.format("M2 %d/%dm", math.floor(tonumber(gInfo.mission2Min) or 0), math.floor(tonumber(gInfo.mission2Goal) or 300))
+        local m1Pts = math.floor(tonumber(gInfo.mission1Pts) or 0)
+        local m1Goal = math.floor(tonumber(gInfo.mission1Goal) or 500)
+        local m2Min = math.floor(tonumber(gInfo.mission2Min) or 0)
+        local m2Goal = math.floor(tonumber(gInfo.mission2Goal) or 300)
+        local m1 = string.format("M1 %d/%d", m1Pts, m1Goal)
+        local m2 = string.format("M2 %d/%dm", m2Min, m2Goal)
         local psTag = (gInfo.powerSenseUnlocked == true) and "UNLOCKED" or "Locked"
         gLine = string.format("Guardian: %s | %s | PowerSense: %s", m1, m2, psTag)
+        if gInfo.unlocked ~= true then
+            local needPts = math.max(0, m1Goal - m1Pts)
+            gLine = gLine .. string.format(" (Need %d Squad Pts)", needPts)
+        elseif type(gInfo.guardingName) == "string" and #gInfo.guardingName > 0 then
+            gLine = gLine .. " | Guarding: " .. gInfo.guardingName
+        elseif gInfo.powerSenseUnlocked ~= true then
+            gLine = gLine .. " | Ready (<=56m squadmate)"
+        end
     end
     return string.format(
         '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d) | %s Tok/min\nRep Bonus: %s\n%s\nAlive Time: %s | Total Power: %s\nSquad: %s%s | Ticks: %s\n%s',
@@ -43656,7 +43662,7 @@ local function buildLiveEventsSubTab(ctx, box)
         Text = "Unlock 49 TC",
         Tooltip = "Unlock Krampus (49 TC) - Manual purchase ONLY: spend 49 Time Coins to unlock Krampus King's Hunt",
         Func = function()
-            local ok, msg = QuestService.purchaseSpecialNpcWithTimeCoins("KrampusKing")
+            local ok, msg = UpgradeService.buyEventNpcWithTimeCoins("KrampusKing")
             hub:notify("Event Shop", tostring(msg), 4, ok and "check" or "alert-triangle")
         end,
     })
@@ -44199,7 +44205,8 @@ local function buildPacksShopSubTab(ctx, box)
         }
     end
     hub:addPairedButtons(box, makeNpcBuySpec("MerryYeti"), makeNpcBuySpec("KrampusKing"))
-    hub:addPairedButtons(box, makeNpcBuySpec("MrFlurry"), makeNpcBuySpec("CandyReaper"))
+    hub:addPairedButtons(box, makeNpcBuySpec("MrFlurry"), makeNpcBuySpec("NorthStarSeller"))
+    box:AddButton(makeNpcBuySpec("CandyReaper"))
     box:AddButton({
         Text = "Buy Offer",
         Tooltip = "Trigger F2P-safe SetBuy for the current active TimeCoin Offer",
@@ -45309,7 +45316,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.2.4"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.2.5"
 end
 
 function TabSystem.formatHealthRichText()
@@ -45494,10 +45501,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v8.2.4",
-        Tooltip = "Run automated non-destructive v8.2.4 verification probe (~8s)",
+        Text = "Verify v8.2.5",
+        Tooltip = "Run automated non-destructive v8.2.5 verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.2.4", "Running automated v8.2.4 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.2.5", "Running automated v8.2.5 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -45520,10 +45527,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.2.4", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.2.5", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.2.4", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.2.5", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -47251,6 +47258,9 @@ local function startLiveRefreshLoop(ctx)
     if ctx.hub and type(ctx.hub.onTabChanged) == "function" then
         UI.tabChangedUnsub = ctx.hub:onTabChanged(function()
             lastRefreshAt = {}
+            local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
+            local activeTab = (mainVisible and type(ctx.hub.getActiveTabName) == "function" and ctx.hub:getActiveTabName()) or ""
+            KillLogService.setUiActive(mainVisible and activeTab == "Survival")
             pcall(refreshActiveTab, ctx, lastRefreshAt, nil)
         end)
     end
@@ -47263,6 +47273,8 @@ local function startLiveRefreshLoop(ctx)
                     ctx.hub:ensureIdentity()
                 end
                 local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
+                local activeTab = (mainVisible and type(ctx.hub.getActiveTabName) == "function" and ctx.hub:getActiveTabName()) or ""
+                KillLogService.setUiActive(mainVisible and activeTab == "Survival")
                 local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
                 local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
                 if mainVisible or miniVisible or afkVisible then
@@ -47437,6 +47449,7 @@ end
 
 function UI.destroy()
     UI.running = false
+    KillLogService.setUiActive(false)
     if UI.refreshThread then
         pcall(task.cancel, UI.refreshThread)
         UI.refreshThread = nil
@@ -47956,7 +47969,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.4"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.5"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -49206,7 +49219,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.4",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.5",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -49257,7 +49270,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.2.4 already running", nil
+        return false, "Verify v8.2.5 already running", nil
     end
     verifyState.running = true
 
@@ -49277,7 +49290,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.4",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.5",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -49522,7 +49535,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.2.4: %d/%d passed (%d failed)%s",
+            "Verify v8.2.5: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -49534,7 +49547,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.2.4 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.2.5 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
@@ -50451,7 +50464,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.5",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -50943,7 +50956,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.5",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
