@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.7.2",
-    commit = "86a56ca",
-    builtAt = "2026-12-29 19:12",
+    version = "v8.7.3",
+    commit = "a3d9f54",
+    builtAt = "2026-12-30 00:08",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "a3d9f54", date = "2026-12-30", message = "feat(spts): add async run_full_audit remote command and bump to v8.7.3" },
+        { hash = "86c4214", date = "2026-12-29", message = "fix(discord): ship v5.3.1 adb list reader, grief/stale/oscillator guards, and v5.3 labels" },
+        { hash = "9ed7397", date = "2026-12-29", message = "chore(spts): rebuild bundle for v8.7.2 hardening (86a56ca)" },
         { hash = "86a56ca", date = "2026-12-29", message = "fix(spts): harden v8.7.2 ev routing, reward key, snipe roi, and rep tier fallback" },
         { hash = "0eee328", date = "2026-12-29", message = "feat(discord): ship Mothership Hub v5.3.0 with adaptive pct, active charts, and 3 alerts" },
         { hash = "84a4cf6", date = "2026-12-29", message = "chore(spts): rebuild bundle for v8.7.1 hotfix (7c61aa7)" },
         { hash = "7c61aa7", date = "2026-12-29", message = "fix(spts): hotfix v8.7.1 watcher tonumber multi-return crash" },
         { hash = "604e4f9", date = "2026-12-29", message = "chore(spts): rebuild bundle for v8.7.0 phase 2 (79d16ec)" },
-        { hash = "79d16ec", date = "2026-12-29", message = "feat(spts): ship v8.7.0 phase 2 bugfixes, ui perf, telemetry exports, and adaptive pct" },
-        { hash = "2d3e719", date = "2026-12-29", message = "chore(spts): rebuild bundle for v8.7 phase 1 (b013a19)" },
-        { hash = "b013a19", date = "2026-12-29", message = "feat(spts): implement v8.7 phase 1 closed-loop brain, bt oscillator, and rank-gated hero rep" },
     },
 }
 end
@@ -13472,6 +13472,7 @@ local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local UI = require("ui")
+local okVerify, VerifyV135 = pcall(require, "verify_v135")
 local okBi, BuildInfo = pcall(require, "build_info")
 
 -- --- Teardown ---
@@ -13576,7 +13577,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS " .. tostring((okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2") .. " initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS " .. tostring((okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.3") .. " initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -13707,6 +13708,54 @@ local function handleRemoteCommand(action, args)
             end or nil,
         })
         return okSt == true, tostring(summary or "selftest_done")
+    elseif action == "run_full_audit" then
+        if not okVerify or type(VerifyV135) ~= "table" then
+            return false, "verify_v135_unavailable"
+        end
+        return "async", function()
+            local fullServices = {
+                State = State,
+                Registry = Registry,
+                Config = Config,
+                TrainService = TrainService,
+                CombatService = CombatService,
+                RepService = RepService,
+                QuestService = QuestService,
+                UpgradeService = UpgradeService,
+                GearService = GearService,
+                KillLogService = KillLogService,
+                RadarService = RadarService,
+                PerfService = PerfService,
+                DodgeService = DodgeService,
+                universalAlive = (UI.ctx and UI.ctx.universalCtrl ~= nil) or false,
+                kpiGridReady = (UI.ctx and UI.ctx.cmdKpiGrid ~= nil) or false,
+                getChromeDiagnostics = (UI.hub and type(UI.hub.getChromeDiagnostics) == "function") and function()
+                    return UI.hub:getChromeDiagnostics()
+                end or nil,
+            }
+            Config.flushIfDirty(true)
+            local vOk, _vSum, vRep = VerifyV135.run(fullServices)
+            local pOk, _pSum, pRep = VerifyV135.runFullAuditProbe(fullServices)
+            pcall(Watcher.dumpNow)
+            local stPass = (type(vRep) == "table" and type(vRep.health) == "table" and tonumber(vRep.health.passed)) or 0
+            local stFail = (type(vRep) == "table" and type(vRep.health) == "table" and tonumber(vRep.health.failed)) or 0
+            local vPass = (type(vRep) == "table" and tonumber(vRep.passed)) or 0
+            local vFail = (type(vRep) == "table" and tonumber(vRep.failed)) or 0
+            local pPass = (type(pRep) == "table" and tonumber(pRep.passed)) or 0
+            local pFail = (type(pRep) == "table" and tonumber(pRep.failed)) or 0
+            local rtErr = select(1, Watcher.getRuntimeErrorTotal())
+            local summary = string.format(
+                "ST:%d/%d | V:%d/%d | P:%d/%d | Err:%d",
+                stPass,
+                stPass + stFail,
+                vPass,
+                vPass + vFail,
+                pPass,
+                pPass + pFail,
+                rtErr
+            )
+            return (vOk == true and pOk == true and rtErr == 0), summary
+        end
     end
     return false, "action_not_allowlisted:" .. tostring(action)
 end
@@ -49618,7 +49667,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.7.2"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.7.3"
 end
 
 function TabSystem.formatHealthRichText()
@@ -49906,10 +49955,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     hub:addPairedButtons(box, {
-        Text = "Verify v8.7.2",
-        Tooltip = "Run automated non-destructive v8.7.2 verification probe (~8s)",
+        Text = "Verify v8.7.3",
+        Tooltip = "Run automated non-destructive v8.7.3 verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.7.2", "Running automated v8.7.2 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.7.3", "Running automated v8.7.3 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -49932,10 +49981,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.7.2", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.7.3", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.7.2", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.7.3", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     }, {
@@ -55128,7 +55177,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.3"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     if type(report.v870) == "table" then
         local fp = type(report.v870.formatPctSamples) == "table" and report.v870.formatPctSamples or {}
@@ -56421,7 +56470,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.3",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -56500,7 +56549,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.7.2 already running", nil
+        return false, "Verify v8.7.3 already running", nil
     end
     verifyState.running = true
 
@@ -56520,7 +56569,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.3",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -56821,7 +56870,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.7.2: %d/%d passed (%d failed)%s",
+            "Verify v8.7.3: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -56833,7 +56882,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.7.2 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.7.3 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
@@ -56913,6 +56962,7 @@ local growthLedgerState = {
 local remoteCmdState = {
     lastPollAt = 0,
     lastProcessedCmdId = nil,
+    asyncInFlight = false,
 }
 
 local rateWatchdog = {
@@ -57816,7 +57866,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.3",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -58070,6 +58120,16 @@ local function sampleGrowthLedger()
     writeJsonAtomic(GROWTH_LEDGER_PATH, growthLedgerState.entries)
 end
 
+local function writeBusyRemoteAck(cmdId, action)
+    writeJsonAtomic(REMOTE_CMD_ACK_PATH, {
+        id = cmdId,
+        action = action,
+        ok = false,
+        detail = "async_cmd_busy",
+        processedAt = os.time(),
+    })
+end
+
 function Watcher.pollRemoteCommand(handler)
     if Config.get("remote_cmd_bridge_enabled") ~= true then
         return false
@@ -58115,6 +58175,32 @@ function Watcher.pollRemoteCommand(handler)
     remoteCmdState.lastProcessedCmdId = cmdId
     local args = type(cmd.args) == "table" and cmd.args or {}
     local okCall, okRes, detail = pcall(handler, action, args, cmd)
+    if okCall and okRes == "async" and type(detail) == "function" then
+        if remoteCmdState.asyncInFlight == true then
+            writeBusyRemoteAck(cmdId, action)
+            Watcher.recordAction("REMOTE_CMD", string.format("%s [FAIL] async_cmd_busy", action))
+            return false, "async_cmd_busy"
+        end
+        remoteCmdState.asyncInFlight = true
+        task.spawn(function()
+            local okAsync, asyncResOk, asyncDetail = pcall(detail)
+            local finalOk = okAsync and (asyncResOk == true)
+            local finalDetail = okAsync and tostring(asyncDetail or "") or tostring(asyncResOk or "async_error")
+            if finalOk == true then
+                pcall(Watcher.dumpNow)
+            end
+            writeJsonAtomic(REMOTE_CMD_ACK_PATH, {
+                id = cmdId,
+                action = action,
+                ok = finalOk,
+                detail = finalDetail,
+                processedAt = os.time(),
+            })
+            Watcher.recordAction("REMOTE_CMD", string.format("%s [%s] %s", action, finalOk and "OK" or "FAIL", finalDetail))
+            remoteCmdState.asyncInFlight = false
+        end)
+        return true, "async_started"
+    end
     local ackOk = okCall and (okRes == true)
     local ackDetail = okCall and tostring(detail or "") or tostring(okRes or "handler_error")
     if ackOk == true then
@@ -58464,7 +58550,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.3",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
@@ -58508,6 +58594,7 @@ function Watcher.destroy()
     growthLedgerState.loaded = false
     growthLedgerState.lastSampleAt = 0
     remoteCmdState.lastPollAt = 0
+    remoteCmdState.asyncInFlight = false
     perfMetaProvider = nil
     recoveryHandlers = nil
     rateWatchdog.peakWindow = {}
