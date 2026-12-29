@@ -1615,6 +1615,7 @@ def test_phase2_spts_v5_ui() -> None:
         and (
             "Watcher.getHighSignalActionsText(" in (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
             or "pcall(Watcher.getHighSignalActions," in (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+            or "Telemetry.getActivityFeedRows" in (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
         ),
     )
 
@@ -9867,51 +9868,89 @@ def test_v8_3_0_phase5a_executive_ui() -> None:
     ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
     cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    tel_path = SPTS_SRC / "ui" / "telemetry.lua"
+    tel_src = tel_path.read_text(encoding="utf-8") if tel_path.exists() else ""
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
-    # 1. UIHub pooled widgets + fallback parity
+    # 1. UIHub 4 pooled interactive widgets + Mini-HUD Drawer + fallback parity
     chips_fn = ui_hub_src.split("local function buildStatusChips(", 1)[1].split("local function buildMetricTable(", 1)[0]
-    table_fn = ui_hub_src.split("local function buildMetricTable(", 1)[1].split("-- ================= TACTICAL MINI-HUD BAR =================", 1)[0]
+    table_fn = ui_hub_src.split("local function buildMetricTable(", 1)[1].split("local function buildSegmentedTabs(", 1)[0]
+    seg_fn = ui_hub_src.split("local function buildSegmentedTabs(", 1)[1].split("local function buildPipelineBar(", 1)[0]
+    pipe_fn = ui_hub_src.split("local function buildPipelineBar(", 1)[1].split("-- ================= TACTICAL MINI-HUD BAR =================", 1)[0]
+    drawer_fn = ui_hub_src.split("local function attachMiniHudDrawer(", 1)[1].split("local function buildMiniHudPill(", 1)[0]
     fb_fn = ui_hub_src.split("local function makeFallbackHub(", 1)[1].split("function UIHub.create(", 1)[0]
     check(
-        "v8.3.0.UiHubStatusChipsAndMetricTable",
+        "v8.3.0.UiHubFlightDeckWidgetsAndDrawer",
         "function hub:addStatusChips(" in ui_hub_src
         and "function hub:addMetricTable(" in ui_hub_src
+        and "function hub:addSegmentedTabs(" in ui_hub_src
+        and "function hub:addPipelineBar(" in ui_hub_src
         and "addStatusChips = function()" in fb_fn
         and "addMetricTable = function()" in fb_fn
+        and "addSegmentedTabs = function()" in fb_fn
+        and "addPipelineBar = function()" in fb_fn
         and "setChips = function()" in fb_fn
         and "setRows = function()" in fb_fn
-        and "lastSig" in chips_fn
-        and "lastVisibleCount" in chips_fn
-        and "function ctrl:setChips(" in chips_fn
-        and "function ctrl:destroy()" in chips_fn
-        and "createFallbackLabel(" in chips_fn
-        and "lastSig" in table_fn
-        and "lastVisibleCount" in table_fn
+        and "getActive = function()" in fb_fn
+        and "setStages = function()" in fb_fn
+        and "TextButton" in chips_fn
+        and "1A1D27" in chips_fn
+        and chips_fn.index("chipCallbacks[i] = item.onTap") < chips_fn.index("if sig == lastSig then")
+        and "conn:Disconnect()" in chips_fn
+        and "TextButton" in table_fn
+        and "AutoButtonColor = false" in table_fn
+        and "ActiveStripe" in table_fn
+        and table_fn.index("rowCallbacks[i] = r.onTap") < table_fn.index("if sig == lastSig then")
         and "TextTruncate.AtEnd" in table_fn
-        and "0E1017" in table_fn
-        and "222633" in table_fn
-        and "function ctrl:setRows(" in table_fn
-        and "function ctrl:destroy()" in table_fn
-        and "createFallbackLabel(" in table_fn,
-        "ui_hub.lua missing addStatusChips or addMetricTable pooled/fallback implementation",
+        and "conn:Disconnect()" in table_fn
+        and "1C2232" in seg_fn
+        and "F5B82E" in seg_fn
+        and "function ctrl:setActive(" in seg_fn
+        and "function ctrl:getActive()" in seg_fn
+        and "conn:Disconnect()" in seg_fn
+        and "function ctrl:setStages(" in pipe_fn
+        and '">" ' not in pipe_fn
+        and 'chev.Text = ">"' in pipe_fn
+        and "function ctrl:destroy()" in pipe_fn
+        and "function pill:setDrawerModes(" in drawer_fn
+        and "function pill:setDrawerData(" in drawer_fn
+        and "lastDrawerSig" in drawer_fn
+        and "COLLAPSED_H = 44" in drawer_fn,
+        "ui_hub.lua missing Flight Deck interactive widgets or Mini-HUD Tactical Drawer",
     )
 
-    # 2. Watcher structured high-signal getter
+    # 2. Shared Telemetry module
     check(
-        "v8.3.0.WatcherHighSignalStructuredGetter",
+        "v8.3.0.UiTelemetryModuleExports",
+        tel_path.exists()
+        and "function Telemetry.shortenZoneLabel(" in tel_src
+        and "function Telemetry.getDecisionPipeline(" in tel_src
+        and "function Telemetry.getPowerMatrixRows(" in tel_src
+        and "function Telemetry.getMilestoneRoadmapRows(" in tel_src
+        and "function Telemetry.getActivityFeedRows(" in tel_src
+        and "function Telemetry.getChartMetricSample(" in tel_src
+        and "function Telemetry.resolveAlertBanner(" in tel_src
+        and "Watcher.getTrendHistory" in tel_src
+        and "Watcher.getHighSignalActions" in tel_src,
+        "ui/telemetry.lua missing or incomplete required exports",
+    )
+
+    # 3. Watcher read-only structured getters
+    check(
+        "v8.3.0.WatcherStructuredGetters",
         "function Watcher.getHighSignalActions(limit)" in watcher_src
+        and "function Watcher.getTrendHistory()" in watcher_src
         and "tag = tostring(e.tag" in watcher_src
         and "detail = tostring(e.detail" in watcher_src
         and "t = tostring(e.t" in watcher_src,
-        "watcher.lua missing Watcher.getHighSignalActions(limit)",
+        "watcher.lua missing Watcher.getHighSignalActions or getTrendHistory",
     )
 
-    # 3. ui.lua shortenZoneLabel + 4 quick actions + Dual-Sync Mini-HUD/OLED + Banners + Palette
+    # 4. ui.lua Mini-HUD 2.0 + Drawer + Telemetry + Banners + Palette
     def sim_shorten_zone(raw: str) -> str:
         s = raw.strip()
         if not s:
@@ -9925,14 +9964,16 @@ def test_v8_3_0_phase5a_executive_ui() -> None:
         s = re.sub(r"\s+-\s+.*$", "", s).strip()
         return s or "None"
 
-    setup_mini = ui_src.split("local function setupMiniHud(hub)", 1)[1].split("-- --- OLED AFK Overlay", 1)[0]
+    setup_mini = ui_src.split("local function setupMiniHud(", 1)[1].split("-- --- OLED AFK Overlay", 1)[0]
     update_mini = ui_src.split("local function updateMiniHud(", 1)[1].split("local function setupMiniHud(", 1)[0]
     update_afk = ui_src.split("local function updateAfkOverlay(", 1)[1].split("local function registerQuickCommands(", 1)[0]
     banner_fn = ui_src.split("local function resolveActiveBannerState(", 1)[1].split("local function refreshActiveTab(", 1)[0]
     palette_fn = ui_src.split("local function registerQuickCommands(", 1)[1].split("-- --- Service & Universal Wiring ---", 1)[0]
     check(
-        "v8.3.0.UiMiniHudAfkBannersAndPalette",
-        "local function shortenZoneLabel(" in ui_src
+        "v8.3.0.UiMiniHudDrawerAfkBannersAndPalette",
+        'require("ui/telemetry")' in ui_src
+        and 'pcall(require, "verify_v135")' in ui_src
+        and "Telemetry.shortenZoneLabel(" in ui_src
         and "UI.shortenZoneLabel = shortenZoneLabel" in ui_src
         and sim_shorten_zone("Zone 10: Overlord - Volcano Cave (TP:204.1Sp / PP:70.00Sx)") == "Z10 Overlord"
         and sim_shorten_zone("[BT] Green Acid Pool (x40.00K)") == "Green Acid Pool"
@@ -9940,17 +9981,19 @@ def test_v8_3_0_phase5a_executive_ui() -> None:
         and 'label = "AFK"' in setup_mini
         and 'label = "Pause"' in setup_mini
         and 'label = "Panic"' in setup_mini
+        and "pill:setDrawerModes(" in setup_mini
+        and "pill:setDrawerData(" in update_mini
         and "shortenZoneLabel(State.currentZone)" in update_mini
         and "snap.syncEta" in update_mini
         and "shortenZoneLabel(State.currentZone)" in update_afk
         and "Dual-Sync: " in update_afk
-        and '"UPDATE GUARD PAUSED"' in banner_fn
-        and '"DELTA KEY-LOCK ACTIVE"' in banner_fn
-        and '"DELTA KEY EXPIRING SOON"' in banner_fn
-        and '"WATCHDOG ALERT"' in banner_fn
+        and "Telemetry.resolveAlertBanner(" in banner_fn
         and "lastBannerSigByTab" in banner_fn
         and "pcall(hub.setTabBanner" in banner_fn
-        and "pcall(require, \"verify_v135\")" in ui_src
+        and '"UPDATE GUARD PAUSED"' in tel_src
+        and '"DELTA KEY-LOCK ACTIVE"' in tel_src
+        and '"DELTA KEY EXPIRING SOON"' in tel_src
+        and '"WATCHDOG ALERT"' in tel_src
         and 'id = "mode_xmas"' in palette_fn
         and 'id = "mode_z10_sniper"' in palette_fn
         and 'id = "act_purge_ram"' in palette_fn
@@ -9959,13 +10002,22 @@ def test_v8_3_0_phase5a_executive_ui() -> None:
         and 'id = "act_verify_v135"' in palette_fn
         and "VerifyV135.runFullAuditProbe" in palette_fn
         and "VerifyV135.run" in palette_fn,
-        "ui.lua missing Phase 5A Mini-HUD, AFK, Banner, or Command Palette upgrades",
+        "ui.lua missing Phase 5A Flight Deck Mini-HUD Drawer, Telemetry, Banner, or Command Palette wiring",
     )
 
-    # 4. TabCommand Executive Operations Dashboard
+    # 5. TabCommand Executive Flight Deck Dashboard
     check(
-        "v8.3.0.TabCommandExecutiveDashboard",
-        "ctx.cmdStatusChips = hub:addStatusChips(" in cmd_src
+        "v8.3.0.TabCommandFlightDeckDashboard",
+        "Flight Deck Operations" in cmd_src
+        and "Mode Deck" in cmd_src
+        and "Telemetry & Goal" in cmd_src
+        and "Progression Roadmap" in cmd_src
+        and "5-Stat Power Matrix & Wallet" in cmd_src
+        and "Live Activity Feed" in cmd_src
+        and "ctx.cmdPipelineBar = hub:addPipelineBar(" in cmd_src
+        and "ctx.cmdStatusChips = hub:addStatusChips(" in cmd_src
+        and "ctx.cmdChartTabs = hub:addSegmentedTabs(" in cmd_src
+        and "ctx.cmdRoadmapTable = hub:addMetricTable(" in cmd_src
         and "ctx.cmdPowerTable = hub:addMetricTable(" in cmd_src
         and "ctx.cmdActivityTable = hub:addMetricTable(" in cmd_src
         and "ctx.cmdSpecialPresetGrid = hub:addPresetGrid(" in cmd_src
@@ -9973,22 +10025,25 @@ def test_v8_3_0_phase5a_executive_ui() -> None:
         and "SPECIAL & UTILITY" in cmd_src
         and "MASTER LOOPS" in cmd_src
         and "INTERFACE" in cmd_src
-        and "ACTIONS" in cmd_src
-        and "5-Stat Power Matrix & Wallet" in cmd_src
+        and "QUICK ACTIONS" in cmd_src
+        and "TrainService.toggleConcealAuraNow()" in cmd_src
+        and "TrainService.applyF2pGiftGuard" in cmd_src
+        and "PerfService.set3dRenderDisabled" in cmd_src
         and "Target: Dumbbell FS + Blitz" in cmd_src
         and "LIVE YIELD" in cmd_src
         and "[Promoted]" in cmd_src
         and "snap.syncEta" in cmd_src
-        and "Watcher.getHighSignalActions" in cmd_src
+        and "Telemetry.getDecisionPipeline" in cmd_src
+        and "Telemetry.getMilestoneRoadmapRows" in cmd_src
+        and "Telemetry.getPowerMatrixRows" in cmd_src
+        and "Telemetry.getActivityFeedRows" in cmd_src
+        and "Telemetry.getChartMetricSample" in cmd_src
         and "ctx.actionLogLabel" not in cmd_src
-        and "FS %s | BT %s | PP %s" not in cmd_src
-        and "updatePowerTable(ctx, snap)" in cmd_src
-        and "updateActivityTable(ctx)" in cmd_src
-        and "updateStatusChips(ctx, snap)" in cmd_src,
-        "tab_command.lua missing Phase 5A Executive Operations Dashboard components",
+        and "FS %s | BT %s | PP %s" not in cmd_src,
+        "tab_command.lua missing Phase 5A Flight Deck dashboard components",
     )
 
-    # 5. v8.3.0 Release Parity
+    # 6. v8.3.0 Release Parity
     check(
         "v8.3.0.ReleaseParity",
         '"version": "v8.3.0"' in build_src

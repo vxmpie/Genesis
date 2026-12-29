@@ -17,6 +17,7 @@ local UIHub = require("ui_hub")
 local UniversalDumper = require("universal_dumper")
 local UniversalTab = require("universal_tab")
 local Theme = require("ui/theme")
+local Telemetry = require("ui/telemetry")
 local TabCommand = require("ui/tab_command")
 local TabTraining = require("ui/tab_training")
 local TabCombat = require("ui/tab_combat")
@@ -62,26 +63,7 @@ local TAB_REFRESHERS = {
 
 -- --- Mini-HUD Helpers ---
 local function shortenZoneLabel(zoneStr)
-    local s = tostring(zoneStr or "")
-    s = string.gsub(s, "^%s+", "")
-    s = string.gsub(s, "%s+$", "")
-    if s == "" then
-        return "None"
-    end
-    s = string.gsub(s, "^%[[%w_]+%]%s*", "")
-    s = string.gsub(s, "%s*%(TP:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(BT:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(FS:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(PP:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(x[^)]*%)", "")
-    local zNum, zName = string.match(s, "^Zone%s+(%d+)%s*:%s*([^%-]+)")
-    if zNum and zName then
-        zName = string.gsub(zName, "%s+$", "")
-        return "Z" .. zNum .. " " .. zName
-    end
-    s = string.gsub(s, "%s+%-%s+.*$", "")
-    s = string.gsub(s, "%s+$", "")
-    return s ~= "" and s or "None"
+    return Telemetry.shortenZoneLabel(zoneStr)
 end
 
 UI.shortenZoneLabel = shortenZoneLabel
@@ -174,10 +156,28 @@ local function updateMiniHud(ctx, perf, sharedSnap)
         if type(pill.setProgress) == "function" then
             pill:setProgress(pct)
         end
+        if type(pill.setDrawerData) == "function" then
+            local actStat = tostring((syncEta and syncEta.stat) or snap.activeStat or State.activeTrainStat or "FS")
+            local statSec = tonumber(State.getRollingRatePerSec(actStat)) or 0
+            local statHr = (Theme.isFiniteNum(statSec) and statSec > 0) and (statSec * 3600) or 0
+            local pipeParts = {}
+            local stages = Telemetry.getDecisionPipeline(snap)
+            for _, st in ipairs(stages) do
+                table.insert(pipeParts, tostring(st.tag or "") .. ":" .. tostring(st.value or "--"))
+            end
+            pill:setDrawerData({
+                goalText = string.format("%s | %s", tostring(snap.goalLabel or "Active Goal"), tostring(snap.valText or "")),
+                progressPct = pct or 0,
+                kpi1 = string.format("K %s/h", State.formatNumber(snap.killHr)),
+                kpi2 = string.format("S +%s/h", State.formatNumber(snap.shardHr)),
+                kpi3 = string.format("%s +%s/h", actStat, State.formatNumber(statHr)),
+                pipelineText = table.concat(pipeParts, " > "),
+            })
+        end
     end)
 end
 
-local function setupMiniHud(hub)
+local function setupMiniHud(hub, ctx)
     local pill = hub:addDraggablePill("GENESIS SPTS | Booting...", "activity")
     if not pill then
         return nil
@@ -228,6 +228,38 @@ local function setupMiniHud(hub)
                     if tog and type(tog.SetValue) == "function" then
                         pcall(tog.SetValue, tog, true)
                     end
+                end,
+            },
+        })
+    end
+    if type(pill.setDrawerModes) == "function" then
+        pill:setDrawerModes({
+            {
+                label = "Best AFK",
+                accent = "gold",
+                onClick = function()
+                    TabCommand.applyPreset(hub, ctx or UI.ctx, "best_afk_farm")
+                end,
+            },
+            {
+                label = "Quest",
+                accent = "active",
+                onClick = function()
+                    TabCommand.applyPreset(hub, ctx or UI.ctx, "quest_pilot")
+                end,
+            },
+            {
+                label = "Blitz",
+                accent = "blitz",
+                onClick = function()
+                    TabCommand.applyPreset(hub, ctx or UI.ctx, "shard_blitz")
+                end,
+            },
+            {
+                label = "BT Death",
+                accent = "gold",
+                onClick = function()
+                    TabCommand.applyPreset(hub, ctx or UI.ctx, "bt_death")
                 end,
             },
         })
@@ -842,24 +874,8 @@ local function resolveTabObject(ctx, tabName)
 end
 
 local function resolveActiveBannerState(sharedSnap)
-    if State.updateGuardPaused == true then
-        return true, "UPDATE GUARD PAUSED", "Game PlaceVersion changed. Automation paused for safety; review Universal tab."
-    end
-    local dk = (type(sharedSnap) == "table" and type(sharedSnap.deltaKey) == "table") and sharedSnap.deltaKey
-        or ((type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil)
-    if type(dk) == "table" then
-        if dk.locked == true then
-            return true, "DELTA KEY-LOCK ACTIVE", "Delta key expired or locked. Renew key and click Sync Key."
-        elseif dk.state == "WARNING" then
-            local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
-            return true, "DELTA KEY EXPIRING SOON", string.format("Key expires in ~%dm. Renew before lock engages.", wm)
-        end
-    end
-    local wd = (type(Watcher.getRateHealth) == "function") and Watcher.getRateHealth() or nil
-    if type(wd) == "table" and (wd.status == "STALLED" or wd.status == "DEGRADED") then
-        return true, "WATCHDOG ALERT", string.format("%s: %s", tostring(wd.status), tostring(wd.reason or "Yield dropped"))
-    end
-    return false, "", ""
+    local b = Telemetry.resolveAlertBanner(sharedSnap)
+    return b.visible == true, tostring(b.title or ""), tostring(b.text or "")
 end
 
 local function syncActiveTabBanner(ctx, activeTab, sharedSnap)
@@ -1044,7 +1060,6 @@ function UI.init(onUnload)
         hub = hub,
         lastBtnTexts = {},
         dynamicRefreshers = {},
-        miniHudPill = setupMiniHud(hub),
         afkOverlay = setupAfkOverlay(hub),
         setLabelIfChanged = function(key, lbl, txt)
             if not lbl or type(lbl.SetText) ~= "function" or lastTexts[key] == txt then
@@ -1054,6 +1069,7 @@ function UI.init(onUnload)
             pcall(lbl.SetText, lbl, txt)
         end,
     }
+    ctx.miniHudPill = setupMiniHud(hub, ctx)
     UI.ctx = ctx
 
     local function safeBuildTab(tabName, fn)

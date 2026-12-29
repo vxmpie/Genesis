@@ -6,10 +6,12 @@ local State = require("state")
 local Watcher = require("watcher")
 local CombatService = require("services/combat_service")
 local GearService = require("services/gear_service")
+local PerfService = require("services/perf_service")
 local QuestService = require("services/quest_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local Theme = require("ui/theme")
+local Telemetry = require("ui/telemetry")
 
 -- --- Module ---
 local TabCommand = {
@@ -17,24 +19,8 @@ local TabCommand = {
 }
 
 -- --- Helpers ---
-local STAT_CODES = { "FS", "BT", "PP", "MS", "JF" }
-local STAT_COLORS = {
-    FS = "danger",
-    BT = "gold",
-    PP = "blitz",
-    MS = "active",
-    JF = "info",
-}
-
 local function stripZoneDetail(zoneStr)
-    local s = tostring(zoneStr or "")
-    s = string.gsub(s, "%s*%(TP:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(BT:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(FS:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(PP:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(x[^)]*%)", "")
-    s = string.gsub(s, "%s+$", "")
-    return s
+    return Telemetry.shortenZoneLabel(zoneStr)
 end
 
 local function buildSyncEtaSnapshot()
@@ -690,24 +676,155 @@ local function isAuraHiddenSafe()
     return Config.get("surv_auto_conceal_aura") == true
 end
 
+local function syncToggleAndConfig(hub, key, nextVal)
+    Config.set(key, nextVal == true)
+    local tog = hub and hub.Toggles and hub.Toggles[key]
+    if tog and type(tog.SetValue) == "function" then
+        pcall(tog.SetValue, tog, nextVal == true)
+    end
+end
+
 local function updateStatusChips(ctx, _sharedSnap)
     if not ctx or not ctx.cmdStatusChips or type(ctx.cmdStatusChips.setChips) ~= "function" then
         return
     end
+    local hub = ctx.hub
     local invisOn = type(State.isLocalInvisible) == "function" and State.isLocalInvisible() == true
     local auraHidden = isAuraHiddenSafe()
     local f2pSafe = Config.get("surv_f2p_guard") == true
-    local hookOk = State.rejoinHookActive == true
-    local syncOn = State.isDumbbellMobSync == true
+    local syncOn = Config.get("tr_dumbbell_farm_mobs") == true
     local strictStealth = Config.get("surv_strict_stealth") == true
+    local renderOff = Config.get("perf_3d_disabled") == true
     pcall(ctx.cmdStatusChips.setChips, ctx.cmdStatusChips, {
-        { label = "INVIS", value = invisOn and "ON" or "OFF", color = invisOn and "active" or "muted" },
-        { label = "AURA", value = auraHidden and "HID" or "VIS", color = auraHidden and "active" or "gold" },
-        { label = "F2P", value = f2pSafe and "SAFE" or "OPEN", color = f2pSafe and "active" or "danger" },
-        { label = "HOOK", value = hookOk and "OK" or "FB", color = hookOk and "active" or "gold" },
-        { label = "SYNC", value = syncOn and "DB+MOB" or "OFF", color = syncOn and "blitz" or "muted" },
-        { label = "STEALTH", value = strictStealth and "STRICT" or "STD", color = strictStealth and "active" or "muted" },
+        {
+            label = "INVIS",
+            value = invisOn and "ON" or "OFF",
+            color = invisOn and "active" or "muted",
+            onTap = function()
+                local nextVal = not (Config.get("surv_auto_invis") == true)
+                syncToggleAndConfig(hub, "surv_auto_invis", nextVal)
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Stealth", "Auto-Invis: " .. (nextVal and "ON" or "OFF"), 2, "shield")
+                end
+            end,
+        },
+        {
+            label = "AURA",
+            value = auraHidden and "HID" or "VIS",
+            color = auraHidden and "active" or "gold",
+            onTap = function()
+                local ok = TrainService.toggleConcealAuraNow()
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Aura", ok and "Toggled aura visibility" or "Aura toggle failed", 2, ok and "check" or "alert-triangle")
+                end
+            end,
+        },
+        {
+            label = "F2P",
+            value = f2pSafe and "SAFE" or "OPEN",
+            color = f2pSafe and "active" or "danger",
+            onTap = function()
+                local nextVal = not (Config.get("surv_f2p_guard") == true)
+                syncToggleAndConfig(hub, "surv_f2p_guard", nextVal)
+                if type(TrainService.applyF2pGiftGuard) == "function" then
+                    pcall(TrainService.applyF2pGiftGuard, nextVal)
+                end
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("F2P Guard", nextVal and "Gift block enabled" or "Gifts allowed", 2, "shield")
+                end
+            end,
+        },
+        {
+            label = "SYNC",
+            value = (State.isDumbbellMobSync == true) and "DB+MOB" or (syncOn and "ARMED" or "OFF"),
+            color = (State.isDumbbellMobSync == true) and "blitz" or (syncOn and "active" or "muted"),
+            onTap = function()
+                local nextVal = not (Config.get("tr_dumbbell_farm_mobs") == true)
+                syncToggleAndConfig(hub, "tr_dumbbell_farm_mobs", nextVal)
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Dual-Sync", "Dumbbell Mob Sync: " .. (nextVal and "ON" or "OFF"), 2, "zap")
+                end
+            end,
+        },
+        {
+            label = "STEALTH",
+            value = strictStealth and "STRICT" or "STD",
+            color = strictStealth and "active" or "muted",
+            onTap = function()
+                local nextVal = not (Config.get("surv_strict_stealth") == true)
+                syncToggleAndConfig(hub, "surv_strict_stealth", nextVal)
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Stealth", "Strict Stealth: " .. (nextVal and "ON" or "OFF"), 2, "shield")
+                end
+            end,
+        },
+        {
+            label = "3D",
+            value = renderOff and "OFF" or "ON",
+            color = renderOff and "gold" or "active",
+            onTap = function()
+                local nextVal = not (Config.get("perf_3d_disabled") == true)
+                syncToggleAndConfig(hub, "perf_3d_disabled", nextVal)
+                if type(PerfService.set3dRenderDisabled) == "function" then
+                    pcall(PerfService.set3dRenderDisabled, nextVal)
+                end
+                if ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then
+                    ctx.afkOverlay:setVisible(nextVal)
+                end
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Render", nextVal and "3D Disabled (AFK Overlay)" or "3D Restored", 2, "cpu")
+                end
+            end,
+        },
     })
+end
+
+local function updatePipelineBar(ctx, sharedSnap)
+    if not ctx or not ctx.cmdPipelineBar or type(ctx.cmdPipelineBar.setStages) ~= "function" then
+        return
+    end
+    local ok, stages = pcall(Telemetry.getDecisionPipeline, sharedSnap)
+    if ok and type(stages) == "table" then
+        pcall(ctx.cmdPipelineBar.setStages, ctx.cmdPipelineBar, stages)
+    end
+end
+
+local function updateRoadmapTable(ctx, sharedSnap)
+    if not ctx or not ctx.cmdRoadmapTable or type(ctx.cmdRoadmapTable.setRows) ~= "function" then
+        return
+    end
+    local ok, rows = pcall(Telemetry.getMilestoneRoadmapRows, sharedSnap)
+    if ok and type(rows) == "table" then
+        pcall(ctx.cmdRoadmapTable.setRows, ctx.cmdRoadmapTable, rows)
+    end
+end
+
+local function applyChartSample(ctx, sharedSnap, forceSeries, now, lastRefreshAt)
+    if not ctx or not ctx.cmdSparkChart then
+        return
+    end
+    local metricId = (ctx.cmdChartTabs and type(ctx.cmdChartTabs.getActive) == "function" and ctx.cmdChartTabs:getActive())
+        or ctx.cmdChartMetricId
+        or "AUTO"
+    local sample = Telemetry.getChartMetricSample(metricId, sharedSnap)
+    if type(sample) ~= "table" then
+        return
+    end
+    pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, sample.color or "gold")
+    if type(ctx.cmdSparkChart.setTitle) == "function" and sample.title then
+        pcall(ctx.cmdSparkChart.setTitle, ctx.cmdSparkChart, sample.title)
+    end
+    local key = tostring(metricId) .. ":" .. tostring(sharedSnap and sharedSnap.metricKey or "")
+    if forceSeries or ctx.cmdSparkMetricKey ~= key then
+        ctx.cmdSparkMetricKey = key
+        if lastRefreshAt then
+            lastRefreshAt["cmdSparkPush"] = now or os.clock()
+        end
+        pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, sample.series or { sample.value or 0 }, sample.readout or "0")
+    elseif lastRefreshAt and ((now or os.clock()) - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
+        lastRefreshAt["cmdSparkPush"] = now or os.clock()
+        pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, sample.value or 0, sample.readout or "0")
+    end
 end
 
 local function updateKpiGrid(ctx, sharedSnap)
@@ -1110,67 +1227,27 @@ function TabCommand.formatActivityHeaderRichText()
     )
 end
 
-local function resolveActivityTagColor(tag)
-    local t = string.upper(tostring(tag or ""))
-    if string.find(t, "UPGRADE", 1, true) or string.find(t, "PACK", 1, true) or string.find(t, "QUEST", 1, true) or string.find(t, "PRESET", 1, true) then
-        return "gold"
-    end
-    if string.find(t, "KILL", 1, true) or string.find(t, "BLITZ", 1, true) then
-        return "blitz"
-    end
-    if string.find(t, "ERR", 1, true) or string.find(t, "DEATH", 1, true) or string.find(t, "WATCHDOG", 1, true) then
-        return "danger"
-    end
-    if string.find(t, "WARP", 1, true) or string.find(t, "BOOT", 1, true) then
-        return "active"
-    end
-    return "muted"
-end
-
 local function updatePowerTable(ctx, sharedSnap)
     if not ctx or not ctx.cmdPowerTable or type(ctx.cmdPowerTable.setRows) ~= "function" then
         return
     end
     local snap = sharedSnap or {}
-    local stats = (type(snap.stats) == "table") and snap.stats or (State.getAllStats() or {})
-    local gains = State.getSessionGains() or {}
-    local elapsedHr = math.max(1, tonumber(gains.elapsedSec) or 1) / 3600
-    local activeStat = tostring(snap.activeStat or State.activeTrainStat or "")
-    local rows = {}
-    for _, code in ipairs(STAT_CODES) do
-        local curVal = tonumber(stats[code]) or 0
-        local liveSec = tonumber(State.getRollingRatePerSec(code)) or 0
-        local rateHr = (Theme.isFiniteNum(liveSec) and liveSec > 0) and (liveSec * 3600) or 0
-        local rateLabel
-        if rateHr > 0 then
-            rateLabel = "+" .. State.formatNumber(rateHr) .. "/h"
-        else
-            local avgHr = (tonumber(gains[code]) or 0) / elapsedHr
-            rateLabel = (Theme.isFiniteNum(avgHr) and avgHr > 0) and ("~" .. State.formatNumber(avgHr) .. "/h") or "--"
-        end
-        local multi = tonumber(State.getMultiplier(code)) or 1
-        local bpSub = "Max tier"
-        local bpPct = 100
-        if type(Registry.getNextTrainingBreakpoint) == "function" then
-            local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, code)
-            if okBp and type(bp) == "table" then
-                bpPct = tonumber(bp.progressPct) or 0
-                bpSub = string.format("x%s | Next: %s (%.0f%%)", State.formatNumber(multi), tostring(bp.label or code), bpPct)
-            else
-                bpSub = string.format("x%s | Max tier", State.formatNumber(multi))
+    local selectedStat = (ctx.cmdChartTabs and type(ctx.cmdChartTabs.getActive) == "function" and ctx.cmdChartTabs:getActive()) or ""
+    local ok, rows = pcall(Telemetry.getPowerMatrixRows, snap.activeStat or State.activeTrainStat, selectedStat, snap.isCombat == true)
+    if not ok or type(rows) ~= "table" then
+        return
+    end
+    for _, r in ipairs(rows) do
+        local statCode = tostring(r.code or r.left or "")
+        if statCode == "FS" or statCode == "BT" then
+            r.onTap = function()
+                ctx.cmdChartMetricId = statCode
+                if ctx.cmdChartTabs and type(ctx.cmdChartTabs.setActive) == "function" then
+                    ctx.cmdChartTabs:setActive(statCode)
+                end
+                applyChartSample(ctx, TabCommand.getLiveGoalSnapshot(), true, os.clock(), nil)
             end
-        else
-            bpSub = string.format("x%s", State.formatNumber(multi))
         end
-        local rowColor = (code == activeStat) and ((snap.isCombat == true) and "blitz" or "gold") or (STAT_COLORS[code] or "muted")
-        table.insert(rows, {
-            left = code,
-            mid = State.formatNumber(curVal),
-            right = rateLabel,
-            sub = bpSub,
-            pct = bpPct,
-            color = rowColor,
-        })
     end
     pcall(ctx.cmdPowerTable.setRows, ctx.cmdPowerTable, rows)
 end
@@ -1179,40 +1256,16 @@ local function updateActivityTable(ctx)
     if not ctx or not ctx.cmdActivityTable or type(ctx.cmdActivityTable.setRows) ~= "function" then
         return
     end
-    local items = {}
-    if type(Watcher.getHighSignalActions) == "function" then
-        local ok, res = pcall(Watcher.getHighSignalActions, 6)
-        if ok and type(res) == "table" then
-            items = res
-        end
+    local ok, rows = pcall(Telemetry.getActivityFeedRows, 6)
+    if ok and type(rows) == "table" then
+        pcall(ctx.cmdActivityTable.setRows, ctx.cmdActivityTable, rows)
     end
-    local rows = {}
-    for _, entry in ipairs(items) do
-        if type(entry) == "table" then
-            local tag = tostring(entry.tag or "SYS")
-            table.insert(rows, {
-                left = "[" .. tag .. "]",
-                mid = tostring(entry.detail or ""),
-                right = tostring(entry.t or ""),
-                color = resolveActivityTagColor(tag),
-            })
-        end
-    end
-    if #rows == 0 then
-        table.insert(rows, {
-            left = "[SYS]",
-            mid = "No high-signal events recorded yet.",
-            right = "--:--",
-            color = "muted",
-        })
-    end
-    pcall(ctx.cmdActivityTable.setRows, ctx.cmdActivityTable, rows)
 end
 
 -- --- Section Builders ---
 local function buildHeroAndControls(ctx, tab)
     local hub = ctx.hub
-    local opsBox = hub:addLeftGroupbox(tab, "Live Operations", "activity")
+    local opsBox = hub:addLeftGroupbox(tab, "Flight Deck Operations", "activity")
     local initSnap = TabCommand.getLiveGoalSnapshot()
     local heroInit = resolveHeroState(initSnap)
     if type(hub.ensureIdentity) == "function" then
@@ -1225,7 +1278,9 @@ local function buildHeroAndControls(ctx, tab)
         accent = heroInit.accent,
         metrics = heroInit.metrics,
     })
-    ctx.cmdStatusChips = hub:addStatusChips(opsBox, { maxChips = 6, columns = 3, chipHeight = 22 })
+    ctx.cmdPipelineBar = hub:addPipelineBar(opsBox, { maxStages = 4, height = 24 })
+    updatePipelineBar(ctx, initSnap)
+    ctx.cmdStatusChips = hub:addStatusChips(opsBox, { maxChips = 6, columns = 3, chipHeight = 24 })
     updateStatusChips(ctx, initSnap)
     ctx.cmdKpiGrid = hub:addKpiGrid(opsBox, {})
     updateKpiGrid(ctx, initSnap)
@@ -1281,7 +1336,7 @@ local function buildHeroAndControls(ctx, tab)
 
     Theme.addToggle(ctrlBox, "ui_expert_mode", "Expert Mode (All Tuning)", "Show advanced low-level sliders and tuning knobs across tabs")
 
-    hub:addSectionHeader(ctrlBox, "ACTIONS")
+    hub:addSectionHeader(ctrlBox, "QUICK ACTIONS")
     local _, panicBtn = hub:addPairedButtons(ctrlBox, {
         Text = "Reset",
         Tooltip = "Reset session baseline counters and telemetry",
@@ -1669,7 +1724,7 @@ end
 
 local function buildPresetSwitcher(ctx, tab)
     local hub = ctx.hub
-    local presetBox = hub:addLeftGroupbox(tab, "1-Click Mode Switcher", "zap")
+    local presetBox = hub:addLeftGroupbox(tab, "Mode Deck", "zap")
     local activeBase = detectActiveBasePreset()
     local isCore = (activeBase == "best_afk_farm" or activeBase == "quest_pilot" or activeBase == "shard_blitz" or activeBase == "bt_death")
     hub:addSectionHeader(presetBox, "CORE FARM MODES")
@@ -1693,12 +1748,29 @@ end
 
 local function buildGoalAndTelemetry(ctx, tab)
     local hub = ctx.hub
-    local goalBox = hub:addRightGroupbox(tab, "Goal & Live Rate", "target")
+    local initSnap = TabCommand.getLiveGoalSnapshot()
+    local goalBox = hub:addRightGroupbox(tab, "Telemetry & Goal", "target")
     ctx.cmdGoalBar = hub:addProgressBar(goalBox, {
         label = "Active Goal",
         valueText = "0%",
         progress = 0,
         state = "gold",
+    })
+    ctx.cmdChartMetricId = "AUTO"
+    ctx.cmdChartTabs = hub:addSegmentedTabs(goalBox, {
+        { id = "AUTO", label = "AUTO" },
+        { id = "FS", label = "FS" },
+        { id = "BT", label = "BT" },
+        { id = "SHD", label = "SHD" },
+        { id = "KILLS", label = "KILLS" },
+        { id = "FPS", label = "FPS" },
+    }, {
+        height = 24,
+        activeId = "AUTO",
+        onSelect = function(segId)
+            ctx.cmdChartMetricId = segId
+            applyChartSample(ctx, TabCommand.getLiveGoalSnapshot(), true, os.clock(), nil)
+        end,
     })
     ctx.cmdSparkChart = hub:addSparkChart(goalBox, {
         title = "Live Rate",
@@ -1707,7 +1779,8 @@ local function buildGoalAndTelemetry(ctx, tab)
         height = 42,
         color = "gold",
     })
-    local questInitText = TabCommand.formatQuestEtaRichText()
+    applyChartSample(ctx, initSnap, true, os.clock(), nil)
+    local questInitText = TabCommand.formatQuestEtaRichText(initSnap)
     if type(hub.ensureIdentity) == "function" then
         hub:ensureIdentity()
     end
@@ -1716,10 +1789,14 @@ local function buildGoalAndTelemetry(ctx, tab)
         DoesWrap = true,
     }))
 
+    local roadBox = hub:addRightGroupbox(tab, "Progression Roadmap", "compass")
+    ctx.cmdRoadmapTable = hub:addMetricTable(roadBox, { maxRows = 4, rowHeight = 30, showBars = true })
+    updateRoadmapTable(ctx, initSnap)
+
     local charBox = hub:addRightGroupbox(tab, "5-Stat Power Matrix & Wallet", "user")
     ctx.cmdPowerTable = hub:addMetricTable(charBox, { maxRows = 5, rowHeight = 28, showBars = true })
-    updatePowerTable(ctx, TabCommand.getLiveGoalSnapshot())
-    local charInitText = TabCommand.formatCharacterRichText()
+    updatePowerTable(ctx, initSnap)
+    local charInitText = TabCommand.formatCharacterRichText(initSnap)
     if type(hub.ensureIdentity) == "function" then
         hub:ensureIdentity()
     end
@@ -1738,7 +1815,7 @@ local function buildGoalAndTelemetry(ctx, tab)
         DoesWrap = true,
     }))
 
-    local actBox = hub:addRightGroupbox(tab, "Recent Activity", "terminal")
+    local actBox = hub:addRightGroupbox(tab, "Live Activity Feed", "terminal")
     local actHdrInitText = TabCommand.formatActivityHeaderRichText()
     if type(hub.ensureIdentity) == "function" then
         hub:ensureIdentity()
@@ -1785,20 +1862,13 @@ function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
             ctx.cmdHeroCard:setMetrics(h.metrics)
         end)
     end
+    updatePipelineBar(ctx, snap)
     updateStatusChips(ctx, snap)
     updateKpiGrid(ctx, snap)
 
     if ctx.cmdGoalBar and ctx.cmdSparkChart then
         pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, snap.progressPct, snap.goalLabel, snap.valText, snap.barColor)
-        pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, snap.barColor)
-        if ctx.cmdSparkMetricKey ~= snap.metricKey then
-            ctx.cmdSparkMetricKey = snap.metricKey
-            lastRefreshAt["cmdSparkPush"] = now
-            pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { snap.sampleVal }, snap.readout)
-        elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
-            lastRefreshAt["cmdSparkPush"] = now
-            pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, snap.sampleVal, snap.readout)
-        end
+        applyChartSample(ctx, snap, false, now, lastRefreshAt)
     end
 
     if ctx.cmdActivityHeaderLabel and Theme.isLabelVisible(ctx.cmdActivityHeaderLabel) then
@@ -1811,6 +1881,7 @@ function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
 
     if (now - (lastRefreshAt["cmdTier2"] or 0)) >= 2.0 then
         lastRefreshAt["cmdTier2"] = now
+        updateRoadmapTable(ctx, snap)
         updatePowerTable(ctx, snap)
         if ctx.cmdQuestLabel and Theme.isLabelVisible(ctx.cmdQuestLabel) then
             local ok, txt = pcall(TabCommand.formatQuestEtaRichText, snap)

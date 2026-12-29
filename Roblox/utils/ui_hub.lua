@@ -2530,7 +2530,7 @@ local function buildStatusChips(box, opts)
     opts = type(opts) == "table" and opts or {}
     local maxChips = math.clamp(math.floor(sanitizeFiniteNumber(opts.maxChips, 6)), 1, 18)
     local columns = math.clamp(math.floor(sanitizeFiniteNumber(opts.columns, 3)), 1, 6)
-    local chipHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.chipHeight, 22)), 18, 36)
+    local chipHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.chipHeight, 24)), 18, 36)
     local gapPx = math.clamp(math.floor(sanitizeFiniteNumber(opts.gap, 4)), 2, 10)
     local container = resolveGroupContainer(box)
     if not container then
@@ -2577,6 +2577,8 @@ local function buildStatusChips(box, opts)
 
     local rowFrames = table.create(initRows)
     local chips = table.create(maxChips)
+    local chipCallbacks = table.create(maxChips)
+    local conns = {}
     local boldFont = Font.fromEnum(Enum.Font.GothamBold)
     local colGap = gapPx
     local colFrac = 1 / columns
@@ -2595,13 +2597,21 @@ local function buildStatusChips(box, opts)
         for c = 1, columns do
             local idx = ((r - 1) * columns) + c
             if idx <= maxChips then
-                local pill = Instance.new("Frame")
+                local pill = Instance.new("TextButton")
                 pill.Name = "Chip_" .. tostring(idx)
                 pill.Size = UDim2.new(colFrac, -padRight, 1, 0)
                 pill.Position = UDim2.new((c - 1) * colFrac, (c - 1) * (colGap - padRight), 0, 0)
                 pill.BackgroundColor3 = Color3.fromHex("0E1017")
                 pill.BorderSizePixel = 0
+                pill.AutoButtonColor = false
                 pill.ClipsDescendants = true
+                pill.FontFace = boldFont
+                pill.TextSize = 9
+                pill.TextColor3 = Color3.fromHex("94A3B8")
+                pill.TextXAlignment = Enum.TextXAlignment.Center
+                pill.TextTruncate = Enum.TextTruncate.AtEnd
+                pill.TextWrapped = false
+                pill.Text = "--"
                 pill.Visible = true
                 pill.Parent = row
 
@@ -2615,20 +2625,28 @@ local function buildStatusChips(box, opts)
                 stroke.Transparency = 0.25
                 stroke.Parent = pill
 
-                local lbl = Instance.new("TextLabel")
-                lbl.Size = UDim2.new(1, -8, 1, 0)
-                lbl.Position = UDim2.fromOffset(4, 0)
-                lbl.BackgroundTransparency = 1
-                lbl.FontFace = boldFont
-                lbl.TextSize = 9
-                lbl.TextColor3 = Color3.fromHex("94A3B8")
-                lbl.TextXAlignment = Enum.TextXAlignment.Center
-                lbl.TextTruncate = Enum.TextTruncate.AtEnd
-                lbl.TextWrapped = false
-                lbl.Text = "--"
-                lbl.Parent = pill
+                local pad = Instance.new("UIPadding")
+                pad.PaddingLeft = UDim.new(0, 4)
+                pad.PaddingRight = UDim.new(0, 4)
+                pad.Parent = pill
 
-                chips[idx] = { frame = pill, stroke = stroke, label = lbl }
+                table.insert(conns, pill.MouseEnter:Connect(function()
+                    if type(chipCallbacks[idx]) == "function" then
+                        pill.BackgroundColor3 = Color3.fromHex("1A1D27")
+                    end
+                end))
+                table.insert(conns, pill.MouseLeave:Connect(function()
+                    pill.BackgroundColor3 = Color3.fromHex("0E1017")
+                end))
+                table.insert(conns, pill.MouseButton1Click:Connect(function()
+                    elevateIdentity()
+                    local cb = chipCallbacks[idx]
+                    if type(cb) == "function" then
+                        pcall(cb)
+                    end
+                end))
+
+                chips[idx] = { frame = pill, stroke = stroke }
             end
         end
     end
@@ -2645,8 +2663,10 @@ local function buildStatusChips(box, opts)
             local item = list[i]
             if type(item) == "table" then
                 visCount = visCount + 1
+                chipCallbacks[i] = item.onTap
                 sigParts[i] = tostring(item.label or "") .. "|" .. tostring(item.value or "") .. "|" .. tostring(item.color or "")
             else
+                chipCallbacks[i] = nil
                 sigParts[i] = ""
             end
         end
@@ -2664,8 +2684,8 @@ local function buildStatusChips(box, opts)
                     local lab = string.upper(tostring(item.label or ""))
                     local val = tostring(item.value or "")
                     local col = resolveSemanticColor(item.color or "muted", "94A3B8")
-                    slot.label.Text = (val ~= "") and (lab .. ": " .. val) or lab
-                    slot.label.TextColor3 = col
+                    slot.frame.Text = (val ~= "") and (lab .. ": " .. val) or lab
+                    slot.frame.TextColor3 = col
                     slot.stroke.Color = col
                     slot.stroke.Transparency = (item.color == nil or item.color == "muted" or item.color == "idle") and 0.45 or 0.25
                     slot.frame.Visible = true
@@ -2686,6 +2706,13 @@ local function buildStatusChips(box, opts)
         end)
     end
     function ctrl:destroy()
+        for _, conn in ipairs(conns) do
+            pcall(function()
+                conn:Disconnect()
+            end)
+        end
+        conns = {}
+        chipCallbacks = {}
         elevateIdentity()
         pcall(function()
             if root and root.Parent then
@@ -2700,7 +2727,7 @@ end
 local function buildMetricTable(box, opts)
     opts = type(opts) == "table" and opts or {}
     local maxRows = math.clamp(math.floor(sanitizeFiniteNumber(opts.maxRows, 6)), 1, 20)
-    local rowHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.rowHeight, 28)), 20, 48)
+    local rowHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.rowHeight, 30)), 20, 48)
     local showBars = opts.showBars ~= false
     local container = resolveGroupContainer(box)
     if not container then
@@ -2753,8 +2780,8 @@ local function buildMetricTable(box, opts)
     stroke.Parent = root
 
     local pad = Instance.new("UIPadding")
-    pad.PaddingLeft = UDim.new(0, 7)
-    pad.PaddingRight = UDim.new(0, 7)
+    pad.PaddingLeft = UDim.new(0, 6)
+    pad.PaddingRight = UDim.new(0, 6)
     pad.PaddingTop = UDim.new(0, 3)
     pad.PaddingBottom = UDim.new(0, 3)
     pad.Parent = root
@@ -2768,17 +2795,31 @@ local function buildMetricTable(box, opts)
     local medFont = Font.fromEnum(DEFAULT_FONT_ENUM)
     local boldFont = Font.fromEnum(Enum.Font.GothamBold)
     local rowSlots = table.create(maxRows)
+    local rowCallbacks = table.create(maxRows)
+    local conns = {}
 
     for i = 1, maxRows do
-        local row = Instance.new("Frame")
+        local row = Instance.new("TextButton")
         row.Name = "MetricRow_" .. tostring(i)
         row.Size = UDim2.new(1, 0, 0, rowHeight)
+        row.BackgroundColor3 = Color3.fromHex("0E1017")
         row.BackgroundTransparency = 1
         row.BorderSizePixel = 0
+        row.AutoButtonColor = false
+        row.Text = ""
         row.LayoutOrder = i
         row.ClipsDescendants = true
         row.Visible = false
         row.Parent = root
+
+        local activeStripe = Instance.new("Frame")
+        activeStripe.Name = "ActiveStripe"
+        activeStripe.Size = UDim2.new(0, 2, 1, -6)
+        activeStripe.Position = UDim2.fromOffset(0, 3)
+        activeStripe.BackgroundColor3 = resolveSemanticColor("gold", "F5B82E")
+        activeStripe.BorderSizePixel = 0
+        activeStripe.Visible = false
+        activeStripe.Parent = row
 
         local divider = Instance.new("Frame")
         divider.Name = "Divider"
@@ -2790,11 +2831,11 @@ local function buildMetricTable(box, opts)
         divider.Parent = row
 
         local topH = (rowHeight >= 26) and 13 or math.max(12, rowHeight - 4)
-        local topY = (rowHeight >= 26) and 1 or math.floor((rowHeight - topH) / 2)
+        local topY = (rowHeight >= 26) and 2 or math.floor((rowHeight - topH) / 2)
 
         local leftLbl = Instance.new("TextLabel")
-        leftLbl.Size = UDim2.new(0.24, -2, 0, topH)
-        leftLbl.Position = UDim2.fromOffset(0, topY)
+        leftLbl.Size = UDim2.new(0.24, -4, 0, topH)
+        leftLbl.Position = UDim2.fromOffset(5, topY)
         leftLbl.BackgroundTransparency = 1
         leftLbl.FontFace = boldFont
         leftLbl.TextSize = 10
@@ -2806,8 +2847,8 @@ local function buildMetricTable(box, opts)
         leftLbl.Parent = row
 
         local midLbl = Instance.new("TextLabel")
-        midLbl.Size = UDim2.new(0.46, -4, 0, topH)
-        midLbl.Position = UDim2.new(0.24, 2, 0, topY)
+        midLbl.Size = UDim2.new(0.46, -6, 0, topH)
+        midLbl.Position = UDim2.new(0.24, 3, 0, topY)
         midLbl.BackgroundTransparency = 1
         midLbl.FontFace = medFont
         midLbl.TextSize = 10
@@ -2819,7 +2860,7 @@ local function buildMetricTable(box, opts)
         midLbl.Parent = row
 
         local rightLbl = Instance.new("TextLabel")
-        rightLbl.Size = UDim2.new(0.30, 0, 0, topH)
+        rightLbl.Size = UDim2.new(0.30, -2, 0, topH)
         rightLbl.Position = UDim2.new(0.70, 0, 0, topY)
         rightLbl.BackgroundTransparency = 1
         rightLbl.FontFace = medFont
@@ -2832,8 +2873,8 @@ local function buildMetricTable(box, opts)
         rightLbl.Parent = row
 
         local subLbl = Instance.new("TextLabel")
-        subLbl.Size = UDim2.new(1, 0, 0, 10)
-        subLbl.Position = UDim2.fromOffset(0, topY + topH)
+        subLbl.Size = UDim2.new(1, -6, 0, 10)
+        subLbl.Position = UDim2.fromOffset(5, topY + topH)
         subLbl.BackgroundTransparency = 1
         subLbl.FontFace = medFont
         subLbl.TextSize = 9
@@ -2847,8 +2888,8 @@ local function buildMetricTable(box, opts)
 
         local barTrack = Instance.new("Frame")
         barTrack.Name = "BarTrack"
-        barTrack.Size = UDim2.new(1, 0, 0, 3)
-        barTrack.Position = UDim2.new(0, 0, 1, -4)
+        barTrack.Size = UDim2.new(1, -6, 0, 3)
+        barTrack.Position = UDim2.new(0, 5, 1, -4)
         barTrack.BackgroundColor3 = Color3.fromHex("1E2433")
         barTrack.BorderSizePixel = 0
         barTrack.Visible = false
@@ -2869,8 +2910,26 @@ local function buildMetricTable(box, opts)
         fillCorner.CornerRadius = UDim.new(1, 0)
         fillCorner.Parent = barFill
 
+        table.insert(conns, row.MouseEnter:Connect(function()
+            if type(rowCallbacks[i]) == "function" then
+                row.BackgroundColor3 = Color3.fromHex("1A1D27")
+                row.BackgroundTransparency = 0
+            end
+        end))
+        table.insert(conns, row.MouseLeave:Connect(function()
+            row.BackgroundTransparency = 1
+        end))
+        table.insert(conns, row.MouseButton1Click:Connect(function()
+            elevateIdentity()
+            local cb = rowCallbacks[i]
+            if type(cb) == "function" then
+                pcall(cb)
+            end
+        end))
+
         rowSlots[i] = {
             frame = row,
+            stripe = activeStripe,
             divider = divider,
             left = leftLbl,
             mid = midLbl,
@@ -2892,6 +2951,7 @@ local function buildMetricTable(box, opts)
         for i = 1, maxRows do
             local r = list[i]
             if type(r) == "table" then
+                rowCallbacks[i] = r.onTap
                 sigParts[i] = table.concat({
                     tostring(r.left or ""),
                     tostring(r.mid or ""),
@@ -2899,8 +2959,10 @@ local function buildMetricTable(box, opts)
                     tostring(r.sub or ""),
                     tostring(r.pct or ""),
                     tostring(r.color or ""),
+                    r.active == true and "1" or "0",
                 }, "|")
             else
+                rowCallbacks[i] = nil
                 sigParts[i] = ""
             end
         end
@@ -2927,6 +2989,8 @@ local function buildMetricTable(box, opts)
                     local hasSub = (rowHeight >= 26) and subStr ~= ""
                     slot.sub.Text = subStr
                     slot.sub.Visible = hasSub
+                    slot.stripe.Visible = (r.active == true)
+                    slot.stripe.BackgroundColor3 = hasColor and col or resolveSemanticColor("gold", "F5B82E")
                     local rawPct = tonumber(r.pct)
                     local validPct = showBars and type(rawPct) == "number" and rawPct == rawPct and math.abs(rawPct) ~= math.huge
                     if validPct then
@@ -2953,6 +3017,314 @@ local function buildMetricTable(box, opts)
         end)
     end
     function ctrl:destroy()
+        for _, conn in ipairs(conns) do
+            pcall(function()
+                conn:Disconnect()
+            end)
+        end
+        conns = {}
+        rowCallbacks = {}
+        elevateIdentity()
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
+local function buildSegmentedTabs(box, items, opts)
+    opts = type(opts) == "table" and opts or {}
+    local list = type(items) == "table" and items or {}
+    local count = math.clamp(#list, 1, 6)
+    local barHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.height, 24)), 20, 34)
+    local gapPx = math.clamp(math.floor(sanitizeFiniteNumber(opts.gap, 3)), 2, 8)
+    local onSelect = opts.onSelect
+    local activeId = opts.activeId or (type(list[1]) == "table" and list[1].id or nil)
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, "VIEW: " .. tostring(activeId or "--"))
+        local ctrl = {}
+        function ctrl:setActive(id)
+            activeId = id
+            setFallbackLabelText(lbl, "VIEW: " .. tostring(activeId or "--"))
+        end
+        function ctrl:getActive()
+            return activeId
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    elevateIdentity()
+    local root = Instance.new("Frame")
+    root.Name = "GenesisSegmentedTabs"
+    root.Size = UDim2.new(1, 0, 0, barHeight)
+    root.BackgroundColor3 = Color3.fromHex("0E1017")
+    root.BorderSizePixel = 0
+    root.ClipsDescendants = true
+    root.Parent = container
+
+    local rc = Instance.new("UICorner")
+    rc.CornerRadius = UDim.new(0, 5)
+    rc.Parent = root
+
+    local rs = Instance.new("UIStroke")
+    rs.Color = Color3.fromHex("222633")
+    rs.Thickness = 1
+    rs.Parent = root
+
+    local rPad = Instance.new("UIPadding")
+    rPad.PaddingLeft = UDim.new(0, 2)
+    rPad.PaddingRight = UDim.new(0, 2)
+    rPad.PaddingTop = UDim.new(0, 2)
+    rPad.PaddingBottom = UDim.new(0, 2)
+    rPad.Parent = root
+
+    local slots = table.create(count)
+    local conns = {}
+    local boldFont = Font.fromEnum(Enum.Font.GothamBold)
+    local frac = 1 / count
+    local padRight = math.floor(((count - 1) * gapPx) / count)
+
+    local function paintActive()
+        local gold = resolveSemanticColor("gold", "F5B82E")
+        for i = 1, count do
+            local slot = slots[i]
+            local isAct = (slot.id == activeId)
+            slot.btn.BackgroundColor3 = isAct and Color3.fromHex("1C2232") or Color3.fromHex("0E1017")
+            slot.btn.BackgroundTransparency = isAct and 0 or 1
+            slot.btn.TextColor3 = isAct and gold or Color3.fromHex("94A3B8")
+            slot.stroke.Color = isAct and gold or Color3.fromHex("252B3B")
+            slot.stroke.Transparency = isAct and 0.15 or 1
+        end
+    end
+
+    for i = 1, count do
+        local spec = type(list[i]) == "table" and list[i] or { id = tostring(i), label = tostring(i) }
+        local segId = spec.id
+        local btn = Instance.new("TextButton")
+        btn.Name = "Seg_" .. tostring(segId)
+        btn.Size = UDim2.new(frac, -padRight, 1, 0)
+        btn.Position = UDim2.new((i - 1) * frac, (i - 1) * (gapPx - padRight), 0, 0)
+        btn.BackgroundColor3 = Color3.fromHex("0E1017")
+        btn.BackgroundTransparency = 1
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.FontFace = boldFont
+        btn.TextSize = 9
+        btn.TextColor3 = Color3.fromHex("94A3B8")
+        btn.TextTruncate = Enum.TextTruncate.AtEnd
+        btn.TextWrapped = false
+        btn.Text = tostring(spec.label or segId)
+        btn.Parent = root
+
+        local bc = Instance.new("UICorner")
+        bc.CornerRadius = UDim.new(0, 4)
+        bc.Parent = btn
+
+        local bs = Instance.new("UIStroke")
+        bs.Color = Color3.fromHex("252B3B")
+        bs.Thickness = 1
+        bs.Transparency = 1
+        bs.Parent = btn
+
+        table.insert(conns, btn.MouseButton1Click:Connect(function()
+            elevateIdentity()
+            if activeId ~= segId then
+                activeId = segId
+                paintActive()
+            end
+            if type(onSelect) == "function" then
+                pcall(onSelect, segId)
+            end
+        end))
+
+        slots[i] = { id = segId, btn = btn, stroke = bs }
+    end
+
+    paintActive()
+    resizeGroupContainer(box)
+    local ctrl = {}
+    function ctrl:setActive(id)
+        if activeId == id then
+            return
+        end
+        activeId = id
+        elevateIdentity()
+        pcall(paintActive)
+    end
+    function ctrl:getActive()
+        return activeId
+    end
+    function ctrl:destroy()
+        for _, conn in ipairs(conns) do
+            pcall(function()
+                conn:Disconnect()
+            end)
+        end
+        conns = {}
+        elevateIdentity()
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
+local function buildPipelineBar(box, opts)
+    opts = type(opts) == "table" and opts or {}
+    local maxStages = math.clamp(math.floor(sanitizeFiniteNumber(opts.maxStages, 4)), 1, 6)
+    local barHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.height, 24)), 20, 34)
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, "FLOW: Loading...")
+        local lastSig = ""
+        local ctrl = {}
+        function ctrl:setStages(stages)
+            local list = type(stages) == "table" and stages or {}
+            local parts = {}
+            local count = math.min(#list, maxStages)
+            for i = 1, count do
+                local st = list[i]
+                if type(st) == "table" then
+                    table.insert(parts, string.format("%s: %s", string.upper(tostring(st.tag or "")), tostring(st.value or "--")))
+                end
+            end
+            local text = (#parts > 0) and table.concat(parts, " > ") or "FLOW: Idle"
+            if text == lastSig then
+                return
+            end
+            lastSig = text
+            setFallbackLabelText(lbl, text)
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    elevateIdentity()
+    local root = Instance.new("Frame")
+    root.Name = "GenesisPipelineBar"
+    root.Size = UDim2.new(1, 0, 0, barHeight)
+    root.BackgroundColor3 = Color3.fromHex("0E1017")
+    root.BorderSizePixel = 0
+    root.ClipsDescendants = true
+    root.Parent = container
+
+    local rc = Instance.new("UICorner")
+    rc.CornerRadius = UDim.new(0, 5)
+    rc.Parent = root
+
+    local rs = Instance.new("UIStroke")
+    rs.Color = Color3.fromHex("222633")
+    rs.Thickness = 1
+    rs.Parent = root
+
+    local rPad = Instance.new("UIPadding")
+    rPad.PaddingLeft = UDim.new(0, 5)
+    rPad.PaddingRight = UDim.new(0, 5)
+    rPad.Parent = root
+
+    local layout = Instance.new("UIListLayout")
+    layout.FillDirection = Enum.FillDirection.Horizontal
+    layout.VerticalAlignment = Enum.VerticalAlignment.Center
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Padding = UDim.new(0, 2)
+    layout.Parent = root
+
+    local boldFont = Font.fromEnum(Enum.Font.GothamBold)
+    local chevW = 8
+    local stageSlots = table.create(maxStages)
+    local stagePct = 1 / maxStages
+    local chevDeduction = math.ceil(((maxStages - 1) * (chevW + 4)) / maxStages)
+
+    for i = 1, maxStages do
+        local stLbl = Instance.new("TextLabel")
+        stLbl.Name = "Stage_" .. tostring(i)
+        stLbl.Size = UDim2.new(stagePct, -chevDeduction, 1, 0)
+        stLbl.BackgroundTransparency = 1
+        stLbl.FontFace = boldFont
+        stLbl.TextSize = 9
+        stLbl.TextColor3 = Color3.fromHex("94A3B8")
+        stLbl.TextXAlignment = Enum.TextXAlignment.Center
+        stLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        stLbl.TextWrapped = false
+        stLbl.LayoutOrder = (i * 2) - 1
+        stLbl.Text = "--"
+        stLbl.Parent = root
+
+        local chev = nil
+        if i < maxStages then
+            chev = Instance.new("TextLabel")
+            chev.Name = "Chev_" .. tostring(i)
+            chev.Size = UDim2.new(0, chevW, 1, 0)
+            chev.BackgroundTransparency = 1
+            chev.FontFace = boldFont
+            chev.TextSize = 9
+            chev.TextColor3 = Color3.fromHex("475569")
+            chev.TextXAlignment = Enum.TextXAlignment.Center
+            chev.LayoutOrder = i * 2
+            chev.Text = ">"
+            chev.Parent = root
+        end
+
+        stageSlots[i] = { label = stLbl, chev = chev }
+    end
+
+    resizeGroupContainer(box)
+    local lastSig = "__init__"
+    local ctrl = {}
+    function ctrl:setStages(stages)
+        local list = type(stages) == "table" and stages or {}
+        local count = math.min(#list, maxStages)
+        local sigParts = table.create(maxStages)
+        for i = 1, maxStages do
+            local st = list[i]
+            if type(st) == "table" then
+                sigParts[i] = tostring(st.tag or "") .. "|" .. tostring(st.value or "") .. "|" .. tostring(st.color or "")
+            else
+                sigParts[i] = ""
+            end
+        end
+        local sig = table.concat(sigParts, ";")
+        if sig == lastSig then
+            return
+        end
+        lastSig = sig
+        elevateIdentity()
+        pcall(function()
+            for i = 1, maxStages do
+                local slot = stageSlots[i]
+                local st = list[i]
+                if type(st) == "table" then
+                    local col = resolveSemanticColor(st.color or "muted", "94A3B8")
+                    local tag = string.upper(tostring(st.tag or ""))
+                    local val = tostring(st.value or "--")
+                    slot.label.Text = (tag ~= "") and (tag .. ": " .. val) or val
+                    slot.label.TextColor3 = col
+                    slot.label.Visible = true
+                    if slot.chev then
+                        slot.chev.Visible = i < count
+                    end
+                else
+                    slot.label.Visible = false
+                    if slot.chev then
+                        slot.chev.Visible = false
+                    end
+                end
+            end
+        end)
+    end
+    function ctrl:destroy()
         elevateIdentity()
         pcall(function()
             if root and root.Parent then
@@ -2965,6 +3337,227 @@ local function buildMetricTable(box, opts)
 end
 
 -- ================= TACTICAL MINI-HUD BAR =================
+local function attachMiniHudDrawer(bar, content, actionsFrame, barSizeLimit, getMaxW, conns, pill)
+    local COLLAPSED_H = 44
+    local DRAWER_H = 114
+    local expanded = false
+
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = "DrawerToggleBtn"
+    toggleBtn.Size = UDim2.fromOffset(22, 30)
+    toggleBtn.BackgroundColor3 = Color3.fromHex("161923")
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.AutoButtonColor = false
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 10
+    toggleBtn.TextColor3 = Color3.fromHex("F5B82E")
+    toggleBtn.Text = "v"
+    toggleBtn.LayoutOrder = 5
+    toggleBtn.Parent = content
+
+    local tCorner = Instance.new("UICorner")
+    tCorner.CornerRadius = UDim.new(0, 5)
+    tCorner.Parent = toggleBtn
+
+    local tStroke = Instance.new("UIStroke")
+    tStroke.Color = Color3.fromHex("252B3B")
+    tStroke.Thickness = 1
+    tStroke.Parent = toggleBtn
+
+    local drawer = Instance.new("Frame")
+    drawer.Name = "MiniHudDrawer"
+    drawer.Size = UDim2.new(1, 0, 0, DRAWER_H)
+    drawer.Position = UDim2.fromOffset(0, COLLAPSED_H)
+    drawer.BackgroundColor3 = Color3.fromHex("0E1017")
+    drawer.BorderSizePixel = 0
+    drawer.ClipsDescendants = true
+    drawer.Visible = false
+    drawer.Parent = bar
+
+    local topBorder = Instance.new("Frame")
+    topBorder.Size = UDim2.new(1, 0, 0, 1)
+    topBorder.BackgroundColor3 = Color3.fromHex("222633")
+    topBorder.BorderSizePixel = 0
+    topBorder.Parent = drawer
+
+    local dPad = Instance.new("UIPadding")
+    dPad.PaddingLeft = UDim.new(0, 10)
+    dPad.PaddingRight = UDim.new(0, 10)
+    dPad.PaddingTop = UDim.new(0, 6)
+    dPad.PaddingBottom = UDim.new(0, 6)
+    dPad.Parent = drawer
+
+    local boldFont = Font.fromEnum(Enum.Font.GothamBold)
+    local medFont = Font.fromEnum(DEFAULT_FONT_ENUM)
+
+    local goalLbl = Instance.new("TextLabel")
+    goalLbl.Size = UDim2.new(1, 0, 0, 13)
+    goalLbl.Position = UDim2.fromOffset(0, 0)
+    goalLbl.BackgroundTransparency = 1
+    goalLbl.FontFace = boldFont
+    goalLbl.TextSize = 10
+    goalLbl.TextColor3 = Color3.fromHex("F5B82E")
+    goalLbl.TextXAlignment = Enum.TextXAlignment.Left
+    goalLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    goalLbl.Text = "Goal: --"
+    goalLbl.Parent = drawer
+
+    local dTrack = Instance.new("Frame")
+    dTrack.Size = UDim2.new(1, 0, 0, 3)
+    dTrack.Position = UDim2.fromOffset(0, 15)
+    dTrack.BackgroundColor3 = Color3.fromHex("1E2433")
+    dTrack.BorderSizePixel = 0
+    dTrack.Parent = drawer
+    local dFill = Instance.new("Frame")
+    dFill.Size = UDim2.new(0, 0, 1, 0)
+    dFill.BackgroundColor3 = Color3.fromHex("F5B82E")
+    dFill.BorderSizePixel = 0
+    dFill.Parent = dTrack
+
+    local kpiRow = Instance.new("Frame")
+    kpiRow.Size = UDim2.new(1, 0, 0, 14)
+    kpiRow.Position = UDim2.fromOffset(0, 21)
+    kpiRow.BackgroundTransparency = 1
+    kpiRow.Parent = drawer
+    local kpiLabels = table.create(3)
+    for k = 1, 3 do
+        local kl = Instance.new("TextLabel")
+        kl.Size = UDim2.new(1 / 3, -2, 1, 0)
+        kl.Position = UDim2.new((k - 1) / 3, 0, 0, 0)
+        kl.BackgroundTransparency = 1
+        kl.FontFace = medFont
+        kl.TextSize = 9
+        kl.TextColor3 = Color3.fromHex("CBD5E1")
+        kl.TextXAlignment = (k == 1) and Enum.TextXAlignment.Left or ((k == 3) and Enum.TextXAlignment.Right or Enum.TextXAlignment.Center)
+        kl.TextTruncate = Enum.TextTruncate.AtEnd
+        kl.Text = "--"
+        kl.Parent = kpiRow
+        kpiLabels[k] = kl
+    end
+
+    local pipeLbl = Instance.new("TextLabel")
+    pipeLbl.Size = UDim2.new(1, 0, 0, 12)
+    pipeLbl.Position = UDim2.fromOffset(0, 37)
+    pipeLbl.BackgroundTransparency = 1
+    pipeLbl.FontFace = medFont
+    pipeLbl.TextSize = 9
+    pipeLbl.TextColor3 = Color3.fromHex("94A3B8")
+    pipeLbl.TextXAlignment = Enum.TextXAlignment.Left
+    pipeLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    pipeLbl.Text = "SURV: -- > GOAL: --"
+    pipeLbl.Parent = drawer
+
+    local modeGrid = Instance.new("Frame")
+    modeGrid.Size = UDim2.new(1, 0, 0, 48)
+    modeGrid.Position = UDim2.fromOffset(0, 52)
+    modeGrid.BackgroundTransparency = 1
+    modeGrid.Parent = drawer
+
+    local modeSlots = table.create(4)
+    local modeCallbacks = table.create(4)
+    for m = 1, 4 do
+        local rowIdx = math.floor((m - 1) / 2)
+        local colIdx = (m - 1) % 2
+        local btn = Instance.new("TextButton")
+        btn.Name = "DrawerMode_" .. tostring(m)
+        btn.Size = UDim2.new(0.5, -2, 0, 22)
+        btn.Position = UDim2.new(colIdx * 0.5, colIdx * 2, 0, rowIdx * 26)
+        btn.BackgroundColor3 = Color3.fromHex("141821")
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.FontFace = boldFont
+        btn.TextSize = 9
+        btn.TextColor3 = Color3.fromHex("F1F5F9")
+        btn.TextTruncate = Enum.TextTruncate.AtEnd
+        btn.Text = ""
+        btn.Visible = false
+        btn.Parent = modeGrid
+
+        local mc = Instance.new("UICorner")
+        mc.CornerRadius = UDim.new(0, 4)
+        mc.Parent = btn
+        local ms = Instance.new("UIStroke")
+        ms.Color = Color3.fromHex("252B3B")
+        ms.Thickness = 1
+        ms.Parent = btn
+
+        table.insert(conns, btn.MouseButton1Click:Connect(function()
+            elevateIdentity()
+            local cb = modeCallbacks[m]
+            if type(cb) == "function" then
+                pcall(cb)
+            end
+        end))
+        modeSlots[m] = { button = btn, stroke = ms }
+    end
+
+    local function syncDrawerHeight()
+        local maxW = getMaxW()
+        local targetH = expanded and (COLLAPSED_H + DRAWER_H) or COLLAPSED_H
+        barSizeLimit.MaxSize = Vector2.new(maxW, targetH + 4)
+        bar.Size = UDim2.fromOffset(0, targetH)
+        drawer.Visible = expanded
+        toggleBtn.Text = expanded and "^" or "v"
+        content.Size = UDim2.new(0, 0, 0, COLLAPSED_H - 3)
+    end
+
+    table.insert(conns, toggleBtn.MouseButton1Click:Connect(function()
+        elevateIdentity()
+        expanded = not expanded
+        pcall(syncDrawerHeight)
+    end))
+
+    local lastDrawerSig = "__init__"
+    function pill:setDrawerModes(modes)
+        elevateIdentity()
+        pcall(function()
+            local list = type(modes) == "table" and modes or {}
+            for m = 1, 4 do
+                local spec = list[m]
+                local slot = modeSlots[m]
+                if type(spec) == "table" then
+                    slot.button.Text = tostring(spec.label or "Mode")
+                    slot.stroke.Color = spec.accent and resolveSemanticColor(spec.accent, "252B3B") or Color3.fromHex("252B3B")
+                    modeCallbacks[m] = spec.onClick
+                    slot.button.Visible = true
+                else
+                    slot.button.Visible = false
+                    modeCallbacks[m] = nil
+                end
+            end
+        end)
+    end
+
+    function pill:setDrawerData(data)
+        local d = type(data) == "table" and data or {}
+        local sig = table.concat({
+            tostring(d.goalText or ""),
+            tostring(d.progressPct or ""),
+            tostring(d.kpi1 or ""),
+            tostring(d.kpi2 or ""),
+            tostring(d.kpi3 or ""),
+            tostring(d.pipelineText or ""),
+        }, "|")
+        if sig == lastDrawerSig then
+            return
+        end
+        lastDrawerSig = sig
+        elevateIdentity()
+        pcall(function()
+            goalLbl.Text = tostring(d.goalText or "Goal: --")
+            local pNum = tonumber(d.progressPct)
+            local pct = (type(pNum) == "number" and pNum == pNum and math.abs(pNum) ~= math.huge) and math.clamp(pNum, 0, 100) or 0
+            dFill.Size = UDim2.new(pct / 100, 0, 1, 0)
+            kpiLabels[1].Text = tostring(d.kpi1 or "--")
+            kpiLabels[2].Text = tostring(d.kpi2 or "--")
+            kpiLabels[3].Text = tostring(d.kpi3 or "--")
+            pipeLbl.Text = tostring(d.pipelineText or "")
+        end)
+    end
+
+    return syncDrawerHeight
+end
+
 local function buildMiniHudPill(hub, text, _icon)
     local parentGui = CoreGui
     if type(gethui) == "function" then
@@ -3003,12 +3596,14 @@ local function buildMiniHudPill(hub, text, _icon)
 
     local barSizeLimit = Instance.new("UISizeConstraint")
     barSizeLimit.MinSize = Vector2.new(180, 44)
-    local function updateMiniHudMaxWidth()
+    local function getMiniHudMaxW()
         local ws = game:GetService("Workspace")
         local cam = ws and ws.CurrentCamera
         local vpX = (cam and cam.ViewportSize and cam.ViewportSize.X) or 960
-        local maxW = math.max(260, math.floor(vpX - 24))
-        barSizeLimit.MaxSize = Vector2.new(maxW, 48)
+        return math.max(260, math.floor(vpX - 24))
+    end
+    local function updateMiniHudMaxWidth()
+        barSizeLimit.MaxSize = Vector2.new(getMiniHudMaxW(), math.max(48, barSizeLimit.MaxSize.Y))
     end
     updateMiniHudMaxWidth()
     barSizeLimit.Parent = bar
@@ -3269,6 +3864,8 @@ local function buildMiniHudPill(hub, text, _icon)
         raw = bar,
         screenGui = gui,
     }
+    local syncDrawerHeight = attachMiniHudDrawer(bar, content, actionsFrame, barSizeLimit, getMiniHudMaxW, conns, pill)
+    syncDrawerHeight()
     function pill:setText(line1, line2)
         elevateIdentity()
         pcall(function()
@@ -4838,6 +5435,11 @@ local function makeFallbackHub(fallbackGui, Library)
             end,
             setRows = function()
             end,
+            getActive = function()
+                return nil
+            end,
+            setStages = function()
+            end,
             destroy = function()
             end,
         }
@@ -4906,6 +5508,12 @@ local function makeFallbackHub(fallbackGui, Library)
             return noopWidget()
         end,
         addMetricTable = function()
+            return noopWidget()
+        end,
+        addSegmentedTabs = function()
+            return noopWidget()
+        end,
+        addPipelineBar = function()
             return noopWidget()
         end,
         addDropdown = function()
@@ -5492,6 +6100,20 @@ function UIHub.create(opts)
     function hub:addMetricTable(box, tableOpts)
         self:ensureIdentity()
         local ctrl = buildMetricTable(box, tableOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addSegmentedTabs(box, items, segOpts)
+        self:ensureIdentity()
+        local ctrl = buildSegmentedTabs(box, items, segOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addPipelineBar(box, pipeOpts)
+        self:ensureIdentity()
+        local ctrl = buildPipelineBar(box, pipeOpts)
         table.insert(self._widgets, ctrl)
         return ctrl
     end
