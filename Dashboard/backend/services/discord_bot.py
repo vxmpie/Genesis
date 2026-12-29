@@ -22,6 +22,7 @@ from backend.core.events import add_event
 from backend.services.discord_charts import (
     render_pc_telemetry_chart_png,
     render_spts_growth_chart_png,
+    resolve_spts_growth_stat,
 )
 from backend.services.discord_notifier import (
     DISCORD_API_BASE,
@@ -36,6 +37,7 @@ from backend.services.discord_roblox import (
     get_live_spts_snapshot,
     get_live_warnetopia_snapshot,
     get_spts_growth_history_adb,
+    get_spts_last_death_adb,
     inject_delta_key_adb,
     reset_delta_key_timer_adb,
     send_spts_remote_command_adb,
@@ -125,7 +127,7 @@ _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STATION_STATE_PATH = DISCORD_DATA_DIR / "station.json"
 COMMANDS_REGISTRY_PATH = DISCORD_DATA_DIR / "commands.json"
 NOTES_PATH = DISCORD_DATA_DIR / "notes.json"
-USER_AGENT = "Genesis-Gamer-Hub/5.2"
+USER_AGENT = "Genesis-Gamer-Hub/5.3"
 
 HUD_CHANNEL_PREFIXES = HUD_V5_PREFIXES
 EPHEMERAL_FLAG = 64
@@ -2261,13 +2263,18 @@ async def _execute_command_action(
     if action == "spts_chart":
         raw_entries = await asyncio.to_thread(get_spts_growth_history_adb)
         entries = _filter_growth_entries_24h(raw_entries)
-        png_bytes = await asyncio.to_thread(render_spts_growth_chart_png, entries, "tp", "SPTS GROWTH (24H)")
-        fname = f"spts_growth_{int(time.time())}.png"
+        snap = await asyncio.to_thread(get_live_spts_snapshot)
+        active_stat = snap.get("active_stat") if isinstance(snap, dict) and snap.get("online") else None
+        resolved_stat = resolve_spts_growth_stat(entries, "auto", active_stat)
+        png_bytes = await asyncio.to_thread(
+            render_spts_growth_chart_png, entries, "auto", "SPTS GROWTH (24H)", active_stat
+        )
+        fname = f"spts_growth_{resolved_stat}_{int(time.time())}.png"
         return {
             "embeds": [
                 {
-                    "title": f"{UI_ICONS['chart']} {tr(lang, 'SPTS 24h Growth Chart', 'กราฟการเติบโต SPTS (24 ชม.)')}",
-                    "description": f"Samples loaded: `{len(entries)}`",
+                    "title": f"{UI_ICONS['chart']} {tr(lang, f'SPTS 24h Growth Chart ({resolved_stat.upper()})', f'กราฟการเติบโต SPTS 24 ชม. ({resolved_stat.upper()})')}",
+                    "description": f"Stat: `{resolved_stat.upper()}` | Samples loaded: `{len(entries)}`",
                     "color": 0xF5B82E,
                     "image": {"url": f"attachment://{fname}"},
                     "timestamp": _utc_iso_now(),
@@ -3009,6 +3016,139 @@ async def _execute_command_action(
 
 
 # --- SPTS Live Milestone & Opportunity Push Alerts ---
+_REP_TIER_NAMES: tuple[str, ...] = ("Protector", "Guardian", "Hero", "Superhero", "Legend")
+_IGNORED_ZONE_TOKENS: tuple[str, ...] = ("None", "Idle", "Sky Perch", "SafeZone", "Regen", "Open Air")
+_ZONE_ALERT_COOLDOWN_SEC = 120.0
+
+
+def _is_ignored_training_zone(zone: str) -> bool:
+    z = str(zone or "").strip()
+    if not z or z == "-":
+        return True
+    z_low = z.lower()
+    return any(tok.lower() in z_low for tok in _IGNORED_ZONE_TOKENS)
+
+
+def evaluate_spts_milestone_alerts(
+    prev_state: dict,
+    snap: dict,
+    now_ts: float | None = None,
+    fetch_last_death: Callable[[], dict | None] | None = None,
+) -> tuple[list[dict], dict]:
+    prev = dict(prev_state) if isinstance(prev_state, dict) else {}
+    if not isinstance(snap, dict) or not snap.get("online"):
+        return [], prev
+
+    now = float(now_ts if now_ts is not None else time.time())
+    cur_deaths = int(snap.get("deaths", 0) or 0)
+    cur_zone = str(snap.get("zone") or "").strip()
+    cur_stat = str(snap.get("active_stat") or "").strip().upper()
+    cur_rep_tier = int(snap.get("rep_tier", 0) or 0)
+    cur_rep_bonus = int(snap.get("rep_bonus_pct", 0) or 0)
+    cur_mode = str(snap.get("mode") or "").strip()
+
+    if not prev.get("initialized"):
+        return [], {
+            "initialized": True,
+            "deaths": cur_deaths,
+            "zone": cur_zone,
+            "active_stat": cur_stat,
+            "rep_tier": cur_rep_tier,
+            "last_zone_alert_ts": 0.0,
+        }
+
+    next_state = {
+        "initialized": True,
+        "deaths": cur_deaths,
+        "zone": cur_zone,
+        "active_stat": cur_stat,
+        "rep_tier": cur_rep_tier,
+        "last_zone_alert_ts": float(prev.get("last_zone_alert_ts", 0.0) or 0.0),
+    }
+    emitted: list[dict] = []
+
+    prev_deaths = int(prev.get("deaths", 0) or 0)
+    if cur_deaths > prev_deaths:
+        raw_report = snap.get("last_death_report")
+        report: dict | None = raw_report if isinstance(raw_report, dict) and raw_report else None
+        if report is None and callable(fetch_last_death):
+            try:
+                fetched = fetch_last_death()
+                if isinstance(fetched, dict) and fetched:
+                    report = fetched
+            except Exception:
+                report = None
+
+        cause_txt = ""
+        if isinstance(report, dict):
+            defeats = report.get("recentDefeats")
+            if isinstance(defeats, list) and defeats and isinstance(defeats[0], dict):
+                d0 = defeats[0]
+                who = str(d0.get("name") or d0.get("cause") or "Unknown").strip()
+                lost = d0.get("aliveLostMin")
+                cause_txt = f"Cause/Attacker: `{who}`" + (f" (Alive lost: `{lost}m`)" if lost not in (None, "", 0) else "")
+            elif str(report.get("lastDodgeReason") or "").strip() not in ("", "None"):
+                cause_txt = f"Last Dodge Reason: `{str(report.get('lastDodgeReason')).strip()}`"
+            else:
+                r_doing = str(report.get("doing") or snap.get("doing") or "-").strip()
+                r_zone = str(report.get("currentZone") or cur_zone or "-").strip()
+                cause_txt = f"Activity: `{r_doing}` @ `{r_zone}`"
+        else:
+            cause_txt = f"Activity: `{str(snap.get('doing') or '-').strip()}` @ `{cur_zone or '-'}`"
+
+        emitted.append(
+            {
+                "kind": "death_forensics",
+                "severity": "critical",
+                "title": "SPTS Death Forensics",
+                "description": (
+                    f"Deaths increased: `{prev_deaths}` -> **`{cur_deaths}`**\n"
+                    f"{cause_txt}"
+                ),
+            }
+        )
+
+    prev_zone = str(prev.get("zone") or "").strip()
+    prev_stat = str(prev.get("active_stat") or "").strip().upper()
+    if (
+        cur_mode.startswith("Train")
+        and cur_stat
+        and cur_stat == prev_stat
+        and cur_zone != prev_zone
+        and not _is_ignored_training_zone(cur_zone)
+        and not _is_ignored_training_zone(prev_zone)
+        and (now - next_state["last_zone_alert_ts"]) >= _ZONE_ALERT_COOLDOWN_SEC
+    ):
+        next_state["last_zone_alert_ts"] = now
+        emitted.append(
+            {
+                "kind": "tier_unlock",
+                "severity": "info",
+                "title": "SPTS Training Zone / Tier Switch",
+                "description": f"Stat `{cur_stat}` moved `{prev_zone}` -> **`{cur_zone}`**.",
+            }
+        )
+
+    prev_rep_tier = int(prev.get("rep_tier", 0) or 0)
+    if cur_rep_tier > prev_rep_tier:
+        tier_name = (
+            _REP_TIER_NAMES[cur_rep_tier - 1]
+            if 1 <= cur_rep_tier <= len(_REP_TIER_NAMES)
+            else f"Tier {cur_rep_tier}"
+        )
+        bonus_txt = f" (`+{cur_rep_bonus}% Tokens/min`)" if cur_rep_bonus > 0 else ""
+        emitted.append(
+            {
+                "kind": "hero_rep_tier",
+                "severity": "info",
+                "title": "SPTS Hero Rep Tier-Up",
+                "description": f"Promoted from Tier `{prev_rep_tier}` to **`{tier_name}`** (Tier {cur_rep_tier}){bonus_txt}.",
+            }
+        )
+
+    return emitted, next_state
+
+
 async def check_and_dispatch_spts_milestones(
     bot_token: str | None = None,
     spts_snap: dict | None = None,
@@ -3041,6 +3181,8 @@ async def check_and_dispatch_spts_milestones(
             "place_version": cur_place_ver,
             "watchdog_status": cur_wd,
         }
+        _, seeded_v53 = evaluate_spts_milestone_alerts({}, snap)
+        state["spts_v53_alert_state"] = seeded_v53
         save_station_state(state)
         return []
 
@@ -3140,6 +3282,38 @@ async def check_and_dispatch_spts_milestones(
         "place_version": cur_place_ver,
         "watchdog_status": cur_wd,
     }
+
+    prev_v53 = state.get("spts_v53_alert_state")
+    prev_v53_dict = prev_v53 if isinstance(prev_v53, dict) else {}
+    death_fallback: dict | None = None
+    if (
+        prev_v53_dict.get("initialized")
+        and int(snap.get("deaths", 0) or 0) > int(prev_v53_dict.get("deaths", 0) or 0)
+        and not (isinstance(snap.get("last_death_report"), dict) and snap.get("last_death_report"))
+    ):
+        death_fallback = await asyncio.to_thread(get_spts_last_death_adb)
+
+    v53_alerts, next_v53 = evaluate_spts_milestone_alerts(
+        prev_v53_dict,
+        snap,
+        fetch_last_death=(lambda: death_fallback) if death_fallback is not None else None,
+    )
+    state["spts_v53_alert_state"] = next_v53
+    for a in v53_alerts:
+        icon_key = "siren" if a["severity"] == "critical" else ("crown" if a["kind"] == "hero_rep_tier" else "bolt")
+        color_val = 0xEF4444 if a["severity"] == "critical" else (0xF59E0B if a["kind"] == "hero_rep_tier" else 0x06B6D4)
+        alerts.append(
+            (
+                a["kind"],
+                a["severity"],
+                {
+                    "title": f"{UI_ICONS[icon_key]} {a['title']}",
+                    "description": a["description"],
+                    "color": color_val,
+                    "timestamp": _utc_iso_now(),
+                },
+            )
+        )
     save_station_state(state)
 
     if not alerts:
@@ -3922,15 +4096,18 @@ class DiscordBotService:
                     if token and roblox_alerts_cid and state.get("last_midnight_recap_date") != today_str:
                         raw_entries = await asyncio.to_thread(get_spts_growth_history_adb)
                         entries = _filter_growth_entries_24h(raw_entries)
+                        snap = await asyncio.to_thread(get_live_spts_snapshot)
+                        active_stat = snap.get("active_stat") if isinstance(snap, dict) and snap.get("online") else None
+                        resolved_stat = resolve_spts_growth_stat(entries, "auto", active_stat)
                         png_bytes = await asyncio.to_thread(
-                            render_spts_growth_chart_png, entries, "tp", f"SPTS 24H RECAP ({today_str})"
+                            render_spts_growth_chart_png, entries, "auto", f"SPTS 24H RECAP ({today_str})", active_stat
                         )
-                        fname = f"spts_recap_{today_str}.png"
+                        fname = f"spts_recap_{resolved_stat}_{today_str}.png"
                         payload = {
                             "embeds": [
                                 {
-                                    "title": f"{UI_ICONS['chart']} Midnight 24h SPTS Growth Recap ({today_str})",
-                                    "description": f"Daily snapshot generated from `{len(entries)}` growth history entries.",
+                                    "title": f"{UI_ICONS['chart']} Midnight 24h SPTS Growth Recap ({today_str} | {resolved_stat.upper()})",
+                                    "description": f"Stat: `{resolved_stat.upper()}` | Daily snapshot generated from `{len(entries)}` growth history entries.",
                                     "color": 0xF5B82E,
                                     "image": {"url": f"attachment://{fname}"},
                                     "timestamp": _utc_iso_now(),

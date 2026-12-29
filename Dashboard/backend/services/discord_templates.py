@@ -1,7 +1,8 @@
+import math
 import socket
 from datetime import datetime, timezone
 
-from backend.services.discord_roblox import build_ansi_bar, format_remaining_short
+from backend.services.discord_roblox import build_ansi_bar, format_pct, format_remaining_short
 from backend.services.intel_feeds import (
     VALID_FEED_CATEGORIES,
     lang_button_label,
@@ -71,7 +72,7 @@ UI_ICONS: dict[str, str] = {
 _DOT_SEP = "\u30fb"
 _MID_DOT = "\u00b7"
 
-# --- Casual Gamer Hub v5.2 Topology & Theme Constants ---
+# --- Casual Gamer Hub v5.3 Topology & Theme Constants ---
 TOPOLOGY_VERSION = 7
 GUILD_HUB_NAME = "Genesis Gamer Hub"
 BOT_HUB_NICK = "Genesis Core"
@@ -344,7 +345,7 @@ def build_welcome_hub_payload(
 
     ansi_header = _ansi_block(
         [
-            f"\x1b[36m{preset['guild_name'].upper()} v5.2\x1b[0m  |  \x1b[32mSTATUS: ONLINE\x1b[0m",
+            f"\x1b[36m{preset['guild_name'].upper()} v5.3\x1b[0m  |  \x1b[32mSTATUS: ONLINE\x1b[0m",
             f"Theme : {preset['label']} ({preset['key']}) | Ephemeral-First Controls",
             "Bots  : Genesis Core (Telemetry/ADB) + Jockie Music (Audio)",
         ]
@@ -352,7 +353,7 @@ def build_welcome_hub_payload(
 
     guild_label = str(preset["guild_name"])
     embed = {
-        "title": f"{UI_ICONS['wave']} {tr(mode, f'{guild_label.upper()} v5.2', f'ยินดีต้อนรับสู่ {guild_label} v5.2')}",
+        "title": f"{UI_ICONS['wave']} {tr(mode, f'{guild_label.upper()} v5.3', f'ยินดีต้อนรับสู่ {guild_label} v5.3')}",
         "description": (
             ansi_header
             + "\n"
@@ -387,7 +388,7 @@ def build_welcome_hub_payload(
                 "inline": False,
             },
         ],
-        "footer": {"text": f"{preset['guild_name']} | v5.2 (Topology v{TOPOLOGY_VERSION}) | Theme: {preset['key']} | Lang: {mode.upper()}"},
+        "footer": {"text": f"{preset['guild_name']} | v5.3 (Topology v{TOPOLOGY_VERSION}) | Theme: {preset['key']} | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
 
@@ -457,7 +458,7 @@ def build_command_guide_payload(
         ),
         "color": 0x06B6D4,
         "fields": directory_fields[:25],
-        "footer": {"text": f"Slash Commands: {len(slash_commands)} | v5.2 (Topology v{TOPOLOGY_VERSION}) | Lang: {mode.upper()}"},
+        "footer": {"text": f"Slash Commands: {len(slash_commands)} | v5.3 (Topology v{TOPOLOGY_VERSION}) | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
 
@@ -546,11 +547,19 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
         status_pill = f"{UI_ICONS['yellow']} UPDATE GUARD"
         color = 0xF59E0B
 
+    next_rank = s.get("next_rank") if isinstance(s.get("next_rank"), dict) else {}
+    hero_opp = s.get("hero_opp") if isinstance(s.get("hero_opp"), dict) else {}
+    eff = s.get("efficiency") if isinstance(s.get("efficiency"), dict) else {}
+    eff_ratio = eff.get("ratio_pct")
+    eff_suffix = ""
+    if isinstance(eff_ratio, (int, float)) and not isinstance(eff_ratio, bool) and math.isfinite(eff_ratio) and eff_ratio > 0:
+        eff_suffix = f"  |  EFF {eff_ratio:.1f}%"
+
     flight_lines = [
         f"LINK : {status_ansi}  |  VER: {s.get('version', 'offline')}  |  WD: {wd_color}{wd_status}\x1b[0m",
         f"RANK : \x1b[36m{s.get('rank', 'Offline')}\x1b[0m  |  MODE: {s.get('mode', 'Idle')}",
         f"ZONE : {s.get('zone', '-')}  |  ACT : {s.get('doing', '-')}",
-        f"PERF : {s.get('fps', 0)} FPS  |  RAM {s.get('ram_mb', 0)} MB  |  REM {s.get('remotes_min', 0)}/m",
+        f"PERF : {s.get('fps', 0)} FPS  |  RAM {s.get('ram_mb', 0)} MB  |  REM {s.get('remotes_min', 0)}/m{eff_suffix}",
         f"QUEST: {bar}",
     ]
 
@@ -567,6 +576,42 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
     x2_owned = bool(s.get("x2_owned"))
     x2_shortfall = int(s.get("x2_shortfall", 0) or 0)
     x2_badge = "OWNED" if x2_owned else (f"NEED {x2_shortfall}" if x2_shortfall > 0 else "READY")
+
+    quest_bp_lines = [
+        f"Quest: `{s.get('active_quest', 'None')}` | ETA: `{s.get('eta_text', '-')}`",
+        f"Next BP: `{s.get('next_bp', '-')}`",
+    ]
+    nr_nick = str(next_rank.get("nickname") or "").strip()
+    nr_req_min = int(next_rank.get("alive_req_min", 0) or 0)
+    if nr_nick and nr_req_min > 0:
+        nr_rem_min = int(next_rank.get("alive_rem_min", 0) or 0)
+        nr_pct_str = format_pct(next_rank.get("alive_pct", 0.0))
+        if nr_rem_min <= 0:
+            quest_bp_lines.append(f"Next Rank: `{nr_nick}` ({nr_pct_str} | Alive `READY`)")
+        else:
+            rem_txt = format_remaining_short(nr_rem_min * 60)
+            quest_bp_lines.append(f"Next Rank: `{nr_nick}` ({nr_pct_str} | Alive `{rem_txt}` left)")
+
+    badges_lines = [
+        f"Guardian: `M1 {s.get('guardian_m1', 'Off')}` / `M2 {s.get('guardian_m2', 'Off')}`",
+        f"PowerSense: `{s.get('power_sense', 'Off')}` | Deaths: `{s.get('deaths', 0)}`",
+        f"TimeCoins: `{s.get('time_coins', '0')}` (x2: `{x2_badge}`)",
+    ]
+    ho_state = str(hero_opp.get("state") or "").strip().upper()
+    if ho_state:
+        if ho_state == "STANDBY_RANK":
+            wait_rank = str(hero_opp.get("waiting_rank") or "").strip() or "Rank"
+            hero_badge = f"STANDBY (Wait {wait_rank})"
+        elif ho_state == "MAX_TIER":
+            hero_badge = f"LEGEND (+{int(hero_opp.get('bonus_pct', 0) or 0)}%)"
+        elif ho_state == "ARMED":
+            hero_badge = f"ARMED (T{int(hero_opp.get('tier', 0) or 0)}/{int(hero_opp.get('target_tier', 5) or 5)})"
+        elif ho_state == "ACTIVE":
+            hero_badge = "ACTIVE"
+        else:
+            hero_badge = "OFF"
+        badges_lines.append(f"Hero Opp: `{hero_badge}`")
+    badges_lines.append(f"Delta Key: {key_line}")
 
     embed = {
         "title": f"{UI_ICONS['swords']} {tr(mode, 'SPTS LIVE FLIGHT DECK', 'ข้อมูลสด SPTS จาก MuMu ADB')}",
@@ -592,10 +637,7 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
             },
             {
                 "name": tr(mode, "Quest & Breakpoint", "เควสต์และเป้าหมายถัดไป"),
-                "value": (
-                    f"Quest: `{s.get('active_quest', 'None')}` | ETA: `{s.get('eta_text', '-')}`\n"
-                    f"Next BP: `{s.get('next_bp', '-')}`"
-                ),
+                "value": "\n".join(quest_bp_lines)[:1020],
                 "inline": False,
             },
             {
@@ -605,12 +647,7 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
             },
             {
                 "name": tr(mode, "Badges & Safety", "สถานะเสริมและความปลอดภัย"),
-                "value": (
-                    f"Guardian: `M1 {s.get('guardian_m1', 'Off')}` / `M2 {s.get('guardian_m2', 'Off')}`\n"
-                    f"PowerSense: `{s.get('power_sense', 'Off')}` | Deaths: `{s.get('deaths', 0)}`\n"
-                    f"TimeCoins: `{s.get('time_coins', '0')}` (x2: `{x2_badge}`)\n"
-                    f"Delta Key: {key_line}"
-                ),
+                "value": "\n".join(badges_lines)[:1020],
                 "inline": True,
             },
         ],
@@ -889,7 +926,7 @@ def build_pc_console_payload(
                 "inline": False,
             },
         ],
-        "footer": {"text": f"{preset['guild_name']} | Ephemeral-First Console | v5.2 | Lang: {mode.upper()}"},
+        "footer": {"text": f"{preset['guild_name']} | Ephemeral-First Console | v5.3 | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
 
@@ -1048,12 +1085,12 @@ def build_server_blueprint_markdown(state: dict | None = None, slash_commands: l
     qh_state = "ON (23:00-07:00)" if bool(st.get("quiet_hours_enabled", False)) else "OFF"
 
     lines: list[str] = [
-        f"# {preset['guild_name']} - Portfolio Blueprint (v5.2 / Topology v{TOPOLOGY_VERSION})",
+        f"# {preset['guild_name']} - Portfolio Blueprint (v5.3 / Topology v{TOPOLOGY_VERSION})",
         "",
         "Generated automatically from the active Genesis Discord architecture.",
         "",
         "## 1. Architecture Summary",
-        "- Edition: Portfolio Sellable 100/100 Edition (v5.2)",
+        "- Edition: Portfolio Sellable 100/100 Edition (v5.3)",
         f"- Topology Version: `{TOPOLOGY_VERSION}`",
         f"- Active Theme Preset: `{preset['key']}` ({preset['label']})",
         f"- Available Theme Presets: {', '.join(f'`{k}`' for k in THEME_PRESETS)}",

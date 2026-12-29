@@ -396,13 +396,51 @@ def render_pc_telemetry_chart_png(
     return c.to_png_bytes()
 
 
+VALID_GROWTH_STATS: tuple[str, ...] = ("tp", "fs", "bt", "pp", "tokens", "shards")
+
+
+def resolve_spts_growth_stat(
+    entries: list[dict] | None,
+    requested: str = "auto",
+    active_stat: str | None = None,
+) -> str:
+    req = str(requested or "auto").strip().lower()
+    if req in VALID_GROWTH_STATS:
+        return req
+
+    act = str(active_stat or "").strip().lower()
+    candidates: list[str] = []
+    if act in VALID_GROWTH_STATS and act != "tp":
+        candidates.append(act)
+    for fallback in ("bt", "pp", "fs", "tokens", "tp"):
+        if fallback not in candidates:
+            candidates.append(fallback)
+
+    clean_entries = [e for e in (entries or []) if isinstance(e, dict)]
+    for cand in candidates:
+        vals: list[float] = []
+        for entry in clean_entries:
+            v = _extract_entry_stat(entry, cand)
+            if v is not None:
+                vals.append(v)
+        if len(vals) >= 2 and max(vals) > min(vals):
+            return cand
+
+    return act if act in VALID_GROWTH_STATS else "tp"
+
+
 def render_spts_growth_chart_png(
     entries: list[dict] | None,
     stat: str = "tp",
     title: str = "SPTS GROWTH",
+    active_stat: str | None = None,
 ) -> bytes:
     clean_entries = [e for e in (entries or []) if isinstance(e, dict)]
-    stat_key = str(stat or "tp").strip().lower()
+    raw_stat = str(stat or "tp").strip().lower()
+    if raw_stat == "auto":
+        stat_key = resolve_spts_growth_stat(clean_entries, "auto", active_stat)
+    else:
+        stat_key = raw_stat
     values: list[float] = []
     valid_entries: list[dict] = []
     for entry in clean_entries:

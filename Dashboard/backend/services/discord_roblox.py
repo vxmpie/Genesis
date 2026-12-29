@@ -1,4 +1,5 @@
 import json
+import math
 import posixpath
 import re
 import shlex
@@ -37,6 +38,9 @@ SPTS_CMD_ACK_REMOTE_PATH = (
 )
 SPTS_GROWTH_REMOTE_PATH = (
     "/storage/emulated/0/Delta/Workspace/GenesisHub/diagnostics/spts_growth_history.json"
+)
+SPTS_LAST_DEATH_REMOTE_PATH = (
+    "/storage/emulated/0/Delta/Workspace/GenesisHub/diagnostics/last_death.json"
 )
 ALLOWED_REMOTE_ACTIONS: frozenset[str] = frozenset(
     {"auto_best", "set_mode", "toggle_pause", "toggle_extreme_afk", "toggle_3d", "run_selftest"}
@@ -91,28 +95,58 @@ def format_short_num(val: object) -> str:
     return f"{sign}{abs_num:.2f}{suffix}"
 
 
-def build_ansi_bar(pct: float | int | None, width: int = 10) -> str:
+def format_pct(pct: float | int | None) -> str:
+    if pct is None or isinstance(pct, bool):
+        return "0%"
     try:
-        raw = float(pct if pct is not None else 0.0)
+        raw = float(pct)
     except (TypeError, ValueError):
+        return "0%"
+    if math.isnan(raw) or math.isinf(raw):
+        return "0%"
+    p = max(0.0, min(100.0, raw))
+    if p <= 0.0:
+        return "0%"
+    if p >= 100.0:
+        return "100%"
+    if p < 0.01:
+        return f"{p:.4f}%"
+    if p < 1.0:
+        return f"{p:.3f}%"
+    if p < 10.0:
+        return f"{p:.2f}%"
+    return f"{p:.1f}%"
+
+
+def build_ansi_bar(pct: float | int | None, width: int = 10) -> str:
+    if pct is None or isinstance(pct, bool):
         raw = 0.0
-    if raw != raw:
+    else:
+        try:
+            raw = float(pct)
+        except (TypeError, ValueError):
+            raw = 0.0
+    if math.isnan(raw) or math.isinf(raw):
         raw = 0.0
     clamped = max(0.0, min(100.0, raw))
     safe_width = max(4, min(30, int(width)))
     filled = int(round((clamped / 100.0) * safe_width))
-    empty = safe_width - filled
-    bar = ("=" * filled) + ("-" * empty)
 
-    if clamped >= 80.0:
-        color = "\x1b[32m"
-    elif clamped >= 40.0:
-        color = "\x1b[33m"
-    elif clamped >= 15.0:
+    if 0.0 < clamped < 10.0 and filled <= 1:
+        bar = ">" + ("-" * (safe_width - 1))
         color = "\x1b[36m"
     else:
-        color = "\x1b[31m"
-    return f"{color}[{bar}] {clamped:.0f}%\x1b[0m"
+        empty = safe_width - filled
+        bar = ("=" * filled) + ("-" * empty)
+        if clamped >= 80.0:
+            color = "\x1b[32m"
+        elif clamped >= 40.0:
+            color = "\x1b[33m"
+        elif clamped >= 15.0:
+            color = "\x1b[36m"
+        else:
+            color = "\x1b[31m"
+    return f"{color}[{bar}] {format_pct(clamped)}\x1b[0m"
 
 
 def format_remaining_short(seconds: int | float | None) -> str:
@@ -320,6 +354,15 @@ def _extract_top_yields(blitz_raw: object) -> list[str]:
     return []
 
 
+def get_spts_last_death_adb(instance_idx: int | None = None) -> dict | None:
+    adb, serial = _resolve_adb_serial(instance_idx)
+    if not adb or not serial:
+        return None
+    _ensure_adb_connected(adb, serial)
+    raw = read_adb_json_file(adb, serial, SPTS_LAST_DEATH_REMOTE_PATH)
+    return raw if isinstance(raw, dict) else None
+
+
 def _extract_top_shard_rate_short(blitz_raw: object) -> str:
     if isinstance(blitz_raw, list):
         zone_rows = [
@@ -434,6 +477,12 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "place_version": 0,
             "spts_hud_rate_str": "OFFLINE",
             "top_yields": [],
+            "next_rank": {},
+            "hero_opp": {},
+            "efficiency": {},
+            "rep_tier": 0,
+            "rep_bonus_pct": 0,
+            "last_death_report": {},
             "updated_at": "",
         }
 
@@ -487,6 +536,12 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "place_version": 0,
             "spts_hud_rate_str": "NO DIAG",
             "top_yields": [],
+            "next_rank": {},
+            "hero_opp": {},
+            "efficiency": {},
+            "rep_tier": 0,
+            "rep_bonus_pct": 0,
+            "last_death_report": {},
             "updated_at": "",
         }
 
@@ -672,6 +727,57 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         1,
     )
 
+    nr_raw = _as_dict(diag.get("nextRank"))
+    next_rank: dict = {}
+    if nr_raw:
+        next_rank = {
+            "nickname": str(nr_raw.get("nickname") or "").strip()[:40],
+            "alive_cur_min": max(0, _safe_int(nr_raw.get("aliveCurMin"), 0)),
+            "alive_req_min": max(0, _safe_int(nr_raw.get("aliveReqMin"), 0)),
+            "alive_rem_min": max(0, _safe_int(nr_raw.get("aliveRemMin"), 0)),
+            "alive_pct": max(0.0, min(100.0, _safe_float(nr_raw.get("alivePct"), 0.0))),
+            "waiting_alive_only": bool(nr_raw.get("waitingAliveOnly")),
+            "tp_met": bool(nr_raw.get("tpMet")),
+        }
+
+    ho_raw = _as_dict(diag.get("heroOpp"))
+    hero_opp: dict = {}
+    if ho_raw:
+        hero_opp = {
+            "enabled": bool(ho_raw.get("enabled")),
+            "state": str(ho_raw.get("state") or "").strip()[:24],
+            "tier": _safe_int(ho_raw.get("tier"), 0),
+            "target_tier": _safe_int(ho_raw.get("targetTier"), 5),
+            "bonus_pct": _safe_int(ho_raw.get("bonusPct"), 0),
+            "waiting_rank": str(ho_raw.get("waitingRank") or "").strip()[:40],
+            "alive_rem_min": max(0, _safe_int(ho_raw.get("aliveRemMin"), 0)),
+            "reason": str(ho_raw.get("reason") or "").strip()[:80],
+        }
+
+    eff_raw = _as_dict(diag.get("efficiency"))
+    efficiency: dict = {}
+    if eff_raw:
+        raw_ratio = eff_raw.get("ratioPct")
+        ratio_pct: float | None = None
+        if raw_ratio is not None and not isinstance(raw_ratio, bool):
+            try:
+                rf = float(raw_ratio)
+                if math.isfinite(rf):
+                    ratio_pct = rf
+            except (TypeError, ValueError):
+                ratio_pct = None
+        efficiency = {
+            "stat": str(eff_raw.get("stat") or "").strip().upper()[:8],
+            "actual_rate_sec": _safe_float(eff_raw.get("actualRatePerSec"), 0.0),
+            "theoretical_rate_sec": _safe_float(eff_raw.get("theoreticalRatePerSec"), 0.0),
+            "ratio_pct": ratio_pct,
+        }
+
+    rep_bonus = _as_dict(v138.get("repBonus"))
+    rep_tier = _safe_int(rep_bonus.get("tier"), 0)
+    rep_bonus_pct = _safe_int(rep_bonus.get("bonusPct"), 0)
+    last_death_report = _as_dict(diag.get("lastDeathReport"))
+
     return {
         "online": True,
         "serial": serial,
@@ -716,6 +822,12 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         "place_version": _safe_int(update_guard.get("placeVersion"), 0),
         "spts_hud_rate_str": spts_hud_rate_str,
         "top_yields": _extract_top_yields(blitz_raw),
+        "next_rank": next_rank,
+        "hero_opp": hero_opp,
+        "efficiency": efficiency,
+        "rep_tier": rep_tier,
+        "rep_bonus_pct": rep_bonus_pct,
+        "last_death_report": last_death_report,
         "updated_at": str(diag.get("timestamp") or "")[:32],
     }
 
@@ -1116,6 +1228,15 @@ def get_spts_growth_history_adb(instance_idx: int | None = None) -> list[dict]:
     adb, serial = _resolve_adb_serial(instance_idx)
     if not adb or not serial:
         return []
+
+
+def get_spts_last_death_adb(instance_idx: int | None = None) -> dict | None:
+    adb, serial = _resolve_adb_serial(instance_idx)
+    if not adb or not serial:
+        return None
+    _ensure_adb_connected(adb, serial)
+    raw = read_adb_json_file(adb, serial, SPTS_LAST_DEATH_REMOTE_PATH)
+    return raw if isinstance(raw, dict) else None
     _ensure_adb_connected(adb, serial)
     raw = read_adb_json_file(adb, serial, SPTS_GROWTH_REMOTE_PATH)
     if isinstance(raw, list):
@@ -1126,3 +1247,12 @@ def get_spts_growth_history_adb(instance_idx: int | None = None) -> list[dict]:
             if isinstance(val, list):
                 return [item for item in val if isinstance(item, dict)]
     return []
+
+
+def get_spts_last_death_adb(instance_idx: int | None = None) -> dict | None:
+    adb, serial = _resolve_adb_serial(instance_idx)
+    if not adb or not serial:
+        return None
+    _ensure_adb_connected(adb, serial)
+    raw = read_adb_json_file(adb, serial, SPTS_LAST_DEATH_REMOTE_PATH)
+    return raw if isinstance(raw, dict) else None

@@ -160,7 +160,8 @@ class TestDiscordV51TemplatesAndHygiene(unittest.TestCase):
         self.assertIn("\x1b[32m", discord_roblox.build_ansi_bar(85))
         self.assertIn("\x1b[33m", discord_roblox.build_ansi_bar(55))
         self.assertIn("\x1b[36m", discord_roblox.build_ansi_bar(25))
-        self.assertIn("\x1b[31m", discord_roblox.build_ansi_bar(5))
+        self.assertIn("\x1b[36m[>---------] 5.00%", discord_roblox.build_ansi_bar(5))
+        self.assertIn("\x1b[31m[----------] 0%", discord_roblox.build_ansi_bar(0))
 
 
 # --- Real v8.5.0 Schema Fidelity & Key Sanitization Tests ---
@@ -1100,6 +1101,205 @@ class TestDiscordV52PortfolioEdition(unittest.IsolatedAsyncioTestCase):
         kill_series = [0.0, 12.0, 3.0]
         total_kills = sum(curr - prev if curr >= prev else max(0.0, curr) for prev, curr in zip(kill_series, kill_series[1:]))
         self.assertEqual(total_kills, 15.0)
+
+
+# --- Phase 3 (v5.3.0) Adaptive Pct, Active Charts, Telemetry & Milestone Alerts ---
+class TestDiscordV53Phase3(unittest.IsolatedAsyncioTestCase):
+    def test_format_pct_adaptive_precision(self) -> None:
+        self.assertEqual(discord_roblox.format_pct(0), "0%")
+        self.assertEqual(discord_roblox.format_pct(-5), "0%")
+        self.assertEqual(discord_roblox.format_pct(None), "0%")
+        self.assertEqual(discord_roblox.format_pct(float("nan")), "0%")
+        self.assertEqual(discord_roblox.format_pct(float("inf")), "0%")
+        self.assertEqual(discord_roblox.format_pct(0.0042), "0.0042%")
+        self.assertEqual(discord_roblox.format_pct(0.028), "0.028%")
+        self.assertEqual(discord_roblox.format_pct(2.234), "2.23%")
+        self.assertEqual(discord_roblox.format_pct(89.54), "89.5%")
+        self.assertEqual(discord_roblox.format_pct(100), "100%")
+        self.assertEqual(discord_roblox.format_pct(150), "100%")
+
+    def test_build_ansi_bar_cyan_pulse_and_colors(self) -> None:
+        bar_pulse = discord_roblox.build_ansi_bar(2.26)
+        self.assertEqual(bar_pulse, "\x1b[36m[>---------] 2.26%\x1b[0m")
+
+        bar_zero = discord_roblox.build_ansi_bar(0)
+        self.assertEqual(bar_zero, "\x1b[31m[----------] 0%\x1b[0m")
+
+        bar_mid = discord_roblox.build_ansi_bar(50)
+        self.assertEqual(bar_mid, "\x1b[33m[=====-----] 50.0%\x1b[0m")
+
+        bar_high = discord_roblox.build_ansi_bar(90.6)
+        self.assertEqual(bar_high, "\x1b[32m[=========-] 90.6%\x1b[0m")
+
+    def test_resolve_spts_growth_stat_and_auto_chart(self) -> None:
+        entries_flat_tp = [
+            {"tp": 100.0, "bt": 50.0, "pp": 10.0, "fs": 20.0, "tokens": 5.0},
+            {"tp": 100.0, "bt": 50.0, "pp": 45.0, "fs": 20.0, "tokens": 5.0},
+        ]
+        self.assertEqual(
+            discord_charts.resolve_spts_growth_stat(entries_flat_tp, "auto", active_stat="PP"),
+            "pp",
+        )
+        self.assertEqual(
+            discord_charts.resolve_spts_growth_stat(entries_flat_tp, "auto", active_stat="FS"),
+            "pp",
+        )
+        self.assertEqual(
+            discord_charts.resolve_spts_growth_stat(entries_flat_tp, "fs", active_stat="PP"),
+            "fs",
+        )
+        entries_all_flat = [{"tp": 10.0, "pp": 5.0}, {"tp": 10.0, "pp": 5.0}]
+        self.assertEqual(
+            discord_charts.resolve_spts_growth_stat(entries_all_flat, "auto", active_stat="BT"),
+            "bt",
+        )
+        self.assertEqual(
+            discord_charts.resolve_spts_growth_stat(entries_all_flat, "auto", active_stat=None),
+            "tp",
+        )
+        png = discord_charts.render_spts_growth_chart_png(entries_flat_tp, stat="auto", active_stat="PP")
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertGreater(len(png), 500)
+
+    def test_get_live_spts_snapshot_v53_fields_and_board_rendering(self) -> None:
+        diag = {
+            "version": "v8.7.1",
+            "rankName": "Titan",
+            "activeMode": "Train PP",
+            "currentZone": "Waterfall",
+            "doing": "Training PP",
+            "stats": {"TP": 1e20, "FS": 1e19, "BT": 5e19, "PP": 4e19, "Tokens": 1000, "Shards": 50},
+            "rates": {"PP": 3.6e18},
+            "nextRank": {
+                "nickname": "Overlord",
+                "aliveCurMin": 120,
+                "aliveReqMin": 200,
+                "aliveRemMin": 80,
+                "alivePct": 60.0,
+                "waitingAliveOnly": True,
+                "tpMet": True,
+            },
+            "heroOpp": {
+                "enabled": True,
+                "state": "STANDBY_RANK",
+                "tier": 2,
+                "targetTier": 5,
+                "bonusPct": 20,
+                "waitingRank": "Overlord",
+                "aliveRemMin": 80,
+                "reason": "Wait Overlord",
+            },
+            "efficiency": {
+                "stat": "PP",
+                "actualRatePerSec": 850.0,
+                "theoreticalRatePerSec": 1000.0,
+                "ratioPct": 85.4,
+            },
+            "v138Live": {"repBonus": {"tier": 2, "bonusPct": 20}},
+            "lastDeathReport": {"doing": "Train BT", "currentZone": "Acid Bath"},
+        }
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
+            discord_roblox, "_ensure_adb_connected"
+        ), patch.object(discord_roblox, "read_adb_json_file", return_value=diag):
+            sp = discord_roblox.get_live_spts_snapshot()
+
+        self.assertEqual(sp["next_rank"]["nickname"], "Overlord")
+        self.assertEqual(sp["next_rank"]["alive_rem_min"], 80)
+        self.assertEqual(sp["hero_opp"]["state"], "STANDBY_RANK")
+        self.assertEqual(sp["efficiency"]["ratio_pct"], 85.4)
+        self.assertEqual(sp["rep_tier"], 2)
+        self.assertEqual(sp["rep_bonus_pct"], 20)
+        self.assertEqual(sp["last_death_report"]["currentZone"], "Acid Bath")
+
+        board_standby = discord_templates.build_spts_board_payload(sp, "dual")
+        dumped_standby = json.dumps(board_standby)
+        self.assertIn("EFF 85.4%", dumped_standby)
+        self.assertIn("Next Rank: `Overlord` (60.0% | Alive `1h 20m` left)", dumped_standby)
+        self.assertIn("Hero Opp: `STANDBY (Wait Overlord)`", dumped_standby)
+
+        sp_armed = copy.deepcopy(sp)
+        sp_armed["hero_opp"] = {"state": "ARMED", "tier": 3, "target_tier": 5, "bonus_pct": 30}
+        self.assertIn("Hero Opp: `ARMED (T3/5)`", json.dumps(discord_templates.build_spts_board_payload(sp_armed, "dual")))
+
+        sp_max = copy.deepcopy(sp)
+        sp_max["hero_opp"] = {"state": "MAX_TIER", "tier": 5, "target_tier": 5, "bonus_pct": 50}
+        self.assertIn("Hero Opp: `LEGEND (+50%)`", json.dumps(discord_templates.build_spts_board_payload(sp_max, "dual")))
+
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(None, None)):
+            offline = discord_roblox.get_live_spts_snapshot()
+        self.assertEqual(offline["next_rank"], {})
+        self.assertEqual(offline["hero_opp"], {})
+        self.assertEqual(offline["efficiency"], {})
+        self.assertEqual(offline["rep_tier"], 0)
+        self.assertEqual(offline["last_death_report"], {})
+
+    def test_evaluate_spts_milestone_alerts_all_three_and_guards(self) -> None:
+        base_snap = {
+            "online": True,
+            "deaths": 2,
+            "mode": "Train BT",
+            "zone": "Ice Bath",
+            "active_stat": "BT",
+            "rep_tier": 1,
+            "rep_bonus_pct": 10,
+            "doing": "Death-Train BT",
+            "last_death_report": {},
+        }
+        alerts, st = discord_bot.evaluate_spts_milestone_alerts({}, base_snap, now_ts=1000.0)
+        self.assertEqual(alerts, [])
+        self.assertTrue(st["initialized"])
+        self.assertEqual(st["deaths"], 2)
+
+        off_alerts, off_st = discord_bot.evaluate_spts_milestone_alerts(st, {"online": False}, now_ts=1010.0)
+        self.assertEqual(off_alerts, [])
+        self.assertEqual(off_st, st)
+
+        death_called = False
+
+        def fake_fetch_death() -> dict:
+            nonlocal death_called
+            death_called = True
+            return {"recentDefeats": [{"name": "PKer_99", "aliveLostMin": 45}]}
+
+        snap_death = dict(base_snap, deaths=3)
+        alerts1, st1 = discord_bot.evaluate_spts_milestone_alerts(
+            st, snap_death, now_ts=1050.0, fetch_last_death=fake_fetch_death
+        )
+        self.assertTrue(death_called)
+        self.assertEqual(len(alerts1), 1)
+        self.assertEqual(alerts1[0]["kind"], "death_forensics")
+        self.assertEqual(alerts1[0]["severity"], "critical")
+        self.assertIn("PKer_99", alerts1[0]["description"])
+        self.assertIn("45m", alerts1[0]["description"])
+
+        snap_zone = dict(snap_death, zone="Lava Pit")
+        alerts2, st2 = discord_bot.evaluate_spts_milestone_alerts(st1, snap_zone, now_ts=1100.0)
+        self.assertEqual(len(alerts2), 1)
+        self.assertEqual(alerts2[0]["kind"], "tier_unlock")
+        self.assertEqual(alerts2[0]["severity"], "info")
+        self.assertIn("Ice Bath", alerts2[0]["description"])
+        self.assertIn("Lava Pit", alerts2[0]["description"])
+
+        snap_zone_spam = dict(snap_zone, zone="Acid Bath")
+        alerts3, st3 = discord_bot.evaluate_spts_milestone_alerts(st2, snap_zone_spam, now_ts=1150.0)
+        self.assertEqual(alerts3, [])
+
+        snap_zone_cool = dict(snap_zone_spam, zone="Dark Bath")
+        alerts4, st4 = discord_bot.evaluate_spts_milestone_alerts(st3, snap_zone_cool, now_ts=1250.0)
+        self.assertEqual(len(alerts4), 1)
+        self.assertEqual(alerts4[0]["kind"], "tier_unlock")
+
+        snap_safe = dict(snap_zone_cool, zone="SafeZone")
+        alerts_safe, _ = discord_bot.evaluate_spts_milestone_alerts(st4, snap_safe, now_ts=1500.0)
+        self.assertEqual(alerts_safe, [])
+
+        snap_rep = dict(snap_zone_cool, rep_tier=3, rep_bonus_pct=30)
+        alerts5, _ = discord_bot.evaluate_spts_milestone_alerts(st4, snap_rep, now_ts=1300.0)
+        self.assertEqual(len(alerts5), 1)
+        self.assertEqual(alerts5[0]["kind"], "hero_rep_tier")
+        self.assertEqual(alerts5[0]["severity"], "info")
+        self.assertIn("Hero", alerts5[0]["description"])
+        self.assertIn("+30% Tokens/min", alerts5[0]["description"])
 
 
 if __name__ == "__main__":
