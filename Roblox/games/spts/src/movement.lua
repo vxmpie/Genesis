@@ -1,4 +1,6 @@
 -- --- Services ---
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
@@ -114,6 +116,146 @@ local function pollArrival(targetPos, maxWaitSec, tol)
         end
         task.wait(0.04)
     end
+end
+
+local function runCometSleighCruise(targetPos)
+    if State.isDead or State.paused or State.isEvading or State.isCombatRetreating then
+        return false
+    end
+    local lp = Players.LocalPlayer
+    local char = State.getCharacter()
+    local hum = State.getHumanoid()
+    local hrp = State.getHRP()
+    if not lp or not char or not hum or not hrp or hum.Health <= 0 then
+        return false
+    end
+    local bp = lp:FindFirstChildOfClass("Backpack")
+    local tool = char:FindFirstChild("CometSleigh") or (bp and bp:FindFirstChild("CometSleigh"))
+    if not tool or not tool:IsA("Tool") then
+        return false
+    end
+
+    local airSpeed = 180
+    local speedTol = 1.3
+    local maxAltAboveSpawn = 15000
+    local stateMinInterval = 0.15
+    local santaFolder = ReplicatedStorage:FindFirstChild("SantaSleigh")
+    local cfgMod = santaFolder and santaFolder:FindFirstChild("Config")
+    if cfgMod and cfgMod:IsA("ModuleScript") then
+        local okCfg, cfg = pcall(require, cfgMod)
+        if okCfg and type(cfg) == "table" then
+            airSpeed = math.max(40, tonumber(cfg.AirSpeed) or airSpeed)
+            speedTol = math.max(1.0, tonumber(cfg.ServerSpeedTolerance) or speedTol)
+            maxAltAboveSpawn = math.max(500, tonumber(cfg.MaxAltitudeAboveSpawn) or maxAltAboveSpawn)
+            stateMinInterval = math.max(0.15, tonumber(cfg.StateMinInterval) or stateMinInterval)
+        end
+    end
+    local sz = Registry.getSafeZonePart()
+    local baseSpawnY = (sz and sz:IsA("BasePart")) and sz.Position.Y or 0
+    if targetPos.Y > (baseSpawnY + maxAltAboveSpawn) then
+        return false
+    end
+
+    local stateEvent = santaFolder and santaFolder:FindFirstChild("StateEvent")
+    local hasStateEvent = stateEvent ~= nil and stateEvent:IsA("RemoteEvent")
+    local cruiseSpeed = math.min(airSpeed * 0.92, airSpeed * speedTol * 0.92)
+    local wasEquipped = tool.Parent == char
+    if not wasEquipped then
+        local okEq = pcall(function()
+            hum:EquipTool(tool)
+        end)
+        if not okEq then
+            return false
+        end
+        task.wait(0.08)
+    end
+    if tool.Parent ~= char then
+        return false
+    end
+
+    local vehicle = tool:FindFirstChild("Vehicle")
+    local sleighLv = vehicle and vehicle:FindFirstChild("SleighLinearVelocity", true) or nil
+    local fallbackBv = nil
+    if not sleighLv then
+        pcall(function()
+            fallbackBv = Instance.new("BodyVelocity")
+            fallbackBv.Name = "GenesisSleighCruise"
+            fallbackBv.MaxForce = Vector3.new(4e5, 4e5, 4e5)
+            fallbackBv.P = 5000
+            fallbackBv.Velocity = Vector3.zero
+            fallbackBv.Parent = hrp
+        end)
+    end
+
+    local startAt = os.clock()
+    local lastStateFireAt = 0
+    local arrived = false
+    local startDist = (hrp.Position - targetPos).Magnitude
+    pcall(function()
+        while (os.clock() - startAt) < 2.6 do
+            if State.isDead or State.paused or State.isEvading or State.isCombatRetreating then
+                break
+            end
+            local curHrp = State.getHRP()
+            local curHum = State.getHumanoid()
+            if not curHrp or not curHum or curHum.Health <= 0 or tool.Parent ~= char then
+                break
+            end
+            local delta = targetPos - curHrp.Position
+            local rem = delta.Magnitude
+            if rem <= 20 then
+                arrived = true
+                break
+            end
+            local now = os.clock()
+            if hasStateEvent and (now - lastStateFireAt) >= stateMinInterval then
+                lastStateFireAt = now
+                stateEvent:FireServer("AirRun")
+            end
+            local vel = (delta / rem) * cruiseSpeed
+            if sleighLv and sleighLv:IsA("LinearVelocity") then
+                sleighLv.VectorVelocity = vel
+            elseif fallbackBv then
+                fallbackBv.Velocity = vel
+            end
+            task.wait(0.04)
+        end
+    end)
+
+    pcall(function()
+        if sleighLv and sleighLv:IsA("LinearVelocity") then
+            sleighLv.VectorVelocity = Vector3.zero
+        end
+        if fallbackBv then
+            fallbackBv.Velocity = Vector3.zero
+            fallbackBv:Destroy()
+        end
+        if hasStateEvent then
+            local waitRem = stateMinInterval - (os.clock() - lastStateFireAt)
+            if waitRem > 0 and waitRem <= 0.2 then
+                task.wait(waitRem)
+            end
+            stateEvent:FireServer("AirHover")
+        end
+    end)
+    if not wasEquipped then
+        pcall(function()
+            hum:UnequipTools()
+        end)
+    end
+
+    local endHrp = State.getHRP()
+    local endDist = endHrp and (endHrp.Position - targetPos).Magnitude or startDist
+    if endDist <= 24 then
+        arrived = true
+    end
+    if arrived or endDist < (startDist - 24) then
+        if type(State.recordSleighCruise) == "function" then
+            State.recordSleighCruise()
+        end
+        return arrived
+    end
+    return false
 end
 
 local function runFlyGlide(targetPos, restoreAirborne)
@@ -538,6 +680,22 @@ function Movement.tpTo(targetCFrame, opts)
 
         local curHrp = State.getHRP()
         local remDist = curHrp and (curHrp.Position - safeCf.Position).Magnitude or dist
+        if (not nonBlocking)
+            and remDist >= 45
+            and Config.get("surv_ghost_comet_sleigh") == true
+            and (not State.isDead)
+            and (not State.isEvading)
+            and (not State.isCombatRetreating)
+        then
+            ghostAttempted = true
+            local sleighOk = runCometSleighCruise(safeCf.Position)
+            local afterSleighHrp = State.getHRP()
+            local afterSleighDist = afterSleighHrp and (afterSleighHrp.Position - safeCf.Position).Magnitude or remDist
+            if sleighOk or afterSleighDist <= 24 then
+                return true
+            end
+            remDist = afterSleighDist
+        end
         if (not nonBlocking)
             and remDist >= 35
             and remDist <= 1150

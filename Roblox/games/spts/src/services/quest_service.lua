@@ -46,6 +46,7 @@ local specialAcceptBackoffUntil = {}
 local specialClaimBackoffUntil = {}
 local lastStarterPackDismissAt = 0
 local lastTokenGiftClaimAt = 0
+local lastLegacyTrophyAt = 0
 local prioritizedCache = { at = 0, key = "", result = nil, promotedDailyKey = nil }
 local lastPromotedDailyKey = nil
 local lastStickyPeriodic = { key = nil, questType = nil, at = 0, cacheKeyBase = "" }
@@ -2243,9 +2244,53 @@ local function dismissStarterPackPopupIfVisible(now)
     end)
 end
 
+local function stepLegacyTrophy(now)
+    if Config.get("q_auto_claim_legacy_trophy") ~= true then
+        return false
+    end
+    if isSurvivalBusy() or State.isRollingPack or State.isQuestTalking then
+        return false
+    end
+    if (now - lastLegacyTrophyAt) < 45.0 then
+        return false
+    end
+    local ev = ReplicatedStorage:FindFirstChild("LegacyTrophyEvent")
+    if not ev or not ev:IsA("RemoteEvent") then
+        return false
+    end
+    local bp = LocalPlayer and LocalPlayer:FindFirstChildOfClass("Backpack")
+    local char = State.getCharacter()
+    local trophyTool = nil
+    for _, container in ipairs({ char, bp }) do
+        if container then
+            for _, child in ipairs(container:GetChildren()) do
+                if child:IsA("Tool") and child:GetAttribute("LegacyTier") ~= nil then
+                    trophyTool = child
+                    break
+                end
+            end
+        end
+        if trophyTool then
+            break
+        end
+    end
+    if not trophyTool then
+        return false
+    end
+    lastLegacyTrophyAt = now
+    local okFire = pcall(function()
+        ev:FireServer("Raise")
+    end)
+    if okFire then
+        Watcher.recordAction("TROPHY", "LegacyTrophyEvent Raise triggered (" .. trophyTool.Name .. ")")
+    end
+    return okFire
+end
+
 function QuestService.stepAuto()
     local now = os.clock()
     dismissStarterPackPopupIfVisible(now)
+    stepLegacyTrophy(now)
     if Config.get("q_auto_token_gift") ~= false then
         local amt = tonumber(State.getPendingTokenGift()) or 0
         if amt > 0 and (now - lastTokenGiftClaimAt) >= 15.0 then
@@ -2324,6 +2369,7 @@ function QuestService.destroy()
     specialAcceptBackoffUntil = {}
     specialClaimBackoffUntil = {}
     lastTokenGiftClaimAt = 0
+    lastLegacyTrophyAt = 0
     invalidatePrioritizedCache()
 end
 

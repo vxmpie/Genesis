@@ -4341,7 +4341,39 @@ function TrainService.syncF2pGiftGuard()
 end
 
 function tsState.stepAutoGuardSquad()
+    local gInfo = State.getGuardianInfo()
+    local unlocked = gInfo ~= nil and (gInfo.unlocked == true or (tonumber(gInfo.mission1Pts) or 0) >= (tonumber(gInfo.mission1Goal) or 500))
+    local psUnlocked = gInfo ~= nil and gInfo.powerSenseUnlocked == true
+    tsState.guardianAutopilot = tsState.guardianAutopilot or {
+        active = false,
+        status = "Idle",
+        targetName = nil,
+        mission1Pts = 0,
+        mission2Min = 0,
+        powerSenseUnlocked = false,
+        powerSenseActive = false,
+        powerSenseTargets = 0,
+        lastPowerSenseFireAt = 0,
+    }
+    local gap = tsState.guardianAutopilot
+    gap.mission1Pts = gInfo and (tonumber(gInfo.mission1Pts) or 0) or 0
+    gap.mission2Min = gInfo and (tonumber(gInfo.mission2Min) or 0) or 0
+    gap.powerSenseUnlocked = psUnlocked
+    gap.targetName = gInfo and gInfo.guardingName or nil
+
     if Config.get("surv_auto_guard_squad") ~= true then
+        gap.active = false
+        gap.status = psUnlocked and "M2 Done" or "Disabled"
+        return false
+    end
+    if not unlocked then
+        gap.active = false
+        gap.status = string.format("M1 %d/%d", gap.mission1Pts, gInfo and (tonumber(gInfo.mission1Goal) or 500) or 500)
+        return false
+    end
+    if psUnlocked then
+        gap.active = false
+        gap.status = "M2 Complete"
         return false
     end
     local now = os.clock()
@@ -4349,11 +4381,13 @@ function tsState.stepAutoGuardSquad()
         return false
     end
     tsState.lastGuardSquadCheckAt = now
-    if State.isDead or State.isEvading or Movement.isInSafeZone() then
+    if State.isDead or State.isEvading or State.isCombatRetreating or State.isCombatEngaged or Movement.isInSafeZone() then
+        gap.status = "Paused (Safe/Combat)"
         return false
     end
-    local gInfo = State.getGuardianInfo()
-    if (not gInfo) or gInfo.unlocked ~= true or gInfo.guardingName ~= nil then
+    if gInfo and gInfo.guardingName ~= nil then
+        gap.active = true
+        gap.status = "Guarding " .. tostring(gInfo.guardingName)
         return false
     end
     if (now - (tsState.lastGuardSquadFireAt or 0)) < 15.0 then
@@ -4364,6 +4398,8 @@ function tsState.stepAutoGuardSquad()
         return false
     end
     local safePart = Registry.getSafeZonePart()
+    local bestCandidate = nil
+    local bestDist = 56
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and KillLogService.isSameSquadMember(plr) then
             local char = plr.Character
@@ -4372,16 +4408,98 @@ function tsState.stepAutoGuardSquad()
             if hum and hum.Health > 0 and hrp then
                 local inSafe = (char:FindFirstChild("SafeZoneShield") ~= nil)
                     or (safePart ~= nil and Movement.isInsideBox(hrp.Position, safePart, 1.5))
-                if (not inSafe) and (hrp.Position - myHrp.Position).Magnitude <= 56 then
-                    tsState.lastGuardSquadFireAt = now
-                    State.fireRemote({ "Guardian_Request", plr })
-                    Watcher.recordAction("GUARDIAN", "Auto-guarding squadmate " .. plr.Name)
-                    return true
+                local dist = (hrp.Position - myHrp.Position).Magnitude
+                if (not inSafe) and dist <= bestDist then
+                    bestDist = dist
+                    bestCandidate = plr
                 end
             end
         end
     end
+    if bestCandidate then
+        tsState.lastGuardSquadFireAt = now
+        gap.active = true
+        gap.targetName = bestCandidate.Name
+        gap.status = "Linking " .. bestCandidate.Name
+        State.fireRemote({ "Guardian_Request", bestCandidate })
+        Watcher.recordAction("GUARDIAN", "Auto-guarding squadmate " .. bestCandidate.Name)
+        return true
+    end
+    gap.active = false
+    gap.status = "No Squadmate in 56m"
     return false
+end
+
+function tsState.stepPowerSense()
+    tsState.guardianAutopilot = tsState.guardianAutopilot or {
+        active = false,
+        status = "Idle",
+        targetName = nil,
+        mission1Pts = 0,
+        mission2Min = 0,
+        powerSenseUnlocked = false,
+        powerSenseActive = false,
+        powerSenseTargets = 0,
+        lastPowerSenseFireAt = 0,
+    }
+    local gap = tsState.guardianAutopilot
+    local gInfo = State.getGuardianInfo()
+    local psInfo = State.getPowerSenseInfo()
+    gap.powerSenseUnlocked = gInfo ~= nil and gInfo.powerSenseUnlocked == true
+    gap.powerSenseActive = psInfo ~= nil and psInfo.active == true
+    gap.powerSenseTargets = psInfo and (tonumber(psInfo.count) or 0) or 0
+
+    if Config.get("surv_auto_power_sense") ~= true then
+        return false
+    end
+    if (not gap.powerSenseUnlocked) or State.isDead then
+        return false
+    end
+    local now = os.clock()
+    if (not gap.powerSenseActive) and (now - (gap.lastPowerSenseFireAt or 0)) >= 15.0 then
+        gap.lastPowerSenseFireAt = now
+        State.fireRemote({ "PowerSense_Request", true })
+        Watcher.recordAction("POWER_SENSE", "Activated PowerSense auto-intel")
+    end
+    local lp = Players.LocalPlayer
+    local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
+    local psNames = pg and pg:FindFirstChild("PowerSense_Names", true)
+    if psNames then
+        for _, child in ipairs(psNames:GetChildren()) do
+            if child:IsA("BillboardGui") or child:IsA("GuiObject") then
+                local targetPlr = Players:FindFirstChild(child.Name)
+                if targetPlr and targetPlr ~= LocalPlayer then
+                    local rawAttr = tonumber(targetPlr:GetAttribute("PowerSenseAlpha") or child:GetAttribute("Alpha")) or 0.5
+                    State.setPowerSenseTarget(targetPlr, {
+                        alpha = math.clamp(rawAttr, 0.05, 1),
+                        isWeaker = true,
+                        updatedAt = now,
+                        source = "power_sense",
+                    })
+                end
+            end
+        end
+    end
+    return true
+end
+
+function TrainService.getGuardianAutopilotStatus()
+    local gInfo = State.getGuardianInfo()
+    local psInfo = State.getPowerSenseInfo()
+    local gap = tsState.guardianAutopilot or {}
+    return {
+        unlocked = gInfo ~= nil and (gInfo.unlocked == true or (tonumber(gInfo.mission1Pts) or 0) >= (tonumber(gInfo.mission1Goal) or 500)),
+        active = gap.active == true,
+        status = tostring(gap.status or "Idle"),
+        targetName = gap.targetName,
+        mission1Pts = gInfo and (tonumber(gInfo.mission1Pts) or 0) or 0,
+        mission1Goal = gInfo and (tonumber(gInfo.mission1Goal) or 500) or 500,
+        mission2Min = gInfo and (tonumber(gInfo.mission2Min) or 0) or 0,
+        mission2Goal = gInfo and (tonumber(gInfo.mission2Goal) or 300) or 300,
+        powerSenseUnlocked = gInfo ~= nil and gInfo.powerSenseUnlocked == true,
+        powerSenseActive = psInfo ~= nil and psInfo.active == true,
+        powerSenseTargets = psInfo and (tonumber(psInfo.count) or 0) or 0,
+    }
 end
 
 function TrainService.stepSurvival()
@@ -4699,6 +4817,7 @@ function TrainService.stepSurvival()
 
     enforceBloxyStealthGuard()
     tsState.stepAutoGuardSquad()
+    tsState.stepPowerSense()
     TrainService.stepAutoMaxSkillLevel()
 
     local skills = Registry.getUnlockedSkills()

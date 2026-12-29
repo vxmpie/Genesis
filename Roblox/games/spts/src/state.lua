@@ -113,6 +113,7 @@ local lastGuiFallbackAt = 0
 local antiBanStats = {
     nativeTpCount = 0,
     flyGlideCount = 0,
+    sleighCruiseCount = 0,
     rawCframeCount = 0,
     emergencyCframeCount = 0,
     punchReachBlockedCount = 0,
@@ -1684,8 +1685,9 @@ end
 function State.getPowerSenseInfo()
     local ps = v138State.powerSense
     local count = 0
-    for plr, alpha in pairs(ps.targets) do
-        if plr and plr.Parent and (tonumber(alpha) or 0) > 0 then
+    for plr, entry in pairs(ps.targets) do
+        local alpha = type(entry) == "table" and tonumber(entry.alpha) or tonumber(entry)
+        if plr and plr.Parent and (alpha or 0) > 0 then
             count = count + 1
         end
     end
@@ -1695,12 +1697,73 @@ function State.getPowerSenseInfo()
     }
 end
 
+function State.setPowerSenseTarget(plr, data)
+    if typeof(plr) ~= "Instance" or not plr:IsA("Player") then
+        return false
+    end
+    local ps = v138State.powerSense
+    if data == nil then
+        ps.targets[plr] = nil
+        return true
+    end
+    if type(data) == "table" then
+        ps.targets[plr] = {
+            alpha = math.clamp(tonumber(data.alpha) or 0, 0, 1),
+            isWeaker = data.isWeaker ~= false,
+            power = tonumber(data.power) or nil,
+            updatedAt = tonumber(data.updatedAt) or os.clock(),
+            source = tostring(data.source or "power_sense"),
+        }
+    else
+        local a = tonumber(data) or 0
+        if a <= 0 then
+            ps.targets[plr] = nil
+        else
+            ps.targets[plr] = {
+                alpha = math.clamp(a, 0, 1),
+                isWeaker = true,
+                updatedAt = os.clock(),
+                source = "power_sense",
+            }
+        end
+    end
+    return true
+end
+
+function State.getPowerSenseTarget(plr)
+    local ps = v138State.powerSense
+    if not plr then
+        return nil
+    end
+    local entry = ps.targets[plr]
+    if entry == nil then
+        return nil
+    end
+    if type(entry) == "table" then
+        if (tonumber(entry.alpha) or 0) <= 0 and (tonumber(entry.power) or 0) <= 0 then
+            return nil
+        end
+        return entry
+    end
+    local num = tonumber(entry)
+    if num and num > 0 then
+        return {
+            alpha = math.clamp(num, 0, 1),
+            isWeaker = true,
+            updatedAt = 0,
+            source = "power_sense",
+        }
+    end
+    return nil
+end
+
 function State.getPowerSenseAlpha(plr)
     local ps = v138State.powerSense
     if ps.active ~= true or not plr then
         return nil
     end
-    local alpha = tonumber(ps.targets[plr])
+    local entry = ps.targets[plr]
+    local alpha = type(entry) == "table" and tonumber(entry.alpha) or tonumber(entry)
     if alpha and alpha > 0 then
         return alpha
     end
@@ -2137,12 +2200,16 @@ function State.recordTravelMetric(kind, distStuds)
     end
 end
 
+function State.recordSleighCruise()
+    antiBanStats.sleighCruiseCount = (antiBanStats.sleighCruiseCount or 0) + 1
+end
+
 function State.recordPunchReachBlocked()
     antiBanStats.punchReachBlockedCount = antiBanStats.punchReachBlockedCount + 1
 end
 
 function State.getAntiBanTelemetry()
-    local ghostTotal = antiBanStats.nativeTpCount + antiBanStats.flyGlideCount
+    local ghostTotal = antiBanStats.nativeTpCount + antiBanStats.flyGlideCount + (antiBanStats.sleighCruiseCount or 0)
     local rawTotal = antiBanStats.rawCframeCount
     local denom = ghostTotal + rawTotal
     local ghostRatioPct = denom > 0 and (math.floor((ghostTotal / denom) * 1000 + 0.5) / 10) or 100.0
@@ -2157,6 +2224,7 @@ function State.getAntiBanTelemetry()
     return {
         nativeTpCount = antiBanStats.nativeTpCount,
         flyGlideCount = antiBanStats.flyGlideCount,
+        sleighCruiseCount = antiBanStats.sleighCruiseCount or 0,
         rawCframeCount = antiBanStats.rawCframeCount,
         emergencyCframeCount = antiBanStats.emergencyCframeCount,
         punchReachBlockedCount = antiBanStats.punchReachBlockedCount,
@@ -2404,6 +2472,79 @@ function State.getTimeCoinShopSnapshot()
         sells = copyMapOrArray(timeCoinState.sells),
         offers = copyMapOrArray(timeCoinState.offers),
         lastOfferAt = tonumber(timeCoinState.lastOfferAt) or 0,
+    }
+end
+
+function State.getTimeCoinOfferSummary()
+    local info = State.getTimeCoinInfo()
+    local coins = math.max(0, tonumber(timeCoinState.coins) or 0)
+    local perCoin = math.max(1, tonumber(timeCoinState.perCoin) or 3600)
+    local coinsPerHour = math.max(1, math.floor(3600 / perCoin + 0.5))
+    local x2Owned = info and info.hasX2SkillSpeed == true or false
+    local x2Price = (info and tonumber(info.x2SkillSpeedPrice)) or 799
+    local x2Shortfall = x2Owned and 0 or math.max(0, x2Price - coins)
+    local activeOffers = {}
+    local seenIds = {}
+    local function pushOffer(id, entry)
+        local key = tostring(id or "")
+        if #key == 0 or seenIds[key] then
+            return
+        end
+        local price = 0
+        local name = key
+        if type(entry) == "table" then
+            price = tonumber(entry.Price or entry.price or entry.Cost or entry.cost) or 0
+            name = tostring(entry.Name or entry.name or entry.Title or entry.title or entry.Label or key)
+        elseif type(entry) == "number" then
+            price = entry
+        end
+        seenIds[key] = true
+        table.insert(activeOffers, {
+            id = key,
+            name = name,
+            price = price,
+            affordable = price > 0 and coins >= price,
+        })
+    end
+    if type(timeCoinState.offers) == "table" then
+        if tonumber(timeCoinState.offers.Price) or tonumber(timeCoinState.offers.price) then
+            pushOffer(timeCoinState.offers.Id or timeCoinState.offers.id or timeCoinState.offers.Name or "active_offer", timeCoinState.offers)
+        else
+            for k, v in pairs(timeCoinState.offers) do
+                pushOffer(k, v)
+            end
+        end
+    end
+    if type(timeCoinState.rows) == "table" then
+        for k, v in pairs(timeCoinState.rows) do
+            if type(v) == "table" and (tonumber(v.Price or v.price) or 0) > 0 then
+                pushOffer(k, v)
+            end
+        end
+    end
+    if type(timeCoinState.sells) == "table" then
+        for idx, s in ipairs(timeCoinState.sells) do
+            if type(s) == "string" and #s > 0 and not seenIds[s] then
+                pushOffer("sell_" .. tostring(idx), { Name = s, Price = 0 })
+            end
+        end
+    end
+    table.sort(activeOffers, function(a, b)
+        if a.affordable ~= b.affordable then
+            return a.affordable
+        end
+        if a.price ~= b.price then
+            return a.price < b.price
+        end
+        return a.id < b.id
+    end)
+    return {
+        loaded = timeCoinState.loaded == true,
+        coins = coins,
+        coinsPerHour = coinsPerHour,
+        x2Owned = x2Owned,
+        x2Shortfall = x2Shortfall,
+        activeOffers = activeOffers,
     }
 end
 
@@ -2691,7 +2832,12 @@ local function onMirroredClientEvent(...)
                     local plr = entry[1] or entry.player or entry.Player
                     local alpha = tonumber(entry[2] or entry.alpha or entry.Alpha) or 0
                     if typeof(plr) == "Instance" and plr:IsA("Player") and alpha > 0 then
-                        rebuilt[plr] = alpha
+                        rebuilt[plr] = {
+                            alpha = math.clamp(alpha, 0, 1),
+                            isWeaker = true,
+                            updatedAt = os.clock(),
+                            source = "power_sense",
+                        }
                     end
                 end
             end
@@ -2978,6 +3124,7 @@ function State.init()
     antiBanStats = {
         nativeTpCount = 0,
         flyGlideCount = 0,
+        sleighCruiseCount = 0,
         rawCframeCount = 0,
         emergencyCframeCount = 0,
         punchReachBlockedCount = 0,
@@ -3118,6 +3265,7 @@ function State.destroy()
     antiBanStats = {
         nativeTpCount = 0,
         flyGlideCount = 0,
+        sleighCruiseCount = 0,
         rawCframeCount = 0,
         emergencyCframeCount = 0,
         punchReachBlockedCount = 0,

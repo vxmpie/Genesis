@@ -919,12 +919,21 @@ function Watcher.dumpNow()
         end
     end
 
+    local guardianAutopilot = nil
+    local okTs, tsMod = pcall(require, "services/train_service")
+    if okTs and type(tsMod) == "table" and type(tsMod.getGuardianAutopilotStatus) == "function" then
+        local okGa, gaRes = pcall(tsMod.getGuardianAutopilotStatus)
+        if okGa then
+            guardianAutopilot = gaRes
+        end
+    end
+
     local klSummary = KillLogService.getThreatSummary()
     local klDefeatStats = KillLogService.getDefeatLogStats()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -936,6 +945,8 @@ function Watcher.dumpNow()
         nextQuestSummary = nextQuestSummary,
         trainingEta = trainingEta,
         timeCoins = State.getTimeCoinInfo(),
+        timeCoinOffers = (type(State.getTimeCoinOfferSummary) == "function") and State.getTimeCoinOfferSummary() or nil,
+        guardianAutopilot = guardianAutopilot,
         rates = State.getSessionRates(),
         activeMode = State.activeMode,
         doing = State.doing,

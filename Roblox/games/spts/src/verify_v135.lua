@@ -470,8 +470,14 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
+    if type(report.v850) == "table" then
+        record("v850SleighConfigProbe", report.v850.sleighConfigFound == true or report.v850.sleighOwned == false, report.v850.sleighConfigFound)
+        record("v850GuardianAutopilotReady", type(report.v850.guardianAutopilot) == "table", report.v850.guardianAutopilot)
+        record("v850TimeCoinOfferSummaryReady", type(report.v850.timeCoinOffers) == "table", report.v850.timeCoinOffers)
+        record("v850LegacyTrophyStatusReady", type(report.v850.legacyTrophy) == "table", report.v850.legacyTrophy)
+    end
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
     record("immortalShieldZeroDeaths", (tonumber(report.health.deaths) or 0) == 0, report.health.deaths)
@@ -1720,7 +1726,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1771,7 +1777,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.4.1 already running", nil
+        return false, "Verify v8.5.0 already running", nil
     end
     verifyState.running = true
 
@@ -1791,7 +1797,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1992,6 +1998,38 @@ function VerifyV135.run(services)
             skillLvlCachePath = "GenesisHub/cache/skill_lvl_caps.json",
         }
 
+        local lpV850 = Players.LocalPlayer
+        local bpV850 = lpV850 and lpV850:FindFirstChildOfClass("Backpack")
+        local charV850 = State.getCharacter()
+        local sleighOwned = (charV850 and charV850:FindFirstChild("CometSleigh") ~= nil)
+            or (bpV850 and bpV850:FindFirstChild("CometSleigh") ~= nil)
+            or false
+        local rsV850 = game:GetService("ReplicatedStorage")
+        local santaFolder = rsV850:FindFirstChild("SantaSleigh")
+        local santaCfg = santaFolder and santaFolder:FindFirstChild("Config")
+        local trophyToolFound = false
+        for _, container in ipairs({ charV850, bpV850 }) do
+            if container then
+                for _, child in ipairs(container:GetChildren()) do
+                    if child:IsA("Tool") and child:GetAttribute("LegacyTier") ~= nil then
+                        trophyToolFound = true
+                        break
+                    end
+                end
+            end
+        end
+        local v850Audit = {
+            sleighOwned = sleighOwned,
+            sleighConfigFound = santaCfg ~= nil,
+            sleighStateEventFound = (santaFolder and santaFolder:FindFirstChild("StateEvent") ~= nil) or false,
+            guardianAutopilot = (type(trainSvc) == "table" and type(trainSvc.getGuardianAutopilotStatus) == "function") and trainSvc.getGuardianAutopilotStatus() or nil,
+            timeCoinOffers = (type(State.getTimeCoinOfferSummary) == "function") and State.getTimeCoinOfferSummary() or nil,
+            legacyTrophy = {
+                eventFound = rsV850:FindFirstChild("LegacyTrophyEvent") ~= nil,
+                toolFound = trophyToolFound,
+                verifiedPayload = "Raise",
+            },
+        }
         local report = {
             meta = meta,
             phase1 = phase1,
@@ -2010,6 +2048,7 @@ function VerifyV135.run(services)
             v800 = v800Audit,
             v810 = v810Audit,
             v820 = v820Audit,
+            v850 = v850Audit,
             v137 = v137Audit,
             v138 = v138Audit,
             v139 = v139Audit,
@@ -2036,7 +2075,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.4.1: %d/%d passed (%d failed)%s",
+            "Verify v8.5.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -2048,7 +2087,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.4.1 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.5.0 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end

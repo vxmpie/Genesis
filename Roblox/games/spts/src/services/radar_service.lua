@@ -138,7 +138,14 @@ function RadarService.inspectPlayer(plr)
     local hpPct = math.clamp(math.floor((hp / math.max(humMaxHp, 1)) * 100 + 0.5), 0, 100)
     local maxHp = State.getPlayerRealMaxHp(hum)
     local estBT = State.estimatePlayerBTFromMaxHp(plr, maxHp)
+    local psTarget = (type(State.getPowerSenseTarget) == "function") and State.getPowerSenseTarget(plr) or nil
     local estTotalPower, rawLog, powerSource = State.getPlayerDecodedPower(plr)
+    if psTarget ~= nil then
+        powerSource = "power_sense"
+        if tonumber(psTarget.power) and tonumber(psTarget.power) > 0 then
+            estTotalPower = tonumber(psTarget.power)
+        end
+    end
     local powerRatio = State.getPlayerPowerRatio(plr)
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
@@ -174,7 +181,7 @@ function RadarService.inspectPlayer(plr)
     local enemyCanMeltUs = enemyInvisPP ~= nil and rawLocalPP > 0 and enemyInvisPP >= (rawLocalPP * PVP_SOUL_DRAIN_RATIO)
 
     local guardianPlr = State.getPlayerGuardian(plr)
-    local senseAlpha = State.getPowerSenseAlpha(plr)
+    local senseAlpha = (psTarget and tonumber(psTarget.alpha)) or State.getPowerSenseAlpha(plr)
     local lbTag = State.getPlayerLeaderboardTag(plr)
     local isNonAlly = (not State.isFriendCached(plr, false)) and (not KillLogService.isAllySquadMember(plr))
     local topRankedThreat = (lbTag ~= nil) and isNonAlly and (not inSafeZone)
@@ -221,7 +228,7 @@ function RadarService.inspectPlayer(plr)
     if senseAlpha and senseAlpha > 0 and (not inSafeZone) and verdict == "UNKNOWN" then
         verdict = "YOU CAN 1-SHOT (FS)"
         verdictColor = "#4ADE80"
-        powerSource = powerSource or "PowerSense"
+        powerSource = "power_sense"
     end
     if guardianPlr and guardianPlr ~= LocalPlayer and (not inSafeZone) then
         local gChar = guardianPlr.Character

@@ -301,6 +301,7 @@ local function buildQuestsSubTab(ctx, box)
     Theme.addToggle(box, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
     Theme.addToggle(box, "q_auto_index", "Auto Claim Index Sets", "Claim completed 5-piece Hunt Index set rewards")
     Theme.addToggle(box, "q_auto_token_gift", "Auto Claim 4x Token Gift (v1.38)", "Automatically claim pending v1.38 4x Token Gift rewards")
+    Theme.addToggle(box, "q_auto_claim_legacy_trophy", "Legacy Trophy Auto-Raise (v1672)", "Trigger verified LegacyTrophyEvent Raise when holding a LegacyTier tool (45s cooldown)")
     local tutExpertDep = hub:addDependencyBox(box)
     Theme.addToggle(tutExpertDep, "q_auto_tutorial", "Auto Complete Tutorial", "Complete safe unfinished TutorialRemote steps every 15s")
     Theme.bindDependency(hub, tutExpertDep, { { "ui_expert_mode", true } })
@@ -786,20 +787,28 @@ local function buildGearSkinsSubTab(ctx, box)
 end
 
 local function formatTimeCoinShopSummary()
-    local snap = (type(State.getTimeCoinShopSnapshot) == "function") and State.getTimeCoinShopSnapshot() or {}
-    local coins = tonumber(snap.coins) or 0
-    local loaded = snap.loaded == true
-    local offerCount = 0
-    if type(snap.offers) == "table" then
-        for _ in pairs(snap.offers) do
-            offerCount = offerCount + 1
-        end
-    end
+    local sum = (type(State.getTimeCoinOfferSummary) == "function") and State.getTimeCoinOfferSummary() or nil
     local f2pText = (Config.get("surv_f2p_guard") == true) and "F2P Guard ON" or "F2P Guard OFF"
-    if not loaded then
+    if not sum or sum.loaded ~= true then
         return string.format("TimeCoin Shop: Syncing... | %s", f2pText)
     end
-    return string.format("Time Coins: %s | Offers: %d | %s", State.formatNumber(coins), offerCount, f2pText)
+    local offers = type(sum.activeOffers) == "table" and sum.activeOffers or {}
+    local affordableCount = 0
+    for _, o in ipairs(offers) do
+        if o.affordable == true then
+            affordableCount = affordableCount + 1
+        end
+    end
+    local x2Txt = sum.x2Owned and "x2: OWNED" or string.format("x2: -%s TC", State.formatNumber(sum.x2Shortfall or 0))
+    return string.format(
+        "TC: %s (+%s/hr) | %s | Offers: %d (%d buyable) | %s",
+        State.formatNumber(sum.coins or 0),
+        State.formatNumber(sum.coinsPerHour or 1),
+        x2Txt,
+        #offers,
+        affordableCount,
+        f2pText
+    )
 end
 
 local function buildPacksShopSubTab(ctx, box)

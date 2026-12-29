@@ -953,7 +953,9 @@ local function startLiveRefreshLoop(ctx)
                     and (Config.get("ui_tactical_radar") == true or Config.get("ui_ar_beacons") == true)
                     and Config.get("perf_3d_disabled") ~= true
                     and Config.get("perf_extreme_afk") ~= true
-                if ctx.tacticalRadar and (t0 - lastRadarAt) >= 0.5 then
+                local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
+                local radarCadence = mainVisible and 0.5 or 0.6
+                if ctx.tacticalRadar and (t0 - lastRadarAt) >= radarCadence then
                     lastRadarAt = t0
                     if radarActive then
                         pcall(ctx.tacticalRadar.update, ctx.tacticalRadar)
@@ -968,36 +970,46 @@ local function startLiveRefreshLoop(ctx)
                 if ctx.hub and type(ctx.hub.ensureIdentity) == "function" then
                     ctx.hub:ensureIdentity()
                 end
-                local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
                 local activeTab = (mainVisible and type(ctx.hub.getActiveTabName) == "function" and ctx.hub:getActiveTabName()) or ""
                 KillLogService.setUiActive(mainVisible and activeTab == "Survival")
                 local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
                 local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
                 if mainVisible or miniVisible or afkVisible then
-                    if mainVisible or afkVisible then
-                        local perf = Watcher.getPerfSnapshot()
-                        local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot)
-                        local sharedSnap = okSnap and liveSnap or nil
-                        if miniVisible then
-                            lastMiniHudAt = t0
-                            updateMiniHud(ctx, perf, sharedSnap)
-                        end
-                        if mainVisible then
-                            refreshActiveTab(ctx, lastRefreshAt, sharedSnap)
-                        end
+                    if not mainVisible then
                         if afkVisible and (t0 - lastAfkAt) >= 2.0 then
                             lastAfkAt = t0
+                            local perf = Watcher.getPerfSnapshot()
+                            local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot, { compact = true })
+                            local sharedSnap = okSnap and liveSnap or nil
                             updateAfkOverlay(ctx, perf, sharedSnap)
+                            if miniVisible and (t0 - lastMiniHudAt) >= 2.0 then
+                                lastMiniHudAt = t0
+                                updateMiniHud(ctx, perf, sharedSnap)
+                            end
+                            Watcher.recordTiming("ui_refresh", os.clock() - t0)
+                        elseif miniVisible and (t0 - lastMiniHudAt) >= 2.0 then
+                            lastMiniHudAt = t0
+                            local perf = Watcher.getPerfSnapshot()
+                            local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot, { compact = true })
+                            local sharedSnap = okSnap and liveSnap or nil
+                            updateMiniHud(ctx, perf, sharedSnap)
+                            Watcher.recordTiming("ui_refresh", os.clock() - t0)
                         end
-                        Watcher.recordTiming("ui_refresh", os.clock() - t0)
-                    elseif miniVisible and (t0 - lastMiniHudAt) >= 2.0 then
-                        lastMiniHudAt = t0
-                        local perf = Watcher.getPerfSnapshot()
-                        local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot, { compact = true })
-                        local sharedSnap = okSnap and liveSnap or nil
-                        updateMiniHud(ctx, perf, sharedSnap)
-                        Watcher.recordTiming("ui_refresh", os.clock() - t0)
+                        return
                     end
+                    local perf = Watcher.getPerfSnapshot()
+                    local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot)
+                    local sharedSnap = okSnap and liveSnap or nil
+                    if miniVisible then
+                        lastMiniHudAt = t0
+                        updateMiniHud(ctx, perf, sharedSnap)
+                    end
+                    refreshActiveTab(ctx, lastRefreshAt, sharedSnap)
+                    if afkVisible and (t0 - lastAfkAt) >= 2.0 then
+                        lastAfkAt = t0
+                        updateAfkOverlay(ctx, perf, sharedSnap)
+                    end
+                    Watcher.recordTiming("ui_refresh", os.clock() - t0)
                 end
             end, function(err)
                 return tostring(err)
