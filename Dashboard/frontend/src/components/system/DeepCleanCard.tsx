@@ -19,6 +19,8 @@ import {
   OpsSwitch,
   StatusBadge,
 } from '../ui';
+import { ComponentCleanupPanel } from './ComponentCleanupPanel';
+import { ShadowCleanupPanel } from './ShadowCleanupPanel';
 
 interface DeepCleanCardProps {
   onScan: () => void;
@@ -89,7 +91,8 @@ export const DeepCleanCard: React.FC<DeepCleanCardProps> = ({
   const disabledLowerSet = new Set(disabledTargets.map((t) => t.toLowerCase()));
 
   const enabledPreviewItems = deepCleanPreview.filter(
-    (item) => item.enabled !== false && !disabledLowerSet.has(item.name.toLowerCase())
+    (item) =>
+      item.enabled !== false && !item.skipped && !disabledLowerSet.has(item.name.toLowerCase())
   );
   const totalMb = enabledPreviewItems.reduce((acc, item) => acc + item.size_mb, 0);
   const totalFiles = enabledPreviewItems.reduce((acc, item) => acc + item.file_count, 0);
@@ -352,6 +355,17 @@ export const DeepCleanCard: React.FC<DeepCleanCardProps> = ({
         </div>
       </div>
 
+      {/* Manual System Maintenance */}
+      <div className="space-y-2">
+        <div className="text-[11px] font-mono uppercase tracking-wider text-ops-muted">
+          Manual System Maintenance
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <ComponentCleanupPanel />
+          <ShadowCleanupPanel />
+        </div>
+      </div>
+
       {/* Add Custom Target Mini-Form */}
       {addFormOpen && (
         <form
@@ -463,8 +477,8 @@ export const DeepCleanCard: React.FC<DeepCleanCardProps> = ({
           {lastResult.details.length > 0 && (
             <span className="text-ops-secondary">
               {lastResult.details
-                .filter((d) => d.freed_mb > 0 || d.deleted > 0)
-                .map((d) => `${d.name}: ${d.freed_mb} MB`)
+                .filter((d) => d.freed_mb > 0 || d.deleted > 0 || d.skipped)
+                .map((d) => (d.skipped ? `${d.name}: skipped (${d.skip_reason ?? 'unsafe'})` : `${d.name}: ${d.freed_mb} MB`))
                 .join(' | ')}
             </span>
           )}
@@ -562,8 +576,19 @@ export const DeepCleanCard: React.FC<DeepCleanCardProps> = ({
 
                 <div className="flex flex-col items-end gap-1.5 shrink-0">
                   <div className="text-right font-mono">
-                    <div className="num text-xs font-semibold text-ops-warn">{item.size_mb} MB</div>
-                    <div className="num text-[10px] text-ops-muted">{item.file_count} files</div>
+                    {item.skipped ? (
+                      <div
+                        className="text-[10px] text-ops-warn max-w-[12rem] whitespace-normal"
+                        title={item.skip_reason ?? undefined}
+                      >
+                        Skipped: {item.skip_reason ?? 'unsafe right now'}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="num text-xs font-semibold text-ops-warn">{item.size_mb} MB</div>
+                        <div className="num text-[10px] text-ops-muted">{item.file_count} files</div>
+                      </>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5">
                     {source === 'discovered' && (

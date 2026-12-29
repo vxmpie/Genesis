@@ -203,6 +203,8 @@ class TestSptsAuditAndDiscordLayout(unittest.IsolatedAsyncioTestCase):
     async def test_discord_bot_handles_audit_and_bridge_sync(self) -> None:
         mock_audit = {
             "ok": True,
+            "audit_passed": True,
+            "failed_checks": [],
             "summary_line": "ST:25/25 | V:29/29 | P:5/5 | Err:0",
             "reports": {"selftest": "25/25", "verify": "29/29", "probe": "5/5", "errors": 0},
             "ack": {"detail": "Acked (ok): ST:25/25 | V:29/29 | P:5/5 | Err:0"},
@@ -223,13 +225,106 @@ class TestSptsAuditAndDiscordLayout(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(files_a)
         self.assertIsNone(files_b)
+        self.assertEqual(resp_a["embeds"][0]["color"], 0x10B981)
         self.assertIn("ST:25/25 | V:29/29 | P:5/5 | Err:0", resp_a["embeds"][0]["description"])
         self.assertIn("6.4s", resp_a["embeds"][0]["description"])
         self.assertIn("3.2s", resp_b["embeds"][0]["description"])
 
-    async def test_run_spts_audit_and_sync_requires_ack_and_pull_ok(self) -> None:
+    async def test_discord_bot_audit_sync_warning_and_error_embeds(self) -> None:
+        warn_audit = {
+            "ok": True,
+            "audit_passed": False,
+            "failed_checks": ["verify:checkAlpha", "selftest:State.HpSanity"],
+            "summary_line": "ST:24/25 | V:28/29 | P:5/5 | Err:0",
+            "reports": {"selftest": "24/25", "verify": "28/29", "probe": "5/5", "errors": 0},
+            "ack": {"detail": "Acked (warn)"},
+            "pull": {"pulled_count": 8},
+            "duration_sec": 4.1,
+        }
+        fail_audit = {
+            "ok": False,
+            "audit_passed": False,
+            "failed_checks": [],
+            "summary_line": "ST:n/a | V:n/a | P:n/a | Err:0",
+            "reports": {"selftest": "n/a", "verify": "n/a", "probe": "n/a", "errors": 0},
+            "ack": {"detail": "timeout"},
+            "pull": {"pulled_count": 0},
+            "duration_sec": 25.0,
+        }
+        with patch.object(discord_bot, "run_spts_audit_and_sync", new_callable=AsyncMock, return_value=warn_audit), patch.object(
+            discord_bot, "refresh_spts_board", new_callable=AsyncMock
+        ):
+            resp_warn, _ = await discord_bot._execute_command_action("spts_audit_sync")
+        warn_embed = resp_warn["embeds"][0]
+        self.assertEqual(warn_embed["color"], 0xF59E0B)
+        self.assertIn("Audit Complete (Warnings)", warn_embed["title"])
+        self.assertEqual(warn_embed["fields"][0]["name"], "Failed Checks")
+        self.assertIn("verify:checkAlpha", warn_embed["fields"][0]["value"])
+        self.assertIn("selftest:State.HpSanity", warn_embed["fields"][0]["value"])
+
+        with patch.object(discord_bot, "run_spts_audit_and_sync", new_callable=AsyncMock, return_value=fail_audit), patch.object(
+            discord_bot, "refresh_spts_board", new_callable=AsyncMock
+        ):
+            resp_fail, _ = await discord_bot._execute_command_action("spts_audit_sync")
+        self.assertEqual(resp_fail["embeds"][0]["color"], 0xEF4444)
+
+    def test_summarize_live_spts_reports_extracts_failed_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            live = Path(td)
+            (live / "spts_verify_v135.json").write_text(
+                json.dumps(
+                    {
+                        "passed": 2,
+                        "failed": 1,
+                        "summaryChecks": [
+                            {"name": "versionMatchesBuildInfo", "ok": True},
+                            {"name": "v870EvGuard", "ok": False},
+                        ],
+                        "health": {"runtimeErrors": 0},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (live / "spts_selftest.json").write_text(
+                json.dumps(
+                    {
+                        "passed": 1,
+                        "failed": 1,
+                        "checks": [
+                            {"name": "State.ClientPlrData", "ok": True},
+                            {"name": "State.HpSanity", "ok": False},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (live / "spts_audit_probe.json").write_text(
+                json.dumps({"passed": 5, "failed": 0}),
+                encoding="utf-8",
+            )
+            summary = bridge_sync.summarize_live_spts_reports(live)
+        self.assertEqual(summary["failed_checks"], ["verify:v870EvGuard", "selftest:State.HpSanity"])
+        self.assertEqual(summary["selftest"], "1/2")
+        self.assertEqual(summary["verify"], "2/3")
+
+    async def test_run_spts_audit_and_sync_separates_transport_and_verdict(self) -> None:
         base_bridge = {"ok": True, "duration_sec": 1.0, "results": {}}
-        base_reports = {"selftest": "25/25", "verify": "29/29", "probe": "5/5", "errors": 0, "summary_line": "ST:25/25 | V:29/29 | P:5/5 | Err:0"}
+        base_reports = {
+            "selftest": "25/25",
+            "verify": "29/29",
+            "probe": "5/5",
+            "errors": 0,
+            "failed_checks": [],
+            "summary_line": "ST:25/25 | V:29/29 | P:5/5 | Err:0",
+        }
+        warn_reports = {
+            "selftest": "24/25",
+            "verify": "28/29",
+            "probe": "5/5",
+            "errors": 0,
+            "failed_checks": ["verify:v870EvGuard", "selftest:State.HpSanity"],
+            "summary_line": "ST:24/25 | V:28/29 | P:5/5 | Err:0",
+        }
 
         with patch.object(
             bridge_sync, "send_spts_remote_command_adb", return_value={"ok": True, "acked": False, "detail": "pending"}
@@ -258,6 +353,20 @@ class TestSptsAuditAndDiscordLayout(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res_pull_fail["pull"]["ok"])
 
         with patch.object(
+            bridge_sync, "send_spts_remote_command_adb", return_value={"ok": False, "acked": True, "detail": "warn"}
+        ), patch.object(
+            bridge_sync, "pull_spts_lightweight_files", return_value={"ok": True, "pulled_count": 8}
+        ), patch.object(
+            bridge_sync, "trigger_bridge_sync_now", new_callable=AsyncMock, return_value=base_bridge
+        ), patch.object(
+            bridge_sync, "summarize_live_spts_reports", return_value=warn_reports
+        ), patch.object(bridge_sync, "add_event"):
+            res_warn = await bridge_sync.run_spts_audit_and_sync()
+        self.assertTrue(res_warn["ok"])
+        self.assertFalse(res_warn["audit_passed"])
+        self.assertEqual(res_warn["failed_checks"], ["verify:v870EvGuard", "selftest:State.HpSanity"])
+
+        with patch.object(
             bridge_sync, "send_spts_remote_command_adb", return_value={"ok": True, "acked": True, "detail": "ok"}
         ), patch.object(
             bridge_sync, "pull_spts_lightweight_files", return_value={"ok": True, "pulled_count": 8}
@@ -268,6 +377,46 @@ class TestSptsAuditAndDiscordLayout(unittest.IsolatedAsyncioTestCase):
         ), patch.object(bridge_sync, "add_event"):
             res_ok = await bridge_sync.run_spts_audit_and_sync()
         self.assertTrue(res_ok["ok"])
+        self.assertTrue(res_ok["audit_passed"])
+        self.assertEqual(res_ok["failed_checks"], [])
+
+    async def test_audit_sync_route_http_200_on_warning_and_502_on_transport_fail(self) -> None:
+        class _JsonReq:
+            def __init__(self, peer_ip: str):
+                self.client = SimpleNamespace(host=peer_ip)
+                self.headers = {}
+                self.query_params = {}
+
+            async def json(self):
+                return {}
+
+        warn_payload = {
+            "ok": True,
+            "audit_passed": False,
+            "failed_checks": ["verify:v870EvGuard"],
+            "summary_line": "ST:25/25 | V:28/29 | P:5/5 | Err:0",
+        }
+        fail_payload = {
+            "ok": False,
+            "audit_passed": False,
+            "failed_checks": [],
+            "summary_line": "ST:n/a | V:n/a | P:n/a | Err:0",
+        }
+        with patch.object(routes, "is_request_authenticated", return_value=False), patch.object(
+            routes, "run_spts_audit_and_sync", new_callable=AsyncMock, return_value=warn_payload
+        ):
+            resp_warn = await routes.api_spts_audit_sync(_JsonReq("127.0.0.1"))
+        self.assertEqual(resp_warn.status_code, 200)
+        body_warn = json.loads(resp_warn.body.decode("utf-8"))
+        self.assertTrue(body_warn["ok"])
+        self.assertFalse(body_warn["audit_passed"])
+        self.assertEqual(body_warn["failed_checks"], ["verify:v870EvGuard"])
+
+        with patch.object(routes, "is_request_authenticated", return_value=False), patch.object(
+            routes, "run_spts_audit_and_sync", new_callable=AsyncMock, return_value=fail_payload
+        ):
+            resp_fail = await routes.api_spts_audit_sync(_JsonReq("127.0.0.1"))
+        self.assertEqual(resp_fail.status_code, 502)
 
 
 if __name__ == "__main__":

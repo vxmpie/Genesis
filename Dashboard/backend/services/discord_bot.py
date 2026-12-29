@@ -2452,26 +2452,46 @@ async def _execute_command_action(
         res = await run_spts_audit_and_sync(include_dumps=False, wait_ack_sec=25.0)
         asyncio.create_task(refresh_spts_board())
         ok = bool(res.get("ok"))
+        audit_passed = bool(res.get("audit_passed", ok))
+        failed_checks = [str(c) for c in (res.get("failed_checks") or []) if str(c).strip()]
         rep = res.get("reports") or {}
         ack = res.get("ack") or {}
         pull = res.get("pull") or {}
-        icon = UI_ICONS["green"] if ok else UI_ICONS["yellow"]
-        color = 0x10B981 if ok else 0xF59E0B
-        return {
-            "embeds": [
+        if ok and audit_passed:
+            icon = UI_ICONS["green"]
+            color = 0x10B981
+            title = tr(lang, "SPTS Audit & Sync Complete", "ตรวจและซิงก์ SPTS เรียบร้อย")
+        elif ok and not audit_passed:
+            icon = UI_ICONS["yellow"]
+            color = 0xF59E0B
+            title = tr(lang, "Audit Complete (Warnings)", "ตรวจเสร็จสิ้น (มีคำเตือน)")
+        else:
+            icon = UI_ICONS["red"]
+            color = 0xEF4444
+            title = tr(lang, "SPTS Audit & Sync Failed", "ตรวจและซิงก์ SPTS ล้มเหลว")
+        embed: dict = {
+            "title": f"{icon} {title}",
+            "description": (
+                f"Summary: `{res.get('summary_line', 'n/a')}`\n"
+                f"Self-Test: `{rep.get('selftest', 'n/a')}` | Verify: `{rep.get('verify', 'n/a')}` | Probe: `{rep.get('probe', 'n/a')}` | Errors: `{rep.get('errors', 0)}`\n"
+                f"Remote ACK: `{ack.get('detail', 'none')}`\n"
+                f"Live Pull: `{pull.get('pulled_count', 0)}` files | Duration: `{res.get('duration_sec', 0)}s`"
+            ),
+            "color": color,
+            "timestamp": _utc_iso_now(),
+        }
+        if ok and not audit_passed and failed_checks:
+            listed = "\n".join(f"- `{item}`" for item in failed_checks[:20])
+            if len(failed_checks) > 20:
+                listed += f"\n- ... (+{len(failed_checks) - 20} more)"
+            embed["fields"] = [
                 {
-                    "title": f"{icon} {tr(lang, 'SPTS Audit & Sync Complete', 'ตรวจและซิงก์ SPTS เรียบร้อย')}",
-                    "description": (
-                        f"Summary: `{res.get('summary_line', 'n/a')}`\n"
-                        f"Self-Test: `{rep.get('selftest', 'n/a')}` | Verify: `{rep.get('verify', 'n/a')}` | Probe: `{rep.get('probe', 'n/a')}` | Errors: `{rep.get('errors', 0)}`\n"
-                        f"Remote ACK: `{ack.get('detail', 'none')}`\n"
-                        f"Live Pull: `{pull.get('pulled_count', 0)}` files | Duration: `{res.get('duration_sec', 0)}s`"
-                    ),
-                    "color": color,
-                    "timestamp": _utc_iso_now(),
+                    "name": tr(lang, "Failed Checks", "รายการตรวจที่พบคำเตือน"),
+                    "value": listed[:1024],
+                    "inline": False,
                 }
             ]
-        }, None
+        return {"embeds": [embed]}, None
 
     if action == "bridge_sync":
         res = await trigger_bridge_sync_now(all_projects=True, sync_agy=True, force=True)

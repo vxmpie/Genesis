@@ -28,6 +28,7 @@ from backend.core.config import (
     update_alerts_config,
 )
 from backend.core.events import add_event, get_recent_events
+from backend.services.backup_service import create_dr_snapshot
 from backend.services.bridge_sync import run_spts_audit_and_sync, trigger_bridge_sync_now
 from backend.services.discord_notifier import notifier, purge_discord_channel_messages
 from backend.services.maintenance import (
@@ -604,6 +605,79 @@ async def api_deep_clean_compact_vdi(request: Request):
     return JSONResponse(result)
 
 
+@router.get("/api/deep-clean/component-cleanup/preview")
+async def api_component_cleanup_preview(request: Request):
+    auth_err = _require_auth(request)
+    if auth_err:
+        return auth_err
+    return JSONResponse(await asyncio.to_thread(component_cleanup_preview))
+
+
+async def _run_component_cleanup_bg() -> None:
+    try:
+        result = await run_component_store_cleanup_async("manual")
+    except Exception as exc:
+        result = {
+            "name": "Windows Component Store Cleanup",
+            "trigger": "manual",
+            "timestamp": "",
+            "ok": False,
+            "skipped": False,
+            "error": str(exc),
+        }
+    await broadcast_event({"type": "component_cleanup_result", "data": result})
+
+
+@router.post("/api/deep-clean/component-cleanup/run")
+async def api_component_cleanup_run(request: Request):
+    auth_err = _require_auth(request)
+    if auth_err:
+        return auth_err
+    preview = await asyncio.to_thread(component_cleanup_preview)
+    if preview.get("skip_reason"):
+        return JSONResponse(
+            {
+                "name": preview["name"],
+                "trigger": "manual",
+                "timestamp": "",
+                "ok": True,
+                "skipped": True,
+                "started": False,
+                "skip_reason": preview["skip_reason"],
+            }
+        )
+    await broadcast_event({"type": "component_cleanup_started", "name": preview["name"]})
+    asyncio.create_task(_run_component_cleanup_bg())
+    return JSONResponse(
+        {
+            "name": preview["name"],
+            "trigger": "manual",
+            "ok": True,
+            "skipped": False,
+            "started": True,
+        },
+        status_code=202,
+    )
+
+
+@router.get("/api/deep-clean/shadow-cleanup/preview")
+async def api_shadow_cleanup_preview(request: Request):
+    auth_err = _require_auth(request)
+    if auth_err:
+        return auth_err
+    return JSONResponse(await asyncio.to_thread(shadow_copy_preview))
+
+
+@router.post("/api/deep-clean/shadow-cleanup/run")
+async def api_shadow_cleanup_run(request: Request):
+    auth_err = _require_auth(request)
+    if auth_err:
+        return auth_err
+    result = await run_shadow_copy_cleanup_async("manual")
+    await broadcast_event({"type": "shadow_cleanup_result", "data": result})
+    return JSONResponse(result)
+
+
 @router.get("/api/hardening")
 async def api_hardening():
     return JSONResponse(await asyncio.to_thread(check_hardening_drift))
@@ -735,6 +809,25 @@ async def api_bridge_sync(request: Request):
     )
     status_code = 200 if result.get("ok") else 500
     return JSONResponse(result, status_code=status_code)
+
+
+@router.post("/api/system/backup")
+async def api_system_backup(request: Request):
+    auth_err = _require_auth_or_direct_localhost(request)
+    if auth_err:
+        return auth_err
+    keep = 7
+    try:
+        body = await request.json()
+        if isinstance(body, dict) and body.get("keep") is not None:
+            keep = max(1, min(30, int(body["keep"])))
+    except Exception:
+        pass
+    try:
+        result = await asyncio.to_thread(create_dr_snapshot, None, keep)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+    return JSONResponse(result)
 
 
 @router.post("/api/system/restart")

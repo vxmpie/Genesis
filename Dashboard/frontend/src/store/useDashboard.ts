@@ -9,6 +9,7 @@ import type {
   AutoRejoinUpdateResult,
   ChartHistory,
   ClientConfig,
+  ComponentCleanupResult,
   ConnectionState,
   CoreAffinityInfo,
   DeepCleanExecuteResult,
@@ -205,6 +206,8 @@ interface DashboardState {
   pendingOps: Record<string, number>;
   lastDeepCleanResult: DeepCleanExecuteResult | null;
   lastVdiCompactResult: VdiCompactResult | null;
+  lastComponentCleanupResult: ComponentCleanupResult | null;
+  lastShadowCleanupResult: ShadowCleanupResult | null;
   lastAlertTestResult: AlertTestResult | null;
   lastAlertPurgeResult: AlertsPurgeResult | null;
   lastAlertsSavedAt: number | null;
@@ -248,6 +251,8 @@ interface DashboardState {
   setIsDeepCleaning: (v: boolean) => void;
   setIsScanningClean: (v: boolean) => void;
   setIsCompactingVdi: (v: boolean) => void;
+  setIsCleaningComponents: (v: boolean) => void;
+  setIsCleaningShadows: (v: boolean) => void;
   setIsBoosting: (v: boolean) => void;
   setIsTestingAlert: (v: boolean) => void;
   setIsSavingAlerts: (v: boolean) => void;
@@ -259,6 +264,8 @@ interface DashboardState {
   pruneStalePendingOps: (maxAgeMs?: number) => void;
   setLastDeepCleanResult: (res: DeepCleanExecuteResult | null) => void;
   setLastVdiCompactResult: (res: VdiCompactResult | null) => void;
+  setLastComponentCleanupResult: (res: ComponentCleanupResult | null) => void;
+  setLastShadowCleanupResult: (res: ShadowCleanupResult | null) => void;
   applyAutoRejoinUpdate: (update: AutoRejoinUpdateResult) => void;
   applyServerModeUpdate: (update: ServerModeUpdateResult) => void;
   applyGamePresetsUpdate: (presets: GamePreset[], config?: ClientConfig) => void;
@@ -345,6 +352,8 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
   pendingOps: {},
   lastDeepCleanResult: null,
   lastVdiCompactResult: null,
+  lastComponentCleanupResult: null,
+  lastShadowCleanupResult: null,
   lastAlertTestResult: null,
   lastAlertPurgeResult: null,
   lastAlertsSavedAt: null,
@@ -460,6 +469,8 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
   setIsDeepCleaning: (isDeepCleaning) => set({ isDeepCleaning }),
   setIsScanningClean: (isScanningClean) => set({ isScanningClean }),
   setIsCompactingVdi: (isCompactingVdi) => set({ isCompactingVdi }),
+  setIsCleaningComponents: (isCleaningComponents) => set({ isCleaningComponents }),
+  setIsCleaningShadows: (isCleaningShadows) => set({ isCleaningShadows }),
   setIsBoosting: (isBoosting) => set({ isBoosting }),
   setIsTestingAlert: (isTestingAlert) => set({ isTestingAlert }),
   setIsSavingAlerts: (isSavingAlerts) => set({ isSavingAlerts }),
@@ -500,6 +511,10 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
     }),
   setLastDeepCleanResult: (lastDeepCleanResult) => set({ lastDeepCleanResult }),
   setLastVdiCompactResult: (lastVdiCompactResult) => set({ lastVdiCompactResult }),
+  setLastComponentCleanupResult: (lastComponentCleanupResult) =>
+    set({ lastComponentCleanupResult }),
+  setLastShadowCleanupResult: (lastShadowCleanupResult) =>
+    set({ lastShadowCleanupResult }),
   applyAutoRejoinUpdate: (update) =>
     set((s) => {
       const nextConfig = s.config
@@ -701,6 +716,8 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
       isDeepCleaning: false,
       isScanningClean: false,
       isCompactingVdi: false,
+      isCleaningComponents: false,
+      isCleaningShadows: false,
       isBoosting: false,
       isTestingAlert: false,
       isSavingAlerts: false,
@@ -722,6 +739,8 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
             isDeepCleaning: false,
             isScanningClean: false,
             isCompactingVdi: false,
+            isCleaningComponents: false,
+            isCleaningShadows: false,
             isBoosting: false,
             isTestingAlert: false,
             isSavingAlerts: false,
@@ -744,6 +763,8 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
       isDeepCleaning: false,
       isScanningClean: false,
       isCompactingVdi: false,
+      isCleaningComponents: false,
+      isCleaningShadows: false,
       isBoosting: false,
       isTestingAlert: false,
       isSavingAlerts: false,

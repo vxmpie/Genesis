@@ -140,7 +140,60 @@ DEEP_CLEAN_TARGETS: list[dict] = [
         "max_age_days": 3,
         "skip_recent_slog_hours": 24,
     },
+    {
+        "name": "NVIDIA DX Shader Cache",
+        "category": "Cache",
+        "description": "NVIDIA DirectX shader cache (rebuilt automatically, locked files skipped)",
+        "path": os.path.expandvars(r"%LOCALAPPDATA%\NVIDIA\DXCache"),
+        "requires_service_stop": None,
+    },
+    {
+        "name": "NVIDIA GL Shader Cache",
+        "category": "Cache",
+        "description": "NVIDIA OpenGL shader cache (rebuilt automatically, locked files skipped)",
+        "path": os.path.expandvars(r"%LOCALAPPDATA%\NVIDIA\GLCache"),
+        "requires_service_stop": None,
+    },
+    {
+        "name": "Roblox Asset Cache",
+        "category": "Cache",
+        "description": "Roblox PC client asset storage cache (skipped while Roblox is running)",
+        "path": os.path.expandvars(r"%LOCALAPPDATA%\Roblox\rbx-storage"),
+        "requires_service_stop": None,
+        "blocking_processes": "roblox",
+    },
+    {
+        "name": "Roblox Downloads",
+        "category": "Cache",
+        "description": "Roblox PC client downloaded installer packages (skipped while Roblox is running)",
+        "path": os.path.expandvars(r"%LOCALAPPDATA%\Roblox\Downloads"),
+        "requires_service_stop": None,
+        "blocking_processes": "roblox",
+    },
+    {
+        "name": "LINE Render Cache",
+        "category": "Cache",
+        "description": "LINE qmlcache and qtpipelinecache folders only (skipped while LINE is running)",
+        "path": os.path.expandvars(r"%LOCALAPPDATA%\LINE\Cache"),
+        "requires_service_stop": None,
+        "blocking_processes": "line",
+        "subdir_filter": "line_render",
+    },
 ]
+
+_BLOCKING_PROCESS_GROUPS: dict[str, frozenset[str]] = {
+    "roblox": frozenset(
+        {
+            "robloxplayerbeta.exe",
+            "robloxstudiobeta.exe",
+            "robloxplayerinstaller.exe",
+            "robloxstudioinstaller.exe",
+            "robloxplayerlauncher.exe",
+        }
+    ),
+    "line": frozenset({"line.exe"}),
+}
+_BLOCKING_GROUP_LABELS: dict[str, str] = {"roblox": "Roblox", "line": "LINE"}
 
 _MEMORY_DMP = r"C:\Windows\MEMORY.DMP"
 
@@ -367,6 +420,69 @@ def _is_excluded_target(dirpath: str, rel_path: str, target_name: str, excludes:
     return False
 
 
+# --- Target Safety Gates ---
+def _running_process_names() -> set[str]:
+    names: set[str] = set()
+    for proc in psutil.process_iter(["name"]):
+        try:
+            pname = str(proc.info.get("name") or "").lower()
+        except Exception:
+            continue
+        if pname:
+            names.add(pname)
+    return names
+
+
+def _get_target_skip_reason(target: dict, running: set[str] | None = None) -> str | None:
+    group = target.get("blocking_processes")
+    if not group:
+        return None
+    blockers = _BLOCKING_PROCESS_GROUPS.get(str(group), frozenset())
+    procs = running if running is not None else _running_process_names()
+    hits = sorted(blockers & procs)
+    if not hits:
+        return None
+    label = _BLOCKING_GROUP_LABELS.get(str(group), str(group))
+    return f"{label} is running ({', '.join(hits)}); close it to clean this cache"
+
+
+def _is_line_render_dir(name: str) -> bool:
+    low = name.lower()
+    return low == "qmlcache" or low.startswith("qtpipelinecache")
+
+
+def _get_target_walk_roots(path: str, subdir_filter: str | None) -> list[str]:
+    if not subdir_filter:
+        return [path]
+    if subdir_filter != "line_render":
+        return []
+    roots: list[str] = []
+    try:
+        with os.scandir(path) as it:
+            for entry in it:
+                if not _is_line_render_dir(entry.name):
+                    continue
+                child = Path(entry.path)
+                if _is_reparse_or_symlink(child) or not entry.is_dir(follow_symlinks=False):
+                    continue
+                roots.append(entry.path)
+    except OSError:
+        return []
+    return sorted(roots)
+
+
+def _discovery_denied_subtrees() -> set[str]:
+    local = os.environ.get("LOCALAPPDATA", "").strip()
+    if not local or "%" in local:
+        return set()
+    denied: set[str] = set()
+    for name in ("LINE", "NVIDIA", "Roblox"):
+        joined = os.path.join(local, name)
+        denied.add(_norm_lower(joined))
+        denied.add(_norm_lower(os.path.realpath(joined)))
+    return denied
+
+
 def _get_known_target_paths() -> set[str]:
     known: set[str] = {_norm_lower(t["path"]) for t in DEEP_CLEAN_TARGETS}
     known.add(_norm_lower(_MEMORY_DMP))
@@ -411,6 +527,7 @@ def discover_dynamic_cache_targets(
     )
 
     known_paths = _get_known_target_paths()
+    denied_subtrees = _discovery_denied_subtrees()
     discovered_paths: set[str] = set()
     discovered: list[dict] = []
 
@@ -421,7 +538,12 @@ def discover_dynamic_cache_targets(
                 for d in dirs
                 if d.lower() not in _PROTECTED_DISCOVERY_DIRS
                 and not _is_reparse_or_symlink(Path(dirpath) / d)
+                and os.path.normpath(os.path.join(dirpath, d)).lower() not in denied_subtrees
             ]
+            norm_walk = os.path.normpath(dirpath).lower()
+            if any(norm_walk == ds or norm_walk.startswith(ds + os.sep) for ds in denied_subtrees):
+                dirs[:] = []
+                continue
 
             rel = os.path.relpath(dirpath, root)
             if rel == ".":
@@ -507,6 +629,8 @@ def _collect_all_clean_targets() -> list[dict]:
                 "requires_service_stop": target.get("requires_service_stop"),
                 "max_age_days": target.get("max_age_days"),
                 "skip_recent_slog_hours": target.get("skip_recent_slog_hours"),
+                "blocking_processes": target.get("blocking_processes"),
+                "subdir_filter": target.get("subdir_filter"),
                 "source": "builtin",
                 "enabled": target["name"].lower() not in disabled_set,
             }
@@ -555,17 +679,49 @@ def deep_clean_preview() -> list[dict]:
         if str(x).strip()
     }
     preview: list[dict] = []
+    running_names: set[str] | None = None
 
     for target in _collect_all_clean_targets():
         folder = target["path"]
         if not os.path.exists(folder) or not _is_safe_clean_path(folder):
             continue
-        total_size, file_count = _measure_directory(
-            folder,
-            pattern=target.get("file_pattern"),
-            max_age_days=target.get("max_age_days"),
-            skip_recent_slog_hours=target.get("skip_recent_slog_hours"),
-        )
+        if target.get("blocking_processes"):
+            if running_names is None:
+                running_names = _running_process_names()
+            skip_reason = _get_target_skip_reason(target, running_names)
+            if skip_reason:
+                preview.append(
+                    {
+                        "name": target["name"],
+                        "category": target.get("category", "System"),
+                        "description": target.get("description", ""),
+                        "path": folder,
+                        "file_count": 0,
+                        "size_mb": 0.0,
+                        "requires_service_stop": None,
+                        "source": target.get("source", "builtin"),
+                        "enabled": bool(target.get("enabled", True)),
+                        "max_age_days": target.get("max_age_days"),
+                        "file_pattern": target.get("file_pattern"),
+                        "skip_recent_slog_hours": target.get("skip_recent_slog_hours"),
+                        "blocking_processes": target.get("blocking_processes"),
+                        "subdir_filter": target.get("subdir_filter"),
+                        "skipped": True,
+                        "skip_reason": skip_reason,
+                    }
+                )
+                continue
+        total_size = 0
+        file_count = 0
+        for walk_root in _get_target_walk_roots(folder, target.get("subdir_filter")):
+            sz, cnt = _measure_directory(
+                walk_root,
+                pattern=target.get("file_pattern"),
+                max_age_days=target.get("max_age_days"),
+                skip_recent_slog_hours=target.get("skip_recent_slog_hours"),
+            )
+            total_size += sz
+            file_count += cnt
         if file_count > 0:
             preview.append(
                 {
@@ -581,6 +737,8 @@ def deep_clean_preview() -> list[dict]:
                     "max_age_days": target.get("max_age_days"),
                     "file_pattern": target.get("file_pattern"),
                     "skip_recent_slog_hours": target.get("skip_recent_slog_hours"),
+                    "blocking_processes": target.get("blocking_processes"),
+                    "subdir_filter": target.get("subdir_filter"),
                 }
             )
 
@@ -636,6 +794,22 @@ def deep_clean_execute(targets: list[str] | None = None, trigger: str = "manual"
                 path = item["path"]
                 if not _is_safe_clean_path(path):
                     continue
+                if item.get("skipped") or item.get("blocking_processes"):
+                    live_reason = item.get("skip_reason") or _get_target_skip_reason(
+                        item, _running_process_names()
+                    )
+                    if live_reason:
+                        results.append(
+                            {
+                                "name": item["name"],
+                                "deleted": 0,
+                                "freed_mb": 0.0,
+                                "source": item.get("source", "builtin"),
+                                "skipped": True,
+                                "skip_reason": live_reason,
+                            }
+                        )
+                        continue
                 service = item.get("requires_service_stop")
                 service_was_running = False
                 freed = 0
@@ -654,7 +828,7 @@ def deep_clean_execute(targets: list[str] | None = None, trigger: str = "manual"
                         pass
 
                 try:
-                    if os.path.isfile(path) and not os.path.islink(path):
+                    if os.path.isfile(path) and not os.path.islink(path) and not item.get("subdir_filter"):
                         try:
                             freed = os.path.getsize(path)
                             os.remove(path)
@@ -667,7 +841,11 @@ def deep_clean_execute(targets: list[str] | None = None, trigger: str = "manual"
                         skip_slog_hours = item.get("skip_recent_slog_hours")
 
                         if os.path.exists(path) and not _is_reparse_or_symlink(Path(path)):
-                            for root, dirs, files in os.walk(path, topdown=False, followlinks=False):
+                            walk_roots = _get_target_walk_roots(path, item.get("subdir_filter"))
+                        else:
+                            walk_roots = []
+                        for walk_root in walk_roots:
+                            for root, dirs, files in os.walk(walk_root, topdown=False, followlinks=False):
                                 for f in files:
                                     fp = os.path.join(root, f)
                                     eligible, sz = _is_file_eligible(
@@ -1018,6 +1196,323 @@ def compact_stopped_mumu_vdis(trigger: str = "manual") -> dict:
 
 
 # --- Auto Deep Clean Config & Scheduler Helpers ---
+# --- Windows Component Store Cleanup (manual only) ---
+_COMPONENT_CLEANUP_LOCK = threading.Lock()
+_COMPONENT_CLEANUP_TIMEOUT_S = 1800
+_BELOW_NORMAL_PRIORITY_CLASS = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+_COMPONENT_CLEANUP_COMMAND: tuple[str, ...] = (
+    "dism.exe",
+    "/Online",
+    "/Cleanup-Image",
+    "/StartComponentCleanup",
+)
+_REBOOT_PENDING_KEYS: tuple[str, ...] = (
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired",
+)
+_SERVICING_PROCESS_NAMES: frozenset[str] = frozenset({"trustedinstaller.exe", "tiworker.exe"})
+
+
+def _is_reboot_pending() -> bool:
+    for sub_key in _REBOOT_PENDING_KEYS:
+        try:
+            handle = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub_key, 0, winreg.KEY_READ)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        try:
+            winreg.CloseKey(handle)
+        except Exception:
+            pass
+        return True
+    return False
+
+
+def get_component_cleanup_skip_reason() -> str | None:
+    if _is_reboot_pending():
+        return "A reboot is pending; restart Windows before component store cleanup"
+    running = _running_process_names()
+    servicing = sorted(_SERVICING_PROCESS_NAMES & running)
+    if servicing:
+        return f"Windows servicing is active ({', '.join(servicing)})"
+    if "dism.exe" in running:
+        return "dism.exe is already running"
+    running_vms, unknown_running = _get_running_mumu_vm_names([])
+    if running_vms or unknown_running:
+        return "All MuMu VMs must be offline before component store cleanup"
+    return None
+
+
+def component_cleanup_preview() -> dict:
+    is_running = _COMPONENT_CLEANUP_LOCK.locked()
+    skip_reason = (
+        "Component store cleanup already in progress"
+        if is_running
+        else get_component_cleanup_skip_reason()
+    )
+    return {
+        "name": "Windows Component Store Cleanup",
+        "category": "System",
+        "description": "DISM StartComponentCleanup (manual only, never ResetBase)",
+        "size_mb": None,
+        "size_known": False,
+        "manual_only": True,
+        "running": is_running,
+        "skip_reason": skip_reason,
+    }
+
+
+def run_component_store_cleanup(trigger: str = "manual") -> dict:
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    base: dict = {"name": "Windows Component Store Cleanup", "trigger": trigger, "timestamp": now_str}
+    if trigger != "manual":
+        return {**base, "ok": False, "skipped": True, "skip_reason": "Component store cleanup is manual only"}
+    if not _COMPONENT_CLEANUP_LOCK.acquire(blocking=False):
+        return {**base, "ok": False, "skipped": True, "skip_reason": "Component store cleanup already in progress"}
+    try:
+        skip_reason = get_component_cleanup_skip_reason()
+        if skip_reason:
+            add_event("clean", f"Component Store Cleanup: skipped -- {skip_reason}")
+            return {**base, "ok": True, "skipped": True, "skip_reason": skip_reason}
+
+        command = list(_COMPONENT_CLEANUP_COMMAND)
+        if any("resetbase" in part.lower() for part in command):
+            return {**base, "ok": False, "skipped": True, "skip_reason": "ResetBase is forbidden"}
+        try:
+            proc = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=_COMPONENT_CLEANUP_TIMEOUT_S,
+                creationflags=_CREATE_NO_WINDOW | _BELOW_NORMAL_PRIORITY_CLASS,
+            )
+        except subprocess.TimeoutExpired:
+            add_event("clean", "Component Store Cleanup: timed out")
+            return {**base, "ok": False, "skipped": False, "error": "DISM timed out"}
+        except OSError as exc:
+            return {**base, "ok": False, "skipped": False, "error": f"Failed to start DISM: {exc}"}
+
+        ok = proc.returncode == 0
+        tail = (proc.stdout or "").strip().splitlines()[-3:]
+        add_event("clean", f"Component Store Cleanup: exit code {proc.returncode}")
+        return {
+            **base,
+            "ok": ok,
+            "skipped": False,
+            "return_code": proc.returncode,
+            "output_tail": tail,
+        }
+    finally:
+        _COMPONENT_CLEANUP_LOCK.release()
+
+
+async def run_component_store_cleanup_async(trigger: str = "manual") -> dict:
+    return await asyncio.to_thread(run_component_store_cleanup, trigger)
+
+
+# --- System Restore & Shadow Copies Cleanup (manual only) ---
+_SHADOW_CLEANUP_LOCK = threading.Lock()
+_SHADOW_CLEANUP_TIMEOUT_S = 120
+_SHADOW_CLEANUP_COMMAND: tuple[str, ...] = (
+    "vssadmin.exe",
+    "delete",
+    "shadows",
+    "/for=C:",
+    "/all",
+    "/quiet",
+)
+_VSS_USED_SPACE_RE = re.compile(
+    r"Used Shadow Copy Storage space:\s*([\d,]+(?:\.\d+)?)\s*(TB|GB|MB|KB|BYTES|B)\b",
+    re.IGNORECASE,
+)
+_VSS_UNIT_TO_MB: dict[str, float] = {
+    "B": 1.0 / (1024.0 * 1024.0),
+    "BYTES": 1.0 / (1024.0 * 1024.0),
+    "KB": 1.0 / 1024.0,
+    "MB": 1.0,
+    "GB": 1024.0,
+    "TB": 1024.0 * 1024.0,
+}
+
+
+def get_shadow_cleanup_skip_reason() -> str | None:
+    running = _running_process_names()
+    if "vssadmin.exe" in running:
+        return "vssadmin.exe is already running"
+    servicing = sorted(_SERVICING_PROCESS_NAMES & running)
+    if servicing:
+        return f"Windows servicing is active ({', '.join(servicing)})"
+    return None
+
+
+def _parse_vss_storage_mb(stdout: str) -> float:
+    if not stdout:
+        return 0.0
+    match = _VSS_USED_SPACE_RE.search(stdout)
+    if not match:
+        return 0.0
+    raw_num = match.group(1).replace(",", "")
+    unit = match.group(2).upper()
+    factor = _VSS_UNIT_TO_MB.get(unit)
+    if factor is None:
+        return 0.0
+    try:
+        value = float(raw_num)
+    except ValueError:
+        return 0.0
+    return round(value * factor, 1)
+
+
+def shadow_copy_preview() -> dict:
+    is_running = _SHADOW_CLEANUP_LOCK.locked()
+    skip_reason: str | None = (
+        "Shadow copy cleanup already in progress"
+        if is_running
+        else get_shadow_cleanup_skip_reason()
+    )
+    used_mb = 0.0
+    shadow_count = 0
+
+    try:
+        storage_proc = subprocess.run(
+            ["vssadmin.exe", "list", "shadowstorage", "/for=C:"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        storage_out = storage_proc.stdout or ""
+        storage_err = storage_proc.stderr or ""
+        if storage_proc.returncode == 0:
+            used_mb = _parse_vss_storage_mb(storage_out)
+        elif "access is denied" in (storage_out + storage_err).lower():
+            if skip_reason is None:
+                skip_reason = "Administrator privileges required for vssadmin"
+
+        shadows_proc = subprocess.run(
+            ["vssadmin.exe", "list", "shadows", "/for=C:"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        shadows_out = shadows_proc.stdout or ""
+        shadows_err = shadows_proc.stderr or ""
+        if shadows_proc.returncode == 0:
+            shadow_count = shadows_out.count("Shadow Copy ID:")
+        elif "access is denied" in (shadows_out + shadows_err).lower():
+            if skip_reason is None:
+                skip_reason = "Administrator privileges required for vssadmin"
+    except subprocess.TimeoutExpired:
+        used_mb = 0.0
+        shadow_count = 0
+        if skip_reason is None:
+            skip_reason = "vssadmin timed out"
+    except OSError as exc:
+        used_mb = 0.0
+        shadow_count = 0
+        if skip_reason is None:
+            skip_reason = f"Failed to query vssadmin: {exc}"
+
+    return {
+        "name": "System Restore & Shadow Copies",
+        "category": "System",
+        "description": "Delete Volume Shadow Copies on C: (manual only)",
+        "used_mb": used_mb,
+        "used_gb": round(used_mb / 1024.0, 2),
+        "shadow_count": shadow_count,
+        "manual_only": True,
+        "running": is_running,
+        "skip_reason": skip_reason,
+    }
+
+
+def run_shadow_copy_cleanup(trigger: str = "manual") -> dict:
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    base: dict = {
+        "name": "System Restore & Shadow Copies",
+        "trigger": trigger,
+        "timestamp": now_str,
+    }
+    if trigger != "manual":
+        return {
+            **base,
+            "ok": False,
+            "skipped": True,
+            "skip_reason": "Shadow copy cleanup is manual only",
+        }
+    if not _SHADOW_CLEANUP_LOCK.acquire(blocking=False):
+        return {
+            **base,
+            "ok": False,
+            "skipped": True,
+            "skip_reason": "Shadow copy cleanup already in progress",
+        }
+    try:
+        skip_reason = get_shadow_cleanup_skip_reason()
+        if skip_reason:
+            add_event("clean", f"Shadow Copy Cleanup: skipped -- {skip_reason}")
+            return {**base, "ok": True, "skipped": True, "skip_reason": skip_reason}
+
+        before = shadow_copy_preview()
+        before_mb = float(before.get("used_mb") or 0.0)
+        before_count = int(before.get("shadow_count") or 0)
+        if before_count == 0 and before_mb == 0.0:
+            return {
+                **base,
+                "ok": True,
+                "skipped": False,
+                "freed_mb": 0.0,
+                "deleted_count": 0,
+                "return_code": 0,
+            }
+
+        try:
+            proc = subprocess.run(
+                list(_SHADOW_CLEANUP_COMMAND),
+                capture_output=True,
+                text=True,
+                timeout=_SHADOW_CLEANUP_TIMEOUT_S,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+        except subprocess.TimeoutExpired:
+            add_event("clean", "Shadow Copy Cleanup: timed out")
+            return {**base, "ok": False, "skipped": False, "error": "vssadmin timed out"}
+        except OSError as exc:
+            return {
+                **base,
+                "ok": False,
+                "skipped": False,
+                "error": f"Failed to start vssadmin: {exc}",
+            }
+
+        after = shadow_copy_preview()
+        after_mb = float(after.get("used_mb") or 0.0)
+        after_count = int(after.get("shadow_count") or 0)
+        freed_mb = max(0.0, round(before_mb - after_mb, 1))
+        deleted_count = max(0, before_count - after_count)
+        ok = proc.returncode == 0
+        add_event(
+            "clean",
+            f"Shadow Copy Cleanup: exit code {proc.returncode}, freed {freed_mb} MB ({deleted_count} deleted)",
+        )
+        return {
+            **base,
+            "ok": ok,
+            "skipped": False,
+            "freed_mb": freed_mb,
+            "deleted_count": deleted_count,
+            "return_code": proc.returncode,
+        }
+    finally:
+        _SHADOW_CLEANUP_LOCK.release()
+
+
+async def run_shadow_copy_cleanup_async(trigger: str = "manual") -> dict:
+    return await asyncio.to_thread(run_shadow_copy_cleanup, trigger)
+
+
 def _compute_next_scheduled_run(enabled: bool, target_hour: int) -> str | None:
     if not enabled:
         return None

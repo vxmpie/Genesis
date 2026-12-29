@@ -144,6 +144,38 @@ export async function postRestartServer(
   );
 }
 
+export async function getComponentCleanupPreview(
+  token: string
+): Promise<ApiResponse<ComponentCleanupPreview>> {
+  return apiFetch<ComponentCleanupPreview>('/api/deep-clean/component-cleanup/preview', {}, token);
+}
+
+export async function postComponentCleanupRun(
+  token: string
+): Promise<ApiResponse<ComponentCleanupResult>> {
+  return apiFetch<ComponentCleanupResult>(
+    '/api/deep-clean/component-cleanup/run',
+    { method: 'POST', body: JSON.stringify({}) },
+    token
+  );
+}
+
+export async function getShadowCleanupPreview(
+  token: string
+): Promise<ApiResponse<ShadowCleanupPreview>> {
+  return apiFetch<ShadowCleanupPreview>('/api/deep-clean/shadow-cleanup/preview', {}, token);
+}
+
+export async function postShadowCleanupRun(
+  token: string
+): Promise<ApiResponse<ShadowCleanupResult>> {
+  return apiFetch<ShadowCleanupResult>(
+    '/api/deep-clean/shadow-cleanup/run',
+    { method: 'POST', body: JSON.stringify({}) },
+    token
+  );
+}
+
 export interface ResolvePlaceResponse {
   place_id: number;
   game_name: string;

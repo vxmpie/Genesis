@@ -189,6 +189,41 @@ export function useWebSocket() {
           store.addToast('error', msg.data.error || 'VDI compact failed');
         }
         break;
+      case 'component_cleanup_started':
+        store.setIsCleaningComponents(true);
+        store.addToast('system', 'Windows Component Store Cleanup started in background');
+        break;
+      case 'component_cleanup_result':
+        store.setIsCleaningComponents(false);
+        store.setLastComponentCleanupResult(msg.data);
+        if (msg.data.skipped) {
+          store.addToast(
+            'system',
+            `Component Cleanup skipped: ${msg.data.skip_reason ?? 'unsafe conditions'}`
+          );
+        } else if (msg.data.ok) {
+          store.addToast('success', 'Windows Component Store Cleanup completed');
+        } else {
+          store.addToast('error', msg.data.error || 'Component Store Cleanup failed');
+        }
+        break;
+      case 'shadow_cleanup_result':
+        store.setIsCleaningShadows(false);
+        store.setLastShadowCleanupResult(msg.data);
+        if (msg.data.skipped) {
+          store.addToast(
+            'system',
+            `Shadow Copy Cleanup skipped: ${msg.data.skip_reason ?? 'unsafe conditions'}`
+          );
+        } else if (msg.data.ok) {
+          store.addToast(
+            'success',
+            `Shadow Copy Cleanup freed ${msg.data.freed_mb ?? 0} MB (${msg.data.deleted_count ?? 0} deleted)`
+          );
+        } else {
+          store.addToast('error', msg.data.error || 'Shadow Copy Cleanup failed');
+        }
+        break;
       case 'vm_disk_status':
         store.clearPendingOp('vmdisk:refresh');
         store.setVmDisk(msg.data);

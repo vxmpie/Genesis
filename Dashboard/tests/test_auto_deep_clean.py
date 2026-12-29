@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import json
 import os
@@ -457,6 +458,483 @@ class TestAutoDeepCleanEngine(unittest.IsolatedAsyncioTestCase):
                 st_del, body_del = await _call_asgi("DELETE", "/api/deep-clean/custom-targets/MyCustomApp")
                 self.assertEqual(st_del, 200)
                 self.assertTrue(body_del["ok"])
+
+
+class _FakeProc:
+    def __init__(self, name: str, cmdline: list[str] | None = None) -> None:
+        self.info = {"name": name, "cmdline": cmdline or []}
+
+
+def _fake_iter(names: list[str]):
+    def _inner(_attrs: list[str] | None = None):
+        return [_FakeProc(n) for n in names]
+
+    return _inner
+
+
+class TestGatedCleanupTargets(unittest.TestCase):
+    def setUp(self) -> None:
+        self._orig_maint = copy.deepcopy(maintenance.CONFIG.get("maintenance", {}))
+        with maintenance.CONFIG_LOCK:
+            maintenance.CONFIG.setdefault("maintenance", {})["auto_discovery_enabled"] = False
+            maintenance.CONFIG["maintenance"]["disabled_clean_targets"] = []
+            maintenance.CONFIG["maintenance"]["custom_clean_targets"] = []
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        with maintenance.CONFIG_LOCK:
+            maintenance.CONFIG["maintenance"] = copy.deepcopy(self._orig_maint)
+        self._tmp.cleanup()
+
+    def _target(self, name: str) -> dict:
+        return next(t for t in maintenance.DEEP_CLEAN_TARGETS if t["name"] == name)
+
+    def test_new_targets_present_with_expected_paths(self) -> None:
+        local = os.path.expandvars(r"%LOCALAPPDATA%")
+        expected = {
+            "NVIDIA DX Shader Cache": os.path.join(local, "NVIDIA", "DXCache"),
+            "NVIDIA GL Shader Cache": os.path.join(local, "NVIDIA", "GLCache"),
+            "Roblox Asset Cache": os.path.join(local, "Roblox", "rbx-storage"),
+            "Roblox Downloads": os.path.join(local, "Roblox", "Downloads"),
+            "LINE Render Cache": os.path.join(local, "LINE", "Cache"),
+        }
+        for name, path in expected.items():
+            self.assertEqual(os.path.normcase(self._target(name)["path"]), os.path.normcase(path))
+        self.assertEqual(self._target("Roblox Asset Cache")["blocking_processes"], "roblox")
+        self.assertEqual(self._target("LINE Render Cache")["blocking_processes"], "line")
+        all_paths = " ".join(t["path"].lower() for t in maintenance.DEEP_CLEAN_TARGETS)
+        self.assertNotIn("programdata\\nvidia corporation", all_paths)
+        self.assertNotIn("roblox\\versions", all_paths)
+        self.assertNotIn("mumu", all_paths)
+
+    def _run_execute(self, targets: list[dict], procs: list[str]) -> dict:
+        with patch.object(maintenance, "DEEP_CLEAN_TARGETS", targets), patch.object(
+            maintenance, "_is_safe_clean_path", return_value=True
+        ), patch.object(maintenance.psutil, "process_iter", side_effect=_fake_iter(procs)), patch.object(
+            maintenance.subprocess, "run"
+        ), patch.object(maintenance, "add_event"):
+            return maintenance.deep_clean_execute(targets=None, trigger="manual")
+
+    def _roblox_targets(self) -> tuple[list[dict], Path]:
+        store = self.base / "Roblox" / "rbx-storage"
+        (store / "ab").mkdir(parents=True)
+        (store / "ab" / "asset.bin").write_bytes(b"x" * 64)
+        target = dict(self._target("Roblox Asset Cache"))
+        target["path"] = str(store)
+        return [target], store
+
+    def test_roblox_gate_skips_when_running(self) -> None:
+        targets, store = self._roblox_targets()
+        res = self._run_execute(targets, ["RobloxPlayerBeta.exe", "explorer.exe"])
+        detail = next(d for d in res["details"] if d["name"] == "Roblox Asset Cache")
+        self.assertTrue(detail["skipped"])
+        self.assertIn("robloxplayerbeta.exe", detail["skip_reason"])
+        self.assertTrue((store / "ab" / "asset.bin").exists())
+
+    def test_roblox_gate_proceeds_when_closed(self) -> None:
+        targets, store = self._roblox_targets()
+        res = self._run_execute(targets, ["explorer.exe"])
+        detail = next(d for d in res["details"] if d["name"] == "Roblox Asset Cache")
+        self.assertFalse(detail.get("skipped", False))
+        self.assertEqual(detail["deleted"], 1)
+        self.assertTrue(store.exists())
+        self.assertFalse((store / "ab" / "asset.bin").exists())
+
+    def _line_layout(self) -> tuple[list[dict], Path]:
+        line = self.base / "LINE"
+        cache = line / "Cache"
+        for sub in ("qmlcache", "qtpipelinecache-x86_64-little_endian-llp64", "3f9a1c2e7b"):
+            (cache / sub).mkdir(parents=True)
+            (cache / sub / "blob.dat").write_bytes(b"y" * 32)
+        (cache / "dinfo.bin").write_bytes(b"d")
+        (cache / "uinfo.bin").write_bytes(b"u")
+        (line / "Data").mkdir()
+        (line / "Data" / "chat.db").write_bytes(b"c")
+        target = dict(self._target("LINE Render Cache"))
+        target["path"] = str(cache)
+        return [target], line
+
+    def test_line_gate_skips_when_running(self) -> None:
+        targets, line = self._line_layout()
+        res = self._run_execute(targets, ["LINE.exe"])
+        detail = next(d for d in res["details"] if d["name"] == "LINE Render Cache")
+        self.assertTrue(detail["skipped"])
+        self.assertTrue((line / "Cache" / "qmlcache" / "blob.dat").exists())
+
+    def test_line_only_render_subfolders_cleaned(self) -> None:
+        targets, line = self._line_layout()
+        res = self._run_execute(targets, [])
+        detail = next(d for d in res["details"] if d["name"] == "LINE Render Cache")
+        self.assertEqual(detail["deleted"], 2)
+        cache = line / "Cache"
+        self.assertFalse((cache / "qmlcache" / "blob.dat").exists())
+        self.assertFalse((cache / "qtpipelinecache-x86_64-little_endian-llp64" / "blob.dat").exists())
+        self.assertTrue((cache / "qmlcache").is_dir())
+        self.assertTrue((cache / "dinfo.bin").exists())
+        self.assertTrue((cache / "uinfo.bin").exists())
+        self.assertTrue((cache / "3f9a1c2e7b" / "blob.dat").exists())
+        self.assertTrue((line / "Data" / "chat.db").exists())
+
+    def test_discovery_never_sweeps_line(self) -> None:
+        line_gpu = self.base / "LINE" / "Data" / "GPUCache"
+        line_gpu.mkdir(parents=True)
+        (line_gpu / "data_0").write_bytes(b"z" * 2048)
+        with patch.dict(os.environ, {"LOCALAPPDATA": str(self.base)}):
+            found = maintenance.discover_dynamic_cache_targets(roots=[str(self.base)], min_mb=0, excludes=[])
+        self.assertFalse(any("line" in item["path"].lower() for item in found))
+
+
+class TestComponentStoreCleanup(unittest.TestCase):
+    def _run(self, procs: list[str], reboot: bool = False) -> tuple[dict, object]:
+        def _open_key(_hive: object, sub_key: str, *_a: object) -> object:
+            if reboot and "RebootPending" in sub_key:
+                return object()
+            raise FileNotFoundError(sub_key)
+
+        with patch.object(maintenance.winreg, "OpenKey", side_effect=_open_key), patch.object(
+            maintenance.winreg, "CloseKey"
+        ), patch.object(maintenance.psutil, "process_iter", side_effect=_fake_iter(procs)), patch.object(
+            maintenance.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="done", stderr="")
+        ) as run_mock, patch.object(maintenance, "add_event"):
+            return maintenance.run_component_store_cleanup("manual"), run_mock
+
+    def test_skips_on_pending_reboot(self) -> None:
+        res, run_mock = self._run([], reboot=True)
+        self.assertTrue(res["skipped"])
+        self.assertIn("reboot", res["skip_reason"].lower())
+        run_mock.assert_not_called()
+
+    def test_skips_when_tiworker_running(self) -> None:
+        res, run_mock = self._run(["TiWorker.exe"])
+        self.assertTrue(res["skipped"])
+        self.assertIn("tiworker.exe", res["skip_reason"])
+        run_mock.assert_not_called()
+
+    def test_skips_when_mumu_running(self) -> None:
+        res, run_mock = self._run(["MuMuVMMHeadless.exe"])
+        self.assertTrue(res["skipped"])
+        self.assertIn("MuMu", res["skip_reason"])
+        run_mock.assert_not_called()
+
+    def test_skips_when_dism_running(self) -> None:
+        res, run_mock = self._run(["dism.exe"])
+        self.assertTrue(res["skipped"])
+        run_mock.assert_not_called()
+
+    def test_runs_without_resetbase(self) -> None:
+        res, run_mock = self._run([])
+        self.assertTrue(res["ok"])
+        run_mock.assert_called_once()
+        cmd = run_mock.call_args.args[0]
+        self.assertIn("/StartComponentCleanup", cmd)
+        self.assertFalse(any("resetbase" in str(p).lower() for p in cmd))
+        self.assertEqual(run_mock.call_args.kwargs["timeout"], 1800)
+
+    def test_non_manual_trigger_refused(self) -> None:
+        with patch.object(maintenance.subprocess, "run") as run_mock:
+            res = maintenance.run_component_store_cleanup("scheduled")
+        self.assertTrue(res["skipped"])
+        run_mock.assert_not_called()
+
+    def test_auto_loop_never_calls_dism(self) -> None:
+        with patch.object(maintenance, "run_component_store_cleanup") as dism_mock, patch.object(
+            maintenance, "deep_clean_execute", return_value={"total_freed_mb": 0.0, "total_deleted": 0, "details": []}
+        ), patch.object(
+            maintenance, "compact_stopped_mumu_vdis", return_value={"ok": True, "total_freed_mb": 0.0}
+        ), patch.object(maintenance, "_emit_auto_clean_notification"), patch.object(
+            maintenance.psutil, "disk_usage", return_value=SimpleNamespace(free=0)
+        ):
+            try:
+                maintenance.run_scheduled_auto_clean()
+            except Exception:
+                pass
+            try:
+                maintenance.evaluate_threshold_auto_clean(now_ts=time.time() + 10**9)
+            except Exception:
+                pass
+        dism_mock.assert_not_called()
+        src = Path(maintenance.__file__).read_text(encoding="utf-8")
+        loop_src = src[src.index("async def maintenance_loop"):]
+        self.assertNotIn("component_store_cleanup", loop_src)
+
+
+class TestComponentCleanupRoutes(unittest.IsolatedAsyncioTestCase):
+    async def test_routes_require_auth(self) -> None:
+        with patch.object(auth_mod, "is_auth_enabled", return_value=True), patch.object(
+            maintenance.subprocess, "run"
+        ) as run_mock:
+            st_prev, _ = await _call_asgi("GET", "/api/deep-clean/component-cleanup/preview")
+            st_run, _ = await _call_asgi("POST", "/api/deep-clean/component-cleanup/run", body={})
+        self.assertEqual(st_prev, 401)
+        self.assertEqual(st_run, 401)
+        run_mock.assert_not_called()
+
+    async def test_preview_and_run_report_skip(self) -> None:
+        reason = "All MuMu VMs must be offline before component store cleanup"
+        with patch.object(auth_mod, "is_auth_enabled", return_value=False), patch.object(
+            maintenance, "get_component_cleanup_skip_reason", return_value=reason
+        ), patch.object(maintenance.subprocess, "run") as run_mock, patch.object(maintenance, "add_event"):
+            st_prev, body_prev = await _call_asgi("GET", "/api/deep-clean/component-cleanup/preview")
+            st_run, body_run = await _call_asgi("POST", "/api/deep-clean/component-cleanup/run", body={})
+        self.assertEqual(st_prev, 200)
+        self.assertIsNone(body_prev["size_mb"])
+        self.assertEqual(body_prev["skip_reason"], reason)
+        self.assertEqual(st_run, 200)
+        self.assertTrue(body_run["skipped"])
+        self.assertEqual(body_run["trigger"], "manual")
+        run_mock.assert_not_called()
+
+    async def test_run_starts_background_task_when_safe(self) -> None:
+        mock_result = {
+            "name": "Windows Component Store Cleanup",
+            "trigger": "manual",
+            "timestamp": "2026-12-04 10:15:00",
+            "ok": True,
+            "skipped": False,
+            "return_code": 0,
+        }
+        with patch.object(auth_mod, "is_auth_enabled", return_value=False), patch.object(
+            maintenance, "get_component_cleanup_skip_reason", return_value=None
+        ), patch.object(
+            maintenance, "run_component_store_cleanup", return_value=mock_result
+        ), patch(
+            "backend.api.routes.broadcast_event", new_callable=unittest.mock.AsyncMock
+        ) as bcast_mock:
+            st_run, body_run = await _call_asgi("POST", "/api/deep-clean/component-cleanup/run", body={})
+            await asyncio.sleep(0.05)
+        self.assertEqual(st_run, 202)
+        self.assertTrue(body_run["started"])
+        self.assertFalse(body_run["skipped"])
+        types_sent = [call.args[0]["type"] for call in bcast_mock.await_args_list]
+        self.assertIn("component_cleanup_started", types_sent)
+        self.assertIn("component_cleanup_result", types_sent)
+
+    def test_execute_rechecks_running_processes_per_target(self) -> None:
+        preview_items = [
+            {
+                "name": "Roblox Asset Cache",
+                "path": r"C:\Users\test\AppData\Local\Roblox\rbx-storage",
+                "file_count": 1,
+                "size_mb": 1.0,
+                "blocking_processes": "roblox",
+                "source": "builtin",
+                "enabled": True,
+            },
+            {
+                "name": "LINE Render Cache",
+                "path": r"C:\Users\test\AppData\Local\LINE\Cache",
+                "file_count": 1,
+                "size_mb": 1.0,
+                "blocking_processes": "line",
+                "subdir_filter": "line_render",
+                "source": "builtin",
+                "enabled": True,
+            },
+        ]
+        with patch.object(maintenance, "deep_clean_preview", return_value=preview_items), patch.object(
+            maintenance, "_is_safe_clean_path", return_value=True
+        ), patch.object(
+            maintenance, "_running_process_names", side_effect=[set(), {"line.exe"}]
+        ), patch.object(
+            maintenance.os.path, "exists", return_value=False
+        ), patch.object(
+            maintenance.os.path, "isfile", return_value=False
+        ), patch.object(
+            maintenance, "add_event"
+        ):
+            res = maintenance.deep_clean_execute(trigger="manual")
+        by_name = {d["name"]: d for d in res["details"]}
+        self.assertFalse(by_name["Roblox Asset Cache"].get("skipped", False))
+        self.assertTrue(by_name["LINE Render Cache"].get("skipped", False))
+        self.assertIn("line.exe", by_name["LINE Render Cache"]["skip_reason"])
+
+
+class TestShadowCopyCleanup(unittest.TestCase):
+    def test_parse_vss_storage_mb(self) -> None:
+        self.assertEqual(
+            maintenance._parse_vss_storage_mb("Used Shadow Copy Storage space: 4.5 GB (1%)"),
+            4608.0,
+        )
+        self.assertEqual(
+            maintenance._parse_vss_storage_mb("Used Shadow Copy Storage space: 512.3 MB"),
+            512.3,
+        )
+        self.assertEqual(
+            maintenance._parse_vss_storage_mb("Used Shadow Copy Storage space: 2048 KB"),
+            2.0,
+        )
+        self.assertEqual(
+            maintenance._parse_vss_storage_mb("Used Shadow Copy Storage space: 1,048,576 B"),
+            1.0,
+        )
+        self.assertEqual(
+            maintenance._parse_vss_storage_mb("Used Shadow Copy Storage space: 1 TB"),
+            1048576.0,
+        )
+        self.assertEqual(maintenance._parse_vss_storage_mb("No items found"), 0.0)
+        self.assertEqual(maintenance._parse_vss_storage_mb(""), 0.0)
+
+    def test_preview_parses_storage_and_count(self) -> None:
+        storage_proc = SimpleNamespace(
+            returncode=0,
+            stdout="Used Shadow Copy Storage space: 2.5 GB (2%)\n",
+            stderr="",
+        )
+        shadows_proc = SimpleNamespace(
+            returncode=0,
+            stdout="Shadow Copy ID: {111}\nShadow Copy ID: {222}\n",
+            stderr="",
+        )
+        with patch.object(maintenance, "_running_process_names", return_value=set()), patch.object(
+            maintenance.subprocess, "run", side_effect=[storage_proc, shadows_proc]
+        ):
+            preview = maintenance.shadow_copy_preview()
+        self.assertEqual(preview["used_mb"], 2560.0)
+        self.assertEqual(preview["used_gb"], 2.5)
+        self.assertEqual(preview["shadow_count"], 2)
+        self.assertIsNone(preview["skip_reason"])
+        self.assertTrue(preview["manual_only"])
+
+    def test_preview_handles_access_denied(self) -> None:
+        denied_proc = SimpleNamespace(returncode=1, stdout="", stderr="Error: Access is denied.\n")
+        with patch.object(maintenance, "_running_process_names", return_value=set()), patch.object(
+            maintenance.subprocess, "run", side_effect=[denied_proc, denied_proc]
+        ):
+            preview = maintenance.shadow_copy_preview()
+        self.assertEqual(preview["used_mb"], 0.0)
+        self.assertEqual(preview["shadow_count"], 0)
+        self.assertEqual(preview["skip_reason"], "Administrator privileges required for vssadmin")
+
+    def test_non_manual_trigger_refused(self) -> None:
+        with patch.object(maintenance.subprocess, "run") as run_mock:
+            res = maintenance.run_shadow_copy_cleanup("scheduled")
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["skipped"])
+        run_mock.assert_not_called()
+
+    def test_skips_when_tiworker_or_vssadmin_running(self) -> None:
+        for proc_name in ("TiWorker.exe", "vssadmin.exe"):
+            with patch.object(
+                maintenance, "_running_process_names", return_value={proc_name.lower()}
+            ), patch.object(maintenance.subprocess, "run") as run_mock, patch.object(
+                maintenance, "add_event"
+            ):
+                res = maintenance.run_shadow_copy_cleanup("manual")
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["skipped"])
+            self.assertIn(proc_name.lower(), res["skip_reason"])
+            run_mock.assert_not_called()
+
+    def test_noop_when_no_shadows_present(self) -> None:
+        empty_preview = {
+            "name": "System Restore & Shadow Copies",
+            "used_mb": 0.0,
+            "shadow_count": 0,
+            "skip_reason": None,
+        }
+        with patch.object(maintenance, "_running_process_names", return_value=set()), patch.object(
+            maintenance, "shadow_copy_preview", return_value=empty_preview
+        ), patch.object(maintenance.subprocess, "run") as run_mock:
+            res = maintenance.run_shadow_copy_cleanup("manual")
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["skipped"])
+        self.assertEqual(res["freed_mb"], 0.0)
+        self.assertEqual(res["deleted_count"], 0)
+        run_mock.assert_not_called()
+
+    def test_run_success_computes_freed_mb_and_deleted_count(self) -> None:
+        before = {"used_mb": 3072.0, "shadow_count": 3}
+        after = {"used_mb": 0.0, "shadow_count": 0}
+        delete_proc = SimpleNamespace(returncode=0, stdout="Successfully deleted", stderr="")
+        with patch.object(maintenance, "_running_process_names", return_value=set()), patch.object(
+            maintenance, "shadow_copy_preview", side_effect=[before, after]
+        ), patch.object(
+            maintenance.subprocess, "run", return_value=delete_proc
+        ) as run_mock, patch.object(maintenance, "add_event"):
+            res = maintenance.run_shadow_copy_cleanup("manual")
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["skipped"])
+        self.assertEqual(res["freed_mb"], 3072.0)
+        self.assertEqual(res["deleted_count"], 3)
+        self.assertEqual(res["return_code"], 0)
+        cmd = run_mock.call_args.args[0]
+        self.assertEqual(tuple(cmd), maintenance._SHADOW_CLEANUP_COMMAND)
+        self.assertEqual(run_mock.call_args.kwargs["timeout"], 120)
+
+    def test_auto_loop_never_calls_shadow_cleanup(self) -> None:
+        with patch.object(maintenance, "run_shadow_copy_cleanup") as shadow_mock, patch.object(
+            maintenance, "deep_clean_execute", return_value={"total_freed_mb": 0.0, "total_deleted": 0, "details": []}
+        ), patch.object(
+            maintenance, "compact_stopped_mumu_vdis", return_value={"ok": True, "total_freed_mb": 0.0}
+        ), patch.object(maintenance, "_emit_auto_clean_notification"), patch.object(
+            maintenance.psutil, "disk_usage", return_value=SimpleNamespace(free=0)
+        ):
+            try:
+                maintenance.run_scheduled_auto_clean()
+            except Exception:
+                pass
+            try:
+                maintenance.evaluate_threshold_auto_clean(now_ts=time.time() + 10**9)
+            except Exception:
+                pass
+        shadow_mock.assert_not_called()
+        src = Path(maintenance.__file__).read_text(encoding="utf-8")
+        loop_src = src[src.index("async def maintenance_loop"):]
+        self.assertNotIn("shadow_copy_cleanup", loop_src)
+
+
+class TestShadowCopyRoutes(unittest.IsolatedAsyncioTestCase):
+    async def test_routes_require_auth(self) -> None:
+        with patch.object(auth_mod, "is_auth_enabled", return_value=True), patch.object(
+            maintenance.subprocess, "run"
+        ) as run_mock:
+            st_prev, _ = await _call_asgi("GET", "/api/deep-clean/shadow-cleanup/preview")
+            st_run, _ = await _call_asgi("POST", "/api/deep-clean/shadow-cleanup/run", body={})
+        self.assertEqual(st_prev, 401)
+        self.assertEqual(st_run, 401)
+        run_mock.assert_not_called()
+
+    async def test_preview_and_run_broadcast_result(self) -> None:
+        mock_preview = {
+            "name": "System Restore & Shadow Copies",
+            "category": "System",
+            "description": "Delete Volume Shadow Copies on C: (manual only)",
+            "used_mb": 1024.0,
+            "used_gb": 1.0,
+            "shadow_count": 2,
+            "manual_only": True,
+            "running": False,
+            "skip_reason": None,
+        }
+        mock_result = {
+            "name": "System Restore & Shadow Copies",
+            "trigger": "manual",
+            "timestamp": "2026-12-07 00:37:00",
+            "ok": True,
+            "skipped": False,
+            "freed_mb": 1024.0,
+            "deleted_count": 2,
+            "return_code": 0,
+        }
+        with patch.object(auth_mod, "is_auth_enabled", return_value=False), patch(
+            "backend.api.routes.shadow_copy_preview", return_value=mock_preview
+        ), patch(
+            "backend.api.routes.run_shadow_copy_cleanup_async",
+            new_callable=unittest.mock.AsyncMock,
+            return_value=mock_result,
+        ), patch(
+            "backend.api.routes.broadcast_event", new_callable=unittest.mock.AsyncMock
+        ) as bcast_mock:
+            st_prev, body_prev = await _call_asgi("GET", "/api/deep-clean/shadow-cleanup/preview")
+            st_run, body_run = await _call_asgi("POST", "/api/deep-clean/shadow-cleanup/run", body={})
+        self.assertEqual(st_prev, 200)
+        self.assertEqual(body_prev["used_mb"], 1024.0)
+        self.assertEqual(body_prev["shadow_count"], 2)
+        self.assertEqual(st_run, 200)
+        self.assertEqual(body_run["freed_mb"], 1024.0)
+        self.assertEqual(body_run["deleted_count"], 2)
+        bcast_mock.assert_awaited_once_with({"type": "shadow_cleanup_result", "data": mock_result})
 
 
 if __name__ == "__main__":

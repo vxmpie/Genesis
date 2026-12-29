@@ -268,6 +268,19 @@ def _read_json_safe(path: Path) -> dict | None:
         return None
 
 
+def _extract_failed_checks(report: dict, list_key: str, prefix: str) -> list[str]:
+    items = report.get(list_key)
+    if not isinstance(items, list):
+        return []
+    failed: list[str] = []
+    for item in items:
+        if not isinstance(item, dict) or item.get("ok") is not False:
+            continue
+        name = str(item.get("name") or item.get("check") or "unnamed").strip()
+        failed.append(f"{prefix}:{name}" if prefix else name)
+    return failed
+
+
 def summarize_live_spts_reports(live_dir: Path | None = None) -> dict:
     target = live_dir or DEFAULT_LIVE_SPTS_DIR
     st = _read_json_safe(target / "spts_selftest.json") or {}
@@ -282,6 +295,14 @@ def summarize_live_spts_reports(live_dir: Path | None = None) -> dict:
     pr_fail = int(pr.get("failed", 0) or 0)
     rt_err = int((vr.get("health") or {}).get("runtimeErrors", 0) or 0) if isinstance(vr.get("health"), dict) else 0
 
+    failed_checks: list[str] = []
+    for label in (
+        *_extract_failed_checks(vr, "summaryChecks", "verify"),
+        *_extract_failed_checks(st, "checks", "selftest"),
+    ):
+        if label not in failed_checks:
+            failed_checks.append(label)
+
     st_str = f"{st_pass}/{st_pass + st_fail}" if (st_pass + st_fail) > 0 else "n/a"
     vr_str = f"{vr_pass}/{vr_pass + vr_fail}" if (vr_pass + vr_fail) > 0 else "n/a"
     pr_str = f"{pr_pass}/{pr_pass + pr_fail}" if (pr_pass + pr_fail) > 0 else "n/a"
@@ -290,6 +311,7 @@ def summarize_live_spts_reports(live_dir: Path | None = None) -> dict:
         "verify": vr_str,
         "probe": pr_str,
         "errors": rt_err,
+        "failed_checks": failed_checks,
         "summary_line": f"ST:{st_str} | V:{vr_str} | P:{pr_str} | Err:{rt_err}",
     }
 
@@ -316,19 +338,23 @@ async def run_spts_audit_and_sync(
         )
         bridge_res = await trigger_bridge_sync_now(project="Genesis", all_projects=False, sync_agy=False, force=True)
         reports = summarize_live_spts_reports(DEFAULT_LIVE_SPTS_DIR)
+        failed_checks = list(reports.get("failed_checks") or [])
         dur = round(time.monotonic() - t0, 2)
-        ok = (
-            bool(ack.get("ok"))
-            and bool(ack.get("acked"))
+        transport_ok = (
+            bool(ack.get("acked"))
             and bool(pull_res.get("ok"))
             and bool(bridge_res.get("ok"))
         )
+        audit_passed = bool(ack.get("ok")) and len(failed_checks) == 0
+        warn_suffix = f" | warnings={len(failed_checks)}" if (transport_ok and not audit_passed) else ""
         add_event(
             "system",
-            f"SPTS Audit & Sync: {reports['summary_line']} | pull={pull_res.get('pulled_count', 0)} | {dur:.1f}s",
+            f"SPTS Audit & Sync: {reports['summary_line']}{warn_suffix} | pull={pull_res.get('pulled_count', 0)} | {dur:.1f}s",
         )
         return {
-            "ok": ok,
+            "ok": transport_ok,
+            "audit_passed": audit_passed,
+            "failed_checks": failed_checks,
             "ack": ack,
             "pull": pull_res,
             "bridge": bridge_res,

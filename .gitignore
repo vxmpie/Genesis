@@ -105,3 +105,6 @@ Roblox/tools/.pulled_dumps/
 *_MasterDump.json
 .agents/mcp_config.json
 .agents/plugins/
+
+# Bridge Sync (Local-Only)
+.bridgeinclude

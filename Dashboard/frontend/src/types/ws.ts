@@ -10,6 +10,7 @@ import type {
   AutoRejoinUpdateResult,
   ChartHistory,
   ClientConfig,
+  ComponentCleanupResult,
   CoreAffinityInfo,
   CustomCleanTarget,
   DeepCleanExecuteResult,
@@ -127,6 +128,9 @@ export type WsServerMessage =
   | { type: 'deep_clean_target_added'; target: CustomCleanTarget; data: AutoCleanStatus }
   | { type: 'deep_clean_target_removed'; name: string; data: AutoCleanStatus }
   | { type: 'vdi_compact_result'; data: VdiCompactResult }
+  | { type: 'component_cleanup_started'; name: string }
+  | { type: 'component_cleanup_result'; data: ComponentCleanupResult }
+  | { type: 'shadow_cleanup_result'; data: ShadowCleanupResult }
   | { type: 'vm_disk_status'; data: VmDiskItem[] }
   | { type: 'vm_trim_result'; port: number; success: boolean }
   | { type: 'hardening_status'; data: HardeningStatus | Record<string, never> }
@@ -273,6 +277,9 @@ const KNOWN_WS_TYPES: ReadonlySet<string> = new Set([
   'deep_clean_target_added',
   'deep_clean_target_removed',
   'vdi_compact_result',
+  'component_cleanup_started',
+  'component_cleanup_result',
+  'shadow_cleanup_result',
   'vm_disk_status',
   'vm_trim_result',
   'hardening_status',
