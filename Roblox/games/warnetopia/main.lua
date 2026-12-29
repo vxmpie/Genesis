@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v33",
-    commit = "163c9ea",
-    builtAt = "2026-12-29 13:15",
+    commit = "a26c500",
+    builtAt = "2026-12-29 13:19",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "a26c500", date = "2026-12-29", message = "feat(spts): Phase 8 v8.5.0 CometSleigh cruiser, Guardian M2/PowerSense, LegacyTrophy raise & UI latency trim" },
+        { hash = "84bdf83", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.4.1 & warnetopia main.lua at 163c9ea" },
         { hash = "163c9ea", date = "2026-12-29", message = "feat(spts): Phase 7 v8.4.1 dumbbell fix, theme sync, smart gear & auto-snipe" },
         { hash = "0492f6f", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.4.0 & warnetopia main.lua at bb29239" },
         { hash = "bb29239", date = "2026-12-29", message = "feat(spts): Phase 6 v8.4.0 Obsidian Sovereign 3.0 tactical radar, AR beacons, Strategy Oracle & chart upgrades" },
         { hash = "7dbbd89", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.1 at 4198ef0" },
         { hash = "4198ef0", date = "2026-12-29", message = "feat(spts): Phase 5B v8.3.1 Flight Deck overhaul for remaining 5 tabs" },
         { hash = "0a0c5a0", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.0 at f57942a" },
-        { hash = "f57942a", date = "2026-12-29", message = "feat(spts): Phase 5A v8.3.0 Tactical Flight Deck widgets, drawer, and telemetry" },
-        { hash = "61b66b1", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.0 at 88061d3" },
     },
 }
 end

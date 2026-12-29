@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.4.1",
-    commit = "19c8967",
-    builtAt = "2026-12-29 13:15",
+    version = "v8.5.0",
+    commit = "a26c500",
+    builtAt = "2026-12-29 13:19",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
-        { hash = "19c8967", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.4.1 & warnetopia main.lua at 163c9ea" },
+        { hash = "a26c500", date = "2026-12-29", message = "feat(spts): Phase 8 v8.5.0 CometSleigh cruiser, Guardian M2/PowerSense, LegacyTrophy raise & UI latency trim" },
+        { hash = "84bdf83", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.4.1 & warnetopia main.lua at 163c9ea" },
         { hash = "163c9ea", date = "2026-12-29", message = "feat(spts): Phase 7 v8.4.1 dumbbell fix, theme sync, smart gear & auto-snipe" },
         { hash = "0492f6f", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.4.0 & warnetopia main.lua at bb29239" },
         { hash = "bb29239", date = "2026-12-29", message = "feat(spts): Phase 6 v8.4.0 Obsidian Sovereign 3.0 tactical radar, AR beacons, Strategy Oracle & chart upgrades" },
         { hash = "7dbbd89", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.1 at 4198ef0" },
         { hash = "4198ef0", date = "2026-12-29", message = "feat(spts): Phase 5B v8.3.1 Flight Deck overhaul for remaining 5 tabs" },
         { hash = "0a0c5a0", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.0 at f57942a" },
-        { hash = "f57942a", date = "2026-12-29", message = "feat(spts): Phase 5A v8.3.0 Tactical Flight Deck widgets, drawer, and telemetry" },
     },
 }
 end
@@ -12982,6 +12982,7 @@ local DEFAULTS = {
     surv_travel_mode = "Instant (Fast)",
     surv_ghost_temp_unequip_weight = true,
     surv_ghost_fly_glide = true,
+    surv_ghost_comet_sleigh = true,
     surv_private_auto_rejoin = true,
     surv_private_suppress_hops = true,
     surv_private_auto_fortress = false,
@@ -13030,6 +13031,7 @@ local DEFAULTS = {
     surv_threat_alert_action = "Alert Only",
     surv_f2p_guard = true,
     surv_auto_guard_squad = false,
+    surv_auto_power_sense = true,
     squad_prevent_ally_dmg = true,
     squad_hide_online = false,
     squad_hide_power = false,
@@ -13111,6 +13113,7 @@ local DEFAULTS = {
     q_auto_collection = true,
     q_auto_index = true,
     q_auto_token_gift = true,
+    q_auto_claim_legacy_trophy = true,
     q_periodic_eta_filter = true,
     q_daily_max_eta_min = 120,
     q_weekly_max_eta_min = 720,
@@ -13541,7 +13544,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.4.1 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.5.0 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -13707,6 +13710,8 @@ end
 -- ================= MODULE: movement =================
 __modules["movement"] = function(require)
 -- --- Services ---
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
@@ -13822,6 +13827,146 @@ local function pollArrival(targetPos, maxWaitSec, tol)
         end
         task.wait(0.04)
     end
+end
+
+local function runCometSleighCruise(targetPos)
+    if State.isDead or State.paused or State.isEvading or State.isCombatRetreating then
+        return false
+    end
+    local lp = Players.LocalPlayer
+    local char = State.getCharacter()
+    local hum = State.getHumanoid()
+    local hrp = State.getHRP()
+    if not lp or not char or not hum or not hrp or hum.Health <= 0 then
+        return false
+    end
+    local bp = lp:FindFirstChildOfClass("Backpack")
+    local tool = char:FindFirstChild("CometSleigh") or (bp and bp:FindFirstChild("CometSleigh"))
+    if not tool or not tool:IsA("Tool") then
+        return false
+    end
+
+    local airSpeed = 180
+    local speedTol = 1.3
+    local maxAltAboveSpawn = 15000
+    local stateMinInterval = 0.15
+    local santaFolder = ReplicatedStorage:FindFirstChild("SantaSleigh")
+    local cfgMod = santaFolder and santaFolder:FindFirstChild("Config")
+    if cfgMod and cfgMod:IsA("ModuleScript") then
+        local okCfg, cfg = pcall(require, cfgMod)
+        if okCfg and type(cfg) == "table" then
+            airSpeed = math.max(40, tonumber(cfg.AirSpeed) or airSpeed)
+            speedTol = math.max(1.0, tonumber(cfg.ServerSpeedTolerance) or speedTol)
+            maxAltAboveSpawn = math.max(500, tonumber(cfg.MaxAltitudeAboveSpawn) or maxAltAboveSpawn)
+            stateMinInterval = math.max(0.15, tonumber(cfg.StateMinInterval) or stateMinInterval)
+        end
+    end
+    local sz = Registry.getSafeZonePart()
+    local baseSpawnY = (sz and sz:IsA("BasePart")) and sz.Position.Y or 0
+    if targetPos.Y > (baseSpawnY + maxAltAboveSpawn) then
+        return false
+    end
+
+    local stateEvent = santaFolder and santaFolder:FindFirstChild("StateEvent")
+    local hasStateEvent = stateEvent ~= nil and stateEvent:IsA("RemoteEvent")
+    local cruiseSpeed = math.min(airSpeed * 0.92, airSpeed * speedTol * 0.92)
+    local wasEquipped = tool.Parent == char
+    if not wasEquipped then
+        local okEq = pcall(function()
+            hum:EquipTool(tool)
+        end)
+        if not okEq then
+            return false
+        end
+        task.wait(0.08)
+    end
+    if tool.Parent ~= char then
+        return false
+    end
+
+    local vehicle = tool:FindFirstChild("Vehicle")
+    local sleighLv = vehicle and vehicle:FindFirstChild("SleighLinearVelocity", true) or nil
+    local fallbackBv = nil
+    if not sleighLv then
+        pcall(function()
+            fallbackBv = Instance.new("BodyVelocity")
+            fallbackBv.Name = "GenesisSleighCruise"
+            fallbackBv.MaxForce = Vector3.new(4e5, 4e5, 4e5)
+            fallbackBv.P = 5000
+            fallbackBv.Velocity = Vector3.zero
+            fallbackBv.Parent = hrp
+        end)
+    end
+
+    local startAt = os.clock()
+    local lastStateFireAt = 0
+    local arrived = false
+    local startDist = (hrp.Position - targetPos).Magnitude
+    pcall(function()
+        while (os.clock() - startAt) < 2.6 do
+            if State.isDead or State.paused or State.isEvading or State.isCombatRetreating then
+                break
+            end
+            local curHrp = State.getHRP()
+            local curHum = State.getHumanoid()
+            if not curHrp or not curHum or curHum.Health <= 0 or tool.Parent ~= char then
+                break
+            end
+            local delta = targetPos - curHrp.Position
+            local rem = delta.Magnitude
+            if rem <= 20 then
+                arrived = true
+                break
+            end
+            local now = os.clock()
+            if hasStateEvent and (now - lastStateFireAt) >= stateMinInterval then
+                lastStateFireAt = now
+                stateEvent:FireServer("AirRun")
+            end
+            local vel = (delta / rem) * cruiseSpeed
+            if sleighLv and sleighLv:IsA("LinearVelocity") then
+                sleighLv.VectorVelocity = vel
+            elseif fallbackBv then
+                fallbackBv.Velocity = vel
+            end
+            task.wait(0.04)
+        end
+    end)
+
+    pcall(function()
+        if sleighLv and sleighLv:IsA("LinearVelocity") then
+            sleighLv.VectorVelocity = Vector3.zero
+        end
+        if fallbackBv then
+            fallbackBv.Velocity = Vector3.zero
+            fallbackBv:Destroy()
+        end
+        if hasStateEvent then
+            local waitRem = stateMinInterval - (os.clock() - lastStateFireAt)
+            if waitRem > 0 and waitRem <= 0.2 then
+                task.wait(waitRem)
+            end
+            stateEvent:FireServer("AirHover")
+        end
+    end)
+    if not wasEquipped then
+        pcall(function()
+            hum:UnequipTools()
+        end)
+    end
+
+    local endHrp = State.getHRP()
+    local endDist = endHrp and (endHrp.Position - targetPos).Magnitude or startDist
+    if endDist <= 24 then
+        arrived = true
+    end
+    if arrived or endDist < (startDist - 24) then
+        if type(State.recordSleighCruise) == "function" then
+            State.recordSleighCruise()
+        end
+        return arrived
+    end
+    return false
 end
 
 local function runFlyGlide(targetPos, restoreAirborne)
@@ -14246,6 +14391,22 @@ function Movement.tpTo(targetCFrame, opts)
 
         local curHrp = State.getHRP()
         local remDist = curHrp and (curHrp.Position - safeCf.Position).Magnitude or dist
+        if (not nonBlocking)
+            and remDist >= 45
+            and Config.get("surv_ghost_comet_sleigh") == true
+            and (not State.isDead)
+            and (not State.isEvading)
+            and (not State.isCombatRetreating)
+        then
+            ghostAttempted = true
+            local sleighOk = runCometSleighCruise(safeCf.Position)
+            local afterSleighHrp = State.getHRP()
+            local afterSleighDist = afterSleighHrp and (afterSleighHrp.Position - safeCf.Position).Magnitude or remDist
+            if sleighOk or afterSleighDist <= 24 then
+                return true
+            end
+            remDist = afterSleighDist
+        end
         if (not nonBlocking)
             and remDist >= 35
             and remDist <= 1150
@@ -29675,6 +29836,7 @@ local specialAcceptBackoffUntil = {}
 local specialClaimBackoffUntil = {}
 local lastStarterPackDismissAt = 0
 local lastTokenGiftClaimAt = 0
+local lastLegacyTrophyAt = 0
 local prioritizedCache = { at = 0, key = "", result = nil, promotedDailyKey = nil }
 local lastPromotedDailyKey = nil
 local lastStickyPeriodic = { key = nil, questType = nil, at = 0, cacheKeyBase = "" }
@@ -31872,9 +32034,53 @@ local function dismissStarterPackPopupIfVisible(now)
     end)
 end
 
+local function stepLegacyTrophy(now)
+    if Config.get("q_auto_claim_legacy_trophy") ~= true then
+        return false
+    end
+    if isSurvivalBusy() or State.isRollingPack or State.isQuestTalking then
+        return false
+    end
+    if (now - lastLegacyTrophyAt) < 45.0 then
+        return false
+    end
+    local ev = ReplicatedStorage:FindFirstChild("LegacyTrophyEvent")
+    if not ev or not ev:IsA("RemoteEvent") then
+        return false
+    end
+    local bp = LocalPlayer and LocalPlayer:FindFirstChildOfClass("Backpack")
+    local char = State.getCharacter()
+    local trophyTool = nil
+    for _, container in ipairs({ char, bp }) do
+        if container then
+            for _, child in ipairs(container:GetChildren()) do
+                if child:IsA("Tool") and child:GetAttribute("LegacyTier") ~= nil then
+                    trophyTool = child
+                    break
+                end
+            end
+        end
+        if trophyTool then
+            break
+        end
+    end
+    if not trophyTool then
+        return false
+    end
+    lastLegacyTrophyAt = now
+    local okFire = pcall(function()
+        ev:FireServer("Raise")
+    end)
+    if okFire then
+        Watcher.recordAction("TROPHY", "LegacyTrophyEvent Raise triggered (" .. trophyTool.Name .. ")")
+    end
+    return okFire
+end
+
 function QuestService.stepAuto()
     local now = os.clock()
     dismissStarterPackPopupIfVisible(now)
+    stepLegacyTrophy(now)
     if Config.get("q_auto_token_gift") ~= false then
         local amt = tonumber(State.getPendingTokenGift()) or 0
         if amt > 0 and (now - lastTokenGiftClaimAt) >= 15.0 then
@@ -31953,6 +32159,7 @@ function QuestService.destroy()
     specialAcceptBackoffUntil = {}
     specialClaimBackoffUntil = {}
     lastTokenGiftClaimAt = 0
+    lastLegacyTrophyAt = 0
     invalidatePrioritizedCache()
 end
 
@@ -32101,7 +32308,14 @@ function RadarService.inspectPlayer(plr)
     local hpPct = math.clamp(math.floor((hp / math.max(humMaxHp, 1)) * 100 + 0.5), 0, 100)
     local maxHp = State.getPlayerRealMaxHp(hum)
     local estBT = State.estimatePlayerBTFromMaxHp(plr, maxHp)
+    local psTarget = (type(State.getPowerSenseTarget) == "function") and State.getPowerSenseTarget(plr) or nil
     local estTotalPower, rawLog, powerSource = State.getPlayerDecodedPower(plr)
+    if psTarget ~= nil then
+        powerSource = "power_sense"
+        if tonumber(psTarget.power) and tonumber(psTarget.power) > 0 then
+            estTotalPower = tonumber(psTarget.power)
+        end
+    end
     local powerRatio = State.getPlayerPowerRatio(plr)
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
@@ -32137,7 +32351,7 @@ function RadarService.inspectPlayer(plr)
     local enemyCanMeltUs = enemyInvisPP ~= nil and rawLocalPP > 0 and enemyInvisPP >= (rawLocalPP * PVP_SOUL_DRAIN_RATIO)
 
     local guardianPlr = State.getPlayerGuardian(plr)
-    local senseAlpha = State.getPowerSenseAlpha(plr)
+    local senseAlpha = (psTarget and tonumber(psTarget.alpha)) or State.getPowerSenseAlpha(plr)
     local lbTag = State.getPlayerLeaderboardTag(plr)
     local isNonAlly = (not State.isFriendCached(plr, false)) and (not KillLogService.isAllySquadMember(plr))
     local topRankedThreat = (lbTag ~= nil) and isNonAlly and (not inSafeZone)
@@ -32184,7 +32398,7 @@ function RadarService.inspectPlayer(plr)
     if senseAlpha and senseAlpha > 0 and (not inSafeZone) and verdict == "UNKNOWN" then
         verdict = "YOU CAN 1-SHOT (FS)"
         verdictColor = "#4ADE80"
-        powerSource = powerSource or "PowerSense"
+        powerSource = "power_sense"
     end
     if guardianPlr and guardianPlr ~= LocalPlayer and (not inSafeZone) then
         local gChar = guardianPlr.Character
@@ -37878,7 +38092,39 @@ function TrainService.syncF2pGiftGuard()
 end
 
 function tsState.stepAutoGuardSquad()
+    local gInfo = State.getGuardianInfo()
+    local unlocked = gInfo ~= nil and (gInfo.unlocked == true or (tonumber(gInfo.mission1Pts) or 0) >= (tonumber(gInfo.mission1Goal) or 500))
+    local psUnlocked = gInfo ~= nil and gInfo.powerSenseUnlocked == true
+    tsState.guardianAutopilot = tsState.guardianAutopilot or {
+        active = false,
+        status = "Idle",
+        targetName = nil,
+        mission1Pts = 0,
+        mission2Min = 0,
+        powerSenseUnlocked = false,
+        powerSenseActive = false,
+        powerSenseTargets = 0,
+        lastPowerSenseFireAt = 0,
+    }
+    local gap = tsState.guardianAutopilot
+    gap.mission1Pts = gInfo and (tonumber(gInfo.mission1Pts) or 0) or 0
+    gap.mission2Min = gInfo and (tonumber(gInfo.mission2Min) or 0) or 0
+    gap.powerSenseUnlocked = psUnlocked
+    gap.targetName = gInfo and gInfo.guardingName or nil
+
     if Config.get("surv_auto_guard_squad") ~= true then
+        gap.active = false
+        gap.status = psUnlocked and "M2 Done" or "Disabled"
+        return false
+    end
+    if not unlocked then
+        gap.active = false
+        gap.status = string.format("M1 %d/%d", gap.mission1Pts, gInfo and (tonumber(gInfo.mission1Goal) or 500) or 500)
+        return false
+    end
+    if psUnlocked then
+        gap.active = false
+        gap.status = "M2 Complete"
         return false
     end
     local now = os.clock()
@@ -37886,11 +38132,13 @@ function tsState.stepAutoGuardSquad()
         return false
     end
     tsState.lastGuardSquadCheckAt = now
-    if State.isDead or State.isEvading or Movement.isInSafeZone() then
+    if State.isDead or State.isEvading or State.isCombatRetreating or State.isCombatEngaged or Movement.isInSafeZone() then
+        gap.status = "Paused (Safe/Combat)"
         return false
     end
-    local gInfo = State.getGuardianInfo()
-    if (not gInfo) or gInfo.unlocked ~= true or gInfo.guardingName ~= nil then
+    if gInfo and gInfo.guardingName ~= nil then
+        gap.active = true
+        gap.status = "Guarding " .. tostring(gInfo.guardingName)
         return false
     end
     if (now - (tsState.lastGuardSquadFireAt or 0)) < 15.0 then
@@ -37901,6 +38149,8 @@ function tsState.stepAutoGuardSquad()
         return false
     end
     local safePart = Registry.getSafeZonePart()
+    local bestCandidate = nil
+    local bestDist = 56
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and KillLogService.isSameSquadMember(plr) then
             local char = plr.Character
@@ -37909,16 +38159,98 @@ function tsState.stepAutoGuardSquad()
             if hum and hum.Health > 0 and hrp then
                 local inSafe = (char:FindFirstChild("SafeZoneShield") ~= nil)
                     or (safePart ~= nil and Movement.isInsideBox(hrp.Position, safePart, 1.5))
-                if (not inSafe) and (hrp.Position - myHrp.Position).Magnitude <= 56 then
-                    tsState.lastGuardSquadFireAt = now
-                    State.fireRemote({ "Guardian_Request", plr })
-                    Watcher.recordAction("GUARDIAN", "Auto-guarding squadmate " .. plr.Name)
-                    return true
+                local dist = (hrp.Position - myHrp.Position).Magnitude
+                if (not inSafe) and dist <= bestDist then
+                    bestDist = dist
+                    bestCandidate = plr
                 end
             end
         end
     end
+    if bestCandidate then
+        tsState.lastGuardSquadFireAt = now
+        gap.active = true
+        gap.targetName = bestCandidate.Name
+        gap.status = "Linking " .. bestCandidate.Name
+        State.fireRemote({ "Guardian_Request", bestCandidate })
+        Watcher.recordAction("GUARDIAN", "Auto-guarding squadmate " .. bestCandidate.Name)
+        return true
+    end
+    gap.active = false
+    gap.status = "No Squadmate in 56m"
     return false
+end
+
+function tsState.stepPowerSense()
+    tsState.guardianAutopilot = tsState.guardianAutopilot or {
+        active = false,
+        status = "Idle",
+        targetName = nil,
+        mission1Pts = 0,
+        mission2Min = 0,
+        powerSenseUnlocked = false,
+        powerSenseActive = false,
+        powerSenseTargets = 0,
+        lastPowerSenseFireAt = 0,
+    }
+    local gap = tsState.guardianAutopilot
+    local gInfo = State.getGuardianInfo()
+    local psInfo = State.getPowerSenseInfo()
+    gap.powerSenseUnlocked = gInfo ~= nil and gInfo.powerSenseUnlocked == true
+    gap.powerSenseActive = psInfo ~= nil and psInfo.active == true
+    gap.powerSenseTargets = psInfo and (tonumber(psInfo.count) or 0) or 0
+
+    if Config.get("surv_auto_power_sense") ~= true then
+        return false
+    end
+    if (not gap.powerSenseUnlocked) or State.isDead then
+        return false
+    end
+    local now = os.clock()
+    if (not gap.powerSenseActive) and (now - (gap.lastPowerSenseFireAt or 0)) >= 15.0 then
+        gap.lastPowerSenseFireAt = now
+        State.fireRemote({ "PowerSense_Request", true })
+        Watcher.recordAction("POWER_SENSE", "Activated PowerSense auto-intel")
+    end
+    local lp = Players.LocalPlayer
+    local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
+    local psNames = pg and pg:FindFirstChild("PowerSense_Names", true)
+    if psNames then
+        for _, child in ipairs(psNames:GetChildren()) do
+            if child:IsA("BillboardGui") or child:IsA("GuiObject") then
+                local targetPlr = Players:FindFirstChild(child.Name)
+                if targetPlr and targetPlr ~= LocalPlayer then
+                    local rawAttr = tonumber(targetPlr:GetAttribute("PowerSenseAlpha") or child:GetAttribute("Alpha")) or 0.5
+                    State.setPowerSenseTarget(targetPlr, {
+                        alpha = math.clamp(rawAttr, 0.05, 1),
+                        isWeaker = true,
+                        updatedAt = now,
+                        source = "power_sense",
+                    })
+                end
+            end
+        end
+    end
+    return true
+end
+
+function TrainService.getGuardianAutopilotStatus()
+    local gInfo = State.getGuardianInfo()
+    local psInfo = State.getPowerSenseInfo()
+    local gap = tsState.guardianAutopilot or {}
+    return {
+        unlocked = gInfo ~= nil and (gInfo.unlocked == true or (tonumber(gInfo.mission1Pts) or 0) >= (tonumber(gInfo.mission1Goal) or 500)),
+        active = gap.active == true,
+        status = tostring(gap.status or "Idle"),
+        targetName = gap.targetName,
+        mission1Pts = gInfo and (tonumber(gInfo.mission1Pts) or 0) or 0,
+        mission1Goal = gInfo and (tonumber(gInfo.mission1Goal) or 500) or 500,
+        mission2Min = gInfo and (tonumber(gInfo.mission2Min) or 0) or 0,
+        mission2Goal = gInfo and (tonumber(gInfo.mission2Goal) or 300) or 300,
+        powerSenseUnlocked = gInfo ~= nil and gInfo.powerSenseUnlocked == true,
+        powerSenseActive = psInfo ~= nil and psInfo.active == true,
+        powerSenseTargets = psInfo and (tonumber(psInfo.count) or 0) or 0,
+    }
 end
 
 function TrainService.stepSurvival()
@@ -38236,6 +38568,7 @@ function TrainService.stepSurvival()
 
     enforceBloxyStealthGuard()
     tsState.stepAutoGuardSquad()
+    tsState.stepPowerSense()
     TrainService.stepAutoMaxSkillLevel()
 
     local skills = Registry.getUnlockedSkills()
@@ -39774,6 +40107,7 @@ local lastGuiFallbackAt = 0
 local antiBanStats = {
     nativeTpCount = 0,
     flyGlideCount = 0,
+    sleighCruiseCount = 0,
     rawCframeCount = 0,
     emergencyCframeCount = 0,
     punchReachBlockedCount = 0,
@@ -41345,8 +41679,9 @@ end
 function State.getPowerSenseInfo()
     local ps = v138State.powerSense
     local count = 0
-    for plr, alpha in pairs(ps.targets) do
-        if plr and plr.Parent and (tonumber(alpha) or 0) > 0 then
+    for plr, entry in pairs(ps.targets) do
+        local alpha = type(entry) == "table" and tonumber(entry.alpha) or tonumber(entry)
+        if plr and plr.Parent and (alpha or 0) > 0 then
             count = count + 1
         end
     end
@@ -41356,12 +41691,73 @@ function State.getPowerSenseInfo()
     }
 end
 
+function State.setPowerSenseTarget(plr, data)
+    if typeof(plr) ~= "Instance" or not plr:IsA("Player") then
+        return false
+    end
+    local ps = v138State.powerSense
+    if data == nil then
+        ps.targets[plr] = nil
+        return true
+    end
+    if type(data) == "table" then
+        ps.targets[plr] = {
+            alpha = math.clamp(tonumber(data.alpha) or 0, 0, 1),
+            isWeaker = data.isWeaker ~= false,
+            power = tonumber(data.power) or nil,
+            updatedAt = tonumber(data.updatedAt) or os.clock(),
+            source = tostring(data.source or "power_sense"),
+        }
+    else
+        local a = tonumber(data) or 0
+        if a <= 0 then
+            ps.targets[plr] = nil
+        else
+            ps.targets[plr] = {
+                alpha = math.clamp(a, 0, 1),
+                isWeaker = true,
+                updatedAt = os.clock(),
+                source = "power_sense",
+            }
+        end
+    end
+    return true
+end
+
+function State.getPowerSenseTarget(plr)
+    local ps = v138State.powerSense
+    if not plr then
+        return nil
+    end
+    local entry = ps.targets[plr]
+    if entry == nil then
+        return nil
+    end
+    if type(entry) == "table" then
+        if (tonumber(entry.alpha) or 0) <= 0 and (tonumber(entry.power) or 0) <= 0 then
+            return nil
+        end
+        return entry
+    end
+    local num = tonumber(entry)
+    if num and num > 0 then
+        return {
+            alpha = math.clamp(num, 0, 1),
+            isWeaker = true,
+            updatedAt = 0,
+            source = "power_sense",
+        }
+    end
+    return nil
+end
+
 function State.getPowerSenseAlpha(plr)
     local ps = v138State.powerSense
     if ps.active ~= true or not plr then
         return nil
     end
-    local alpha = tonumber(ps.targets[plr])
+    local entry = ps.targets[plr]
+    local alpha = type(entry) == "table" and tonumber(entry.alpha) or tonumber(entry)
     if alpha and alpha > 0 then
         return alpha
     end
@@ -41798,12 +42194,16 @@ function State.recordTravelMetric(kind, distStuds)
     end
 end
 
+function State.recordSleighCruise()
+    antiBanStats.sleighCruiseCount = (antiBanStats.sleighCruiseCount or 0) + 1
+end
+
 function State.recordPunchReachBlocked()
     antiBanStats.punchReachBlockedCount = antiBanStats.punchReachBlockedCount + 1
 end
 
 function State.getAntiBanTelemetry()
-    local ghostTotal = antiBanStats.nativeTpCount + antiBanStats.flyGlideCount
+    local ghostTotal = antiBanStats.nativeTpCount + antiBanStats.flyGlideCount + (antiBanStats.sleighCruiseCount or 0)
     local rawTotal = antiBanStats.rawCframeCount
     local denom = ghostTotal + rawTotal
     local ghostRatioPct = denom > 0 and (math.floor((ghostTotal / denom) * 1000 + 0.5) / 10) or 100.0
@@ -41818,6 +42218,7 @@ function State.getAntiBanTelemetry()
     return {
         nativeTpCount = antiBanStats.nativeTpCount,
         flyGlideCount = antiBanStats.flyGlideCount,
+        sleighCruiseCount = antiBanStats.sleighCruiseCount or 0,
         rawCframeCount = antiBanStats.rawCframeCount,
         emergencyCframeCount = antiBanStats.emergencyCframeCount,
         punchReachBlockedCount = antiBanStats.punchReachBlockedCount,
@@ -42065,6 +42466,79 @@ function State.getTimeCoinShopSnapshot()
         sells = copyMapOrArray(timeCoinState.sells),
         offers = copyMapOrArray(timeCoinState.offers),
         lastOfferAt = tonumber(timeCoinState.lastOfferAt) or 0,
+    }
+end
+
+function State.getTimeCoinOfferSummary()
+    local info = State.getTimeCoinInfo()
+    local coins = math.max(0, tonumber(timeCoinState.coins) or 0)
+    local perCoin = math.max(1, tonumber(timeCoinState.perCoin) or 3600)
+    local coinsPerHour = math.max(1, math.floor(3600 / perCoin + 0.5))
+    local x2Owned = info and info.hasX2SkillSpeed == true or false
+    local x2Price = (info and tonumber(info.x2SkillSpeedPrice)) or 799
+    local x2Shortfall = x2Owned and 0 or math.max(0, x2Price - coins)
+    local activeOffers = {}
+    local seenIds = {}
+    local function pushOffer(id, entry)
+        local key = tostring(id or "")
+        if #key == 0 or seenIds[key] then
+            return
+        end
+        local price = 0
+        local name = key
+        if type(entry) == "table" then
+            price = tonumber(entry.Price or entry.price or entry.Cost or entry.cost) or 0
+            name = tostring(entry.Name or entry.name or entry.Title or entry.title or entry.Label or key)
+        elseif type(entry) == "number" then
+            price = entry
+        end
+        seenIds[key] = true
+        table.insert(activeOffers, {
+            id = key,
+            name = name,
+            price = price,
+            affordable = price > 0 and coins >= price,
+        })
+    end
+    if type(timeCoinState.offers) == "table" then
+        if tonumber(timeCoinState.offers.Price) or tonumber(timeCoinState.offers.price) then
+            pushOffer(timeCoinState.offers.Id or timeCoinState.offers.id or timeCoinState.offers.Name or "active_offer", timeCoinState.offers)
+        else
+            for k, v in pairs(timeCoinState.offers) do
+                pushOffer(k, v)
+            end
+        end
+    end
+    if type(timeCoinState.rows) == "table" then
+        for k, v in pairs(timeCoinState.rows) do
+            if type(v) == "table" and (tonumber(v.Price or v.price) or 0) > 0 then
+                pushOffer(k, v)
+            end
+        end
+    end
+    if type(timeCoinState.sells) == "table" then
+        for idx, s in ipairs(timeCoinState.sells) do
+            if type(s) == "string" and #s > 0 and not seenIds[s] then
+                pushOffer("sell_" .. tostring(idx), { Name = s, Price = 0 })
+            end
+        end
+    end
+    table.sort(activeOffers, function(a, b)
+        if a.affordable ~= b.affordable then
+            return a.affordable
+        end
+        if a.price ~= b.price then
+            return a.price < b.price
+        end
+        return a.id < b.id
+    end)
+    return {
+        loaded = timeCoinState.loaded == true,
+        coins = coins,
+        coinsPerHour = coinsPerHour,
+        x2Owned = x2Owned,
+        x2Shortfall = x2Shortfall,
+        activeOffers = activeOffers,
     }
 end
 
@@ -42352,7 +42826,12 @@ local function onMirroredClientEvent(...)
                     local plr = entry[1] or entry.player or entry.Player
                     local alpha = tonumber(entry[2] or entry.alpha or entry.Alpha) or 0
                     if typeof(plr) == "Instance" and plr:IsA("Player") and alpha > 0 then
-                        rebuilt[plr] = alpha
+                        rebuilt[plr] = {
+                            alpha = math.clamp(alpha, 0, 1),
+                            isWeaker = true,
+                            updatedAt = os.clock(),
+                            source = "power_sense",
+                        }
                     end
                 end
             end
@@ -42639,6 +43118,7 @@ function State.init()
     antiBanStats = {
         nativeTpCount = 0,
         flyGlideCount = 0,
+        sleighCruiseCount = 0,
         rawCframeCount = 0,
         emergencyCframeCount = 0,
         punchReachBlockedCount = 0,
@@ -42779,6 +43259,7 @@ function State.destroy()
     antiBanStats = {
         nativeTpCount = 0,
         flyGlideCount = 0,
+        sleighCruiseCount = 0,
         rawCframeCount = 0,
         emergencyCframeCount = 0,
         punchReachBlockedCount = 0,
@@ -46147,6 +46628,7 @@ local function buildQuestsSubTab(ctx, box)
     Theme.addToggle(box, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
     Theme.addToggle(box, "q_auto_index", "Auto Claim Index Sets", "Claim completed 5-piece Hunt Index set rewards")
     Theme.addToggle(box, "q_auto_token_gift", "Auto Claim 4x Token Gift (v1.38)", "Automatically claim pending v1.38 4x Token Gift rewards")
+    Theme.addToggle(box, "q_auto_claim_legacy_trophy", "Legacy Trophy Auto-Raise (v1672)", "Trigger verified LegacyTrophyEvent Raise when holding a LegacyTier tool (45s cooldown)")
     local tutExpertDep = hub:addDependencyBox(box)
     Theme.addToggle(tutExpertDep, "q_auto_tutorial", "Auto Complete Tutorial", "Complete safe unfinished TutorialRemote steps every 15s")
     Theme.bindDependency(hub, tutExpertDep, { { "ui_expert_mode", true } })
@@ -46632,20 +47114,28 @@ local function buildGearSkinsSubTab(ctx, box)
 end
 
 local function formatTimeCoinShopSummary()
-    local snap = (type(State.getTimeCoinShopSnapshot) == "function") and State.getTimeCoinShopSnapshot() or {}
-    local coins = tonumber(snap.coins) or 0
-    local loaded = snap.loaded == true
-    local offerCount = 0
-    if type(snap.offers) == "table" then
-        for _ in pairs(snap.offers) do
-            offerCount = offerCount + 1
-        end
-    end
+    local sum = (type(State.getTimeCoinOfferSummary) == "function") and State.getTimeCoinOfferSummary() or nil
     local f2pText = (Config.get("surv_f2p_guard") == true) and "F2P Guard ON" or "F2P Guard OFF"
-    if not loaded then
+    if not sum or sum.loaded ~= true then
         return string.format("TimeCoin Shop: Syncing... | %s", f2pText)
     end
-    return string.format("Time Coins: %s | Offers: %d | %s", State.formatNumber(coins), offerCount, f2pText)
+    local offers = type(sum.activeOffers) == "table" and sum.activeOffers or {}
+    local affordableCount = 0
+    for _, o in ipairs(offers) do
+        if o.affordable == true then
+            affordableCount = affordableCount + 1
+        end
+    end
+    local x2Txt = sum.x2Owned and "x2: OWNED" or string.format("x2: -%s TC", State.formatNumber(sum.x2Shortfall or 0))
+    return string.format(
+        "TC: %s (+%s/hr) | %s | Offers: %d (%d buyable) | %s",
+        State.formatNumber(sum.coins or 0),
+        State.formatNumber(sum.coinsPerHour or 1),
+        x2Txt,
+        #offers,
+        affordableCount,
+        f2pText
+    )
 end
 
 local function buildPacksShopSubTab(ctx, box)
@@ -47185,8 +47675,10 @@ local function buildStealthBootSubTab(ctx, box)
     Theme.addToggle(ghostDep, "surv_native_skill_tp", "Native Skill_Teleport Movement", "Route mid/long travel through SPTS Skill_Teleport remote when ready, with CFrame fallback")
     Theme.addToggle(ghostDep, "surv_ghost_temp_unequip_weight", "Ghost Unequip Weight", "Temporarily unequip leg weights during Ghost-Step travel")
     Theme.addToggle(ghostDep, "surv_ghost_fly_glide", "Ghost Fly Glide", "Use fly glide on eligible mid-range Ghost-Step legs")
+    Theme.addToggle(ghostDep, "surv_ghost_comet_sleigh", "Ghost CometSleigh Cruiser", "Use owned CometSleigh for eligible non-emergency Ghost-Step travel within ServerSpeedTolerance")
     Theme.bindDependency(hub, ghostDep, { { travelModeDd or "surv_travel_mode", "Ghost-Step (Safe)" } })
     Theme.addToggle(box, "surv_auto_guard_squad", "Auto-Guard Squadmate (Mission 2)", "Automatically guard a nearby squadmate to advance Guardian Mission 2")
+    Theme.addToggle(box, "surv_auto_power_sense", "Auto PowerSense Intel", "Automatically activate PowerSense once unlocked and feed intel into RadarService")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
 
     hub:addSectionHeader(box, "BOOT & WORLD (ONE-TIME)")
@@ -48189,7 +48681,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.4.1"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.5.0"
 end
 
 function TabSystem.formatHealthRichText()
@@ -48477,10 +48969,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     hub:addPairedButtons(box, {
-        Text = "Verify v8.4.1",
-        Tooltip = "Run automated non-destructive v8.4.1 verification probe (~8s)",
+        Text = "Verify v8.5.0",
+        Tooltip = "Run automated non-destructive v8.5.0 verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.4.1", "Running automated v8.4.1 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.5.0", "Running automated v8.5.0 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -48503,10 +48995,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.4.1", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.5.0", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.4.1", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.5.0", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     }, {
@@ -52948,7 +53440,9 @@ local function startLiveRefreshLoop(ctx)
                     and (Config.get("ui_tactical_radar") == true or Config.get("ui_ar_beacons") == true)
                     and Config.get("perf_3d_disabled") ~= true
                     and Config.get("perf_extreme_afk") ~= true
-                if ctx.tacticalRadar and (t0 - lastRadarAt) >= 0.5 then
+                local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
+                local radarCadence = mainVisible and 0.5 or 0.6
+                if ctx.tacticalRadar and (t0 - lastRadarAt) >= radarCadence then
                     lastRadarAt = t0
                     if radarActive then
                         pcall(ctx.tacticalRadar.update, ctx.tacticalRadar)
@@ -52963,36 +53457,46 @@ local function startLiveRefreshLoop(ctx)
                 if ctx.hub and type(ctx.hub.ensureIdentity) == "function" then
                     ctx.hub:ensureIdentity()
                 end
-                local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
                 local activeTab = (mainVisible and type(ctx.hub.getActiveTabName) == "function" and ctx.hub:getActiveTabName()) or ""
                 KillLogService.setUiActive(mainVisible and activeTab == "Survival")
                 local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
                 local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
                 if mainVisible or miniVisible or afkVisible then
-                    if mainVisible or afkVisible then
-                        local perf = Watcher.getPerfSnapshot()
-                        local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot)
-                        local sharedSnap = okSnap and liveSnap or nil
-                        if miniVisible then
-                            lastMiniHudAt = t0
-                            updateMiniHud(ctx, perf, sharedSnap)
-                        end
-                        if mainVisible then
-                            refreshActiveTab(ctx, lastRefreshAt, sharedSnap)
-                        end
+                    if not mainVisible then
                         if afkVisible and (t0 - lastAfkAt) >= 2.0 then
                             lastAfkAt = t0
+                            local perf = Watcher.getPerfSnapshot()
+                            local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot, { compact = true })
+                            local sharedSnap = okSnap and liveSnap or nil
                             updateAfkOverlay(ctx, perf, sharedSnap)
+                            if miniVisible and (t0 - lastMiniHudAt) >= 2.0 then
+                                lastMiniHudAt = t0
+                                updateMiniHud(ctx, perf, sharedSnap)
+                            end
+                            Watcher.recordTiming("ui_refresh", os.clock() - t0)
+                        elseif miniVisible and (t0 - lastMiniHudAt) >= 2.0 then
+                            lastMiniHudAt = t0
+                            local perf = Watcher.getPerfSnapshot()
+                            local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot, { compact = true })
+                            local sharedSnap = okSnap and liveSnap or nil
+                            updateMiniHud(ctx, perf, sharedSnap)
+                            Watcher.recordTiming("ui_refresh", os.clock() - t0)
                         end
-                        Watcher.recordTiming("ui_refresh", os.clock() - t0)
-                    elseif miniVisible and (t0 - lastMiniHudAt) >= 2.0 then
-                        lastMiniHudAt = t0
-                        local perf = Watcher.getPerfSnapshot()
-                        local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot, { compact = true })
-                        local sharedSnap = okSnap and liveSnap or nil
-                        updateMiniHud(ctx, perf, sharedSnap)
-                        Watcher.recordTiming("ui_refresh", os.clock() - t0)
+                        return
                     end
+                    local perf = Watcher.getPerfSnapshot()
+                    local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot)
+                    local sharedSnap = okSnap and liveSnap or nil
+                    if miniVisible then
+                        lastMiniHudAt = t0
+                        updateMiniHud(ctx, perf, sharedSnap)
+                    end
+                    refreshActiveTab(ctx, lastRefreshAt, sharedSnap)
+                    if afkVisible and (t0 - lastAfkAt) >= 2.0 then
+                        lastAfkAt = t0
+                        updateAfkOverlay(ctx, perf, sharedSnap)
+                    end
+                    Watcher.recordTiming("ui_refresh", os.clock() - t0)
                 end
             end, function(err)
                 return tostring(err)
@@ -53669,8 +54173,14 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
+    if type(report.v850) == "table" then
+        record("v850SleighConfigProbe", report.v850.sleighConfigFound == true or report.v850.sleighOwned == false, report.v850.sleighConfigFound)
+        record("v850GuardianAutopilotReady", type(report.v850.guardianAutopilot) == "table", report.v850.guardianAutopilot)
+        record("v850TimeCoinOfferSummaryReady", type(report.v850.timeCoinOffers) == "table", report.v850.timeCoinOffers)
+        record("v850LegacyTrophyStatusReady", type(report.v850.legacyTrophy) == "table", report.v850.legacyTrophy)
+    end
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
     record("immortalShieldZeroDeaths", (tonumber(report.health.deaths) or 0) == 0, report.health.deaths)
@@ -54919,7 +55429,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -54970,7 +55480,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.4.1 already running", nil
+        return false, "Verify v8.5.0 already running", nil
     end
     verifyState.running = true
 
@@ -54990,7 +55500,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -55191,6 +55701,38 @@ function VerifyV135.run(services)
             skillLvlCachePath = "GenesisHub/cache/skill_lvl_caps.json",
         }
 
+        local lpV850 = Players.LocalPlayer
+        local bpV850 = lpV850 and lpV850:FindFirstChildOfClass("Backpack")
+        local charV850 = State.getCharacter()
+        local sleighOwned = (charV850 and charV850:FindFirstChild("CometSleigh") ~= nil)
+            or (bpV850 and bpV850:FindFirstChild("CometSleigh") ~= nil)
+            or false
+        local rsV850 = game:GetService("ReplicatedStorage")
+        local santaFolder = rsV850:FindFirstChild("SantaSleigh")
+        local santaCfg = santaFolder and santaFolder:FindFirstChild("Config")
+        local trophyToolFound = false
+        for _, container in ipairs({ charV850, bpV850 }) do
+            if container then
+                for _, child in ipairs(container:GetChildren()) do
+                    if child:IsA("Tool") and child:GetAttribute("LegacyTier") ~= nil then
+                        trophyToolFound = true
+                        break
+                    end
+                end
+            end
+        end
+        local v850Audit = {
+            sleighOwned = sleighOwned,
+            sleighConfigFound = santaCfg ~= nil,
+            sleighStateEventFound = (santaFolder and santaFolder:FindFirstChild("StateEvent") ~= nil) or false,
+            guardianAutopilot = (type(trainSvc) == "table" and type(trainSvc.getGuardianAutopilotStatus) == "function") and trainSvc.getGuardianAutopilotStatus() or nil,
+            timeCoinOffers = (type(State.getTimeCoinOfferSummary) == "function") and State.getTimeCoinOfferSummary() or nil,
+            legacyTrophy = {
+                eventFound = rsV850:FindFirstChild("LegacyTrophyEvent") ~= nil,
+                toolFound = trophyToolFound,
+                verifiedPayload = "Raise",
+            },
+        }
         local report = {
             meta = meta,
             phase1 = phase1,
@@ -55209,6 +55751,7 @@ function VerifyV135.run(services)
             v800 = v800Audit,
             v810 = v810Audit,
             v820 = v820Audit,
+            v850 = v850Audit,
             v137 = v137Audit,
             v138 = v138Audit,
             v139 = v139Audit,
@@ -55235,7 +55778,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.4.1: %d/%d passed (%d failed)%s",
+            "Verify v8.5.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -55247,7 +55790,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.4.1 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.5.0 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
@@ -56180,12 +56723,21 @@ function Watcher.dumpNow()
         end
     end
 
+    local guardianAutopilot = nil
+    local okTs, tsMod = pcall(require, "services/train_service")
+    if okTs and type(tsMod) == "table" and type(tsMod.getGuardianAutopilotStatus) == "function" then
+        local okGa, gaRes = pcall(tsMod.getGuardianAutopilotStatus)
+        if okGa then
+            guardianAutopilot = gaRes
+        end
+    end
+
     local klSummary = KillLogService.getThreatSummary()
     local klDefeatStats = KillLogService.getDefeatLogStats()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -56197,6 +56749,8 @@ function Watcher.dumpNow()
         nextQuestSummary = nextQuestSummary,
         trainingEta = trainingEta,
         timeCoins = State.getTimeCoinInfo(),
+        timeCoinOffers = (type(State.getTimeCoinOfferSummary) == "function") and State.getTimeCoinOfferSummary() or nil,
+        guardianAutopilot = guardianAutopilot,
         rates = State.getSessionRates(),
         activeMode = State.activeMode,
         doing = State.doing,
