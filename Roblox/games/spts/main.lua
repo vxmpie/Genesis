@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.7.1",
-    commit = "7c61aa7",
-    builtAt = "2026-12-29 18:09",
+    version = "v8.7.2",
+    commit = "86a56ca",
+    builtAt = "2026-12-29 19:12",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "86a56ca", date = "2026-12-29", message = "fix(spts): harden v8.7.2 ev routing, reward key, snipe roi, and rep tier fallback" },
+        { hash = "0eee328", date = "2026-12-29", message = "feat(discord): ship Mothership Hub v5.3.0 with adaptive pct, active charts, and 3 alerts" },
+        { hash = "84a4cf6", date = "2026-12-29", message = "chore(spts): rebuild bundle for v8.7.1 hotfix (7c61aa7)" },
         { hash = "7c61aa7", date = "2026-12-29", message = "fix(spts): hotfix v8.7.1 watcher tonumber multi-return crash" },
         { hash = "604e4f9", date = "2026-12-29", message = "chore(spts): rebuild bundle for v8.7.0 phase 2 (79d16ec)" },
         { hash = "79d16ec", date = "2026-12-29", message = "feat(spts): ship v8.7.0 phase 2 bugfixes, ui perf, telemetry exports, and adaptive pct" },
         { hash = "2d3e719", date = "2026-12-29", message = "chore(spts): rebuild bundle for v8.7 phase 1 (b013a19)" },
         { hash = "b013a19", date = "2026-12-29", message = "feat(spts): implement v8.7 phase 1 closed-loop brain, bt oscillator, and rank-gated hero rep" },
-        { hash = "1304124", date = "2026-12-29", message = "fix(discord): ship v5.2.1 remote contract, pc console refresh, 24h chart filter, and kill deltas" },
-        { hash = "5e55216", date = "2026-12-29", message = "chore(roblox): rebuild spts v8.6.2 and warnetopia bundles" },
-        { hash = "17f3c55", date = "2026-12-29", message = "fix(spts): ship v8.6.2 restore xp popups, boot auto-heal, dump-before-ack, and bt fallback" },
     },
 }
 end
@@ -13576,7 +13576,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS " .. tostring((okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.1") .. " initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS " .. tostring((okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2") .. " initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -30994,7 +30994,7 @@ local function readRewardFromMeta(meta)
     if type(meta) ~= "table" then
         return 0
     end
-    for _, field in ipairs({ "Reward", "Token", "Tokens", "RewardToken", "RewardTokens" }) do
+    for _, field in ipairs({ "reward", "Reward", "Token", "Tokens", "RewardToken", "RewardTokens" }) do
         local v = parsePeriodicRewardValue(meta[field])
         if v > 0 then
             return v
@@ -31564,6 +31564,47 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
     local evRoutingEnabled = Config.get("q_periodic_ev_routing") ~= false
+    local weeklyBucketIdx = nil
+    for i, b in ipairs(order) do
+        if b == "Weekly" then
+            weeklyBucketIdx = i
+            break
+        end
+    end
+    local nonPeriodicBeforeWeeklyEligible = false
+    if weeklyBucketIdx ~= nil then
+        for i = 1, weeklyBucketIdx - 1 do
+            local b = order[i]
+            if b == "Main" or b == "Special" then
+                local rows = bucketTargets[b]
+                if type(rows) == "table" then
+                    local isExemptB = (b == "Main")
+                    for _, t in ipairs(rows) do
+                        local skippedB = skipMsJf
+                            and isExemptB
+                            and (t.statCode == "MS" or t.statCode == "JF")
+                            and not (concurrentMsJfBlocked and isExemptB)
+                        if t.eligible == true and not skippedB and (filterStat == nil or t.statCode == filterStat) then
+                            nonPeriodicBeforeWeeklyEligible = true
+                            break
+                        end
+                    end
+                end
+            end
+            if nonPeriodicBeforeWeeklyEligible then
+                break
+            end
+        end
+    end
+    local function isUrgentDaily(t)
+        if type(t) ~= "table" or t.questType ~= "Daily" then
+            return false
+        end
+        local etaSec = tonumber(t.etaSec) or math.huge
+        local resetSecNum = tonumber(t.resetSec) or 0
+        local resetSecLim = tonumber(t.resetSec) or math.huge
+        return etaSec <= (resetSecNum * 0.92) and resetSecLim <= (etaSec + 7200)
+    end
     local chosen = nil
     local chosenBucket = nil
     local chosenBucketIdx = nil
@@ -31574,8 +31615,11 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         end
         local isPeriodicBucket = (bucket == "Daily" or bucket == "Weekly")
         if evRoutingEnabled and isPeriodicBucket then
+            local evPool = (bucket == "Daily" and nonPeriodicBeforeWeeklyEligible)
+                and { "Daily" }
+                or { "Daily", "Weekly" }
             local evCandidates = {}
-            for _, pBucket in ipairs({ "Daily", "Weekly" }) do
+            for _, pBucket in ipairs(evPool) do
                 local pRows = bucketTargets[pBucket]
                 if type(pRows) == "table" then
                     for _, t in ipairs(pRows) do
@@ -31590,6 +31634,11 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
             end
             if #evCandidates > 0 then
                 table.sort(evCandidates, function(a, b)
+                    local ua = isUrgentDaily(a)
+                    local ub = isUrgentDaily(b)
+                    if ua ~= ub then
+                        return ua
+                    end
                     local eva = tonumber(a.evTokensPerHr) or 0
                     local evb = tonumber(b.evTokensPerHr) or 0
                     if eva ~= evb then
@@ -39985,12 +40034,12 @@ function UpgradeService.getAllowedStats()
         if (not VALID_STAT_SET[primary]) and VALID_STAT_SET[longTerm] and syncLabel == "ROI" then
             syncLabel = "LongTerm->" .. longTerm
         end
-        if (trainReason == "zone_push" or trainReason == "breakpoint_push") and VALID_STAT_SET[primary] then
+        if (trainReason == "zone_push" or trainReason == "breakpoint_push" or trainReason == "breakpoint_snipe") and VALID_STAT_SET[primary] then
             local pushPrice = UpgradeService.getUpgradeInfo(primary)
             if pushPrice > 0 then
                 seen[primary] = true
                 table.insert(allowed, primary)
-                syncLabel = (trainReason == "breakpoint_push" and "Breakpoint->" or "ZonePush->") .. primary
+                syncLabel = ((trainReason == "breakpoint_push" or trainReason == "breakpoint_snipe") and "Breakpoint->" or "ZonePush->") .. primary
             end
         end
         local candidates = {}
@@ -42423,6 +42472,35 @@ function State.getRankTokenPerMin()
     return 0
 end
 
+local function inferRepTierFromStatus()
+    local statusLow = string.lower(tostring(State.getStat("Status") or ""))
+    if statusLow == "" then
+        return 0
+    end
+    if string.find(statusLow, "legend", 1, true) then
+        return 5
+    elseif string.find(statusLow, "superhero", 1, true) then
+        return 4
+    elseif string.find(statusLow, "hero", 1, true) then
+        return 3
+    elseif string.find(statusLow, "guardian", 1, true) then
+        return 2
+    elseif string.find(statusLow, "protector", 1, true) then
+        return 1
+    elseif string.find(statusLow, "devilish", 1, true) then
+        return -5
+    elseif string.find(statusLow, "supervillain", 1, true) then
+        return -4
+    elseif string.find(statusLow, "villain", 1, true) then
+        return -3
+    elseif string.find(statusLow, "criminal", 1, true) then
+        return -2
+    elseif string.find(statusLow, "lawbreaker", 1, true) then
+        return -1
+    end
+    return 0
+end
+
 function State.getReputationBonusInfo()
     local rt = v138State.rankTokens
     if rt.loaded == true and (tonumber(rt.repTier) or 0) ~= 0 then
@@ -42441,6 +42519,7 @@ function State.getReputationBonusInfo()
             bonusPct = bonusPct,
         }
     end
+    local guiText = nil
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     local sg = pg and pg:FindFirstChild("ScreenGui")
     local mf = sg and sg:FindFirstChild("MenuFrame")
@@ -42448,10 +42527,28 @@ function State.getReputationBonusInfo()
     local card = inf and inf:FindFirstChild("RepBonus_Card")
     local txtLbl = card and card:FindFirstChild("RepBonus_Txt")
     if txtLbl and txtLbl:IsA("TextLabel") and type(txtLbl.Text) == "string" and #txtLbl.Text > 0 then
+        guiText = txtLbl.Text
+    end
+    local inferredTier = inferRepTierFromStatus()
+    if inferredTier ~= 0 then
+        local side = inferredTier > 0 and "Good" or "Bad"
+        local bonusPct = math.abs(inferredTier) * (inferredTier > 0 and 5 or 10)
+        local text = guiText or (inferredTier > 0
+            and string.format("+%d%% Tokens/min (Tier %d)", bonusPct, inferredTier)
+            or string.format("+%d%% PvP DMG/MaxHP/DEF (Tier %d)", bonusPct, math.abs(inferredTier)))
         return {
-            text = txtLbl.Text,
+            text = text,
+            source = "status_inferred",
+            side = side,
+            tier = inferredTier,
+            bonusPct = bonusPct,
+        }
+    end
+    if guiText ~= nil then
+        return {
+            text = guiText,
             source = "gui",
-            side = (string.find(string.lower(txtLbl.Text), "token", 1, true) ~= nil) and "Good" or "Bad",
+            side = (string.find(string.lower(guiText), "token", 1, true) ~= nil) and "Good" or "Bad",
             tier = 0,
             bonusPct = 0,
         }
@@ -45841,9 +45938,12 @@ function TabCommand.resolveNextBestAction(snap)
         end
     end
     if Config.get("rep_hero_opportunist") == true then
-        local okG, gInfo = pcall(State.getGuardianInfo)
-        if okG and type(gInfo) == "table" and gInfo.powerSenseUnlocked == true then
-            return "Hero Opp Ready", "Watch villains (+5%/t)", "info"
+        local okR, repSvc = pcall(require, "services/rep_service")
+        if okR and type(repSvc) == "table" and type(repSvc.getHeroOppStatus) == "function" then
+            local okSt, st = pcall(repSvc.getHeroOppStatus)
+            if okSt and type(st) == "table" and st.state == "ARMED" then
+                return "Hero Opp Ready", "Watch villains (+5%/t)", "info"
+            end
         end
     end
     if type(s.goalLabel) == "string"
@@ -49518,7 +49618,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.7.1"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.7.2"
 end
 
 function TabSystem.formatHealthRichText()
@@ -49806,10 +49906,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     hub:addPairedButtons(box, {
-        Text = "Verify v8.7.1",
-        Tooltip = "Run automated non-destructive v8.7.1 verification probe (~8s)",
+        Text = "Verify v8.7.2",
+        Tooltip = "Run automated non-destructive v8.7.2 verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.7.1", "Running automated v8.7.1 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.7.2", "Running automated v8.7.2 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -49832,10 +49932,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.7.1", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.7.2", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.7.1", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.7.2", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     }, {
@@ -55028,7 +55128,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.1"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     if type(report.v870) == "table" then
         local fp = type(report.v870.formatPctSamples) == "table" and report.v870.formatPctSamples or {}
@@ -56321,7 +56421,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -56400,7 +56500,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.7.1 already running", nil
+        return false, "Verify v8.7.2 already running", nil
     end
     verifyState.running = true
 
@@ -56420,7 +56520,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -56721,7 +56821,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.7.1: %d/%d passed (%d failed)%s",
+            "Verify v8.7.2: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -56733,7 +56833,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.7.1 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.7.2 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
@@ -57716,7 +57816,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -58364,7 +58464,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.2",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
