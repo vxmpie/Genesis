@@ -72,6 +72,35 @@ ROUTE_CRITICAL_ROLE_KEY: dict[str, str] = {
     "pc_alerts": "ping_pc",
 }
 
+CRITICAL_PING_EVENTS: frozenset[str] = frozenset(
+    {"script_dead", "mumu_crash", "ram_critical", "update_guard", "vm_disk_critical"}
+)
+
+
+def is_quiet_hours_active(state: dict | None = None, now_dt: datetime | None = None) -> bool:
+    st = state if isinstance(state, dict) else {}
+    if not bool(st.get("quiet_hours_enabled", False)):
+        return False
+    start_hour = int(st.get("quiet_hours_start", 23)) % 24
+    end_hour = int(st.get("quiet_hours_end", 7)) % 24
+    cur_hour = (now_dt or datetime.now()).hour
+    if start_hour == end_hour:
+        return False
+    if start_hour > end_hour:
+        return cur_hour >= start_hour or cur_hour < end_hour
+    return start_hour <= cur_hour < end_hour
+
+
+def should_ping_role(
+    event_type: str,
+    severity: str,
+    state: dict | None = None,
+    now_dt: datetime | None = None,
+) -> bool:
+    if severity == "critical" or event_type in CRITICAL_PING_EVENTS:
+        return True
+    return not is_quiet_hours_active(state, now_dt=now_dt)
+
 _STATION_STATE_PATH = DATA_DIR / "discord" / "station.json"
 
 
@@ -539,11 +568,15 @@ class DiscordNotifier:
     ) -> dict:
         full_payload = build_embed_payload(event)
         bot_payload = {k: v for k, v in full_payload.items() if k != "username"}
-        if event.severity == "critical" and route in ROUTE_CRITICAL_ROLE_KEY:
-            try:
-                station = self._station_state_provider() or {}
-            except Exception:
-                station = {}
+        try:
+            station = self._station_state_provider() or {}
+        except Exception:
+            station = {}
+        if (
+            route in ROUTE_CRITICAL_ROLE_KEY
+            and event.severity == "critical"
+            and should_ping_role(event.event_type, event.severity, station)
+        ):
             roles_map = station.get("roles", {}) if isinstance(station, dict) else {}
             role_id = str(roles_map.get(ROUTE_CRITICAL_ROLE_KEY[route], "") or "").strip() if isinstance(roles_map, dict) else ""
             if role_id and role_id.isdigit():

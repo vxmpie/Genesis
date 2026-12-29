@@ -5,6 +5,7 @@ import shlex
 import subprocess
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 from backend.services.mumu_monitor import (
@@ -27,6 +28,18 @@ WARNETOPIA_DIAG_REMOTE_PATH = (
 )
 PENDING_DELTA_KEY_REMOTE_PATH = (
     "/storage/emulated/0/Delta/Workspace/GenesisHub/diagnostics/pending_delta_key.txt"
+)
+SPTS_CMD_REMOTE_PATH = (
+    "/storage/emulated/0/Delta/Workspace/GenesisHub/diagnostics/spts_cmd.json"
+)
+SPTS_CMD_ACK_REMOTE_PATH = (
+    "/storage/emulated/0/Delta/Workspace/GenesisHub/diagnostics/spts_cmd_ack.json"
+)
+SPTS_GROWTH_REMOTE_PATH = (
+    "/storage/emulated/0/Delta/Workspace/GenesisHub/diagnostics/spts_growth_history.json"
+)
+ALLOWED_REMOTE_ACTIONS: frozenset[str] = frozenset(
+    {"auto_best", "set_mode", "toggle_pause", "toggle_extreme_afk", "toggle_3d", "run_selftest"}
 )
 
 _SHORT_NUM_SUFFIXES = ("", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc")
@@ -317,7 +330,25 @@ def _extract_top_shard_rate_short(blitz_raw: object) -> str:
     return ""
 
 
-def _format_next_breakpoint(bt_ladder: dict, eta: dict) -> str:
+def _parse_active_stat(eta: dict, active_mode: str) -> str:
+    eta_stat = str(eta.get("stat") or "").strip().upper()
+    if eta_stat in ("FS", "BT", "PP", "JF", "MS", "TP"):
+        return eta_stat
+    mode_match = re.search(r"\btrain\s+(fs|bt|pp|jf|ms|tp)\b", str(active_mode or ""), flags=re.IGNORECASE)
+    if mode_match:
+        return mode_match.group(1).upper()
+    return eta_stat or "FS"
+
+
+def _format_next_breakpoint(bt_ladder: dict, eta: dict, active_stat: str = "") -> str:
+    eta_stat = str(eta.get("stat") or "").strip().upper()
+    act_stat = str(active_stat or "").strip().upper()
+    nj_label = str(eta.get("nextJumpLabel") or "").strip()
+    if nj_label and (eta_stat != "BT" or act_stat in ("FS", "PP")):
+        nj_mult = format_short_num(eta.get("nextJumpMult", 1))
+        nj_req = format_short_num(eta.get("nextJumpReq", 0))
+        return f"{nj_label} (x{nj_mult} @ {nj_req})"[:64]
+
     bp = bt_ladder.get("nextBreakpoint")
     if isinstance(bp, dict):
         label = str(bp.get("label") or bp.get("stat") or "Next Tier").strip()
@@ -332,6 +363,10 @@ def _format_next_breakpoint(bt_ladder: dict, eta: dict) -> str:
         val = bt_ladder.get(fallback_key)
         if isinstance(val, str) and val.strip():
             return val.strip()[:64]
+    if nj_label:
+        nj_mult = format_short_num(eta.get("nextJumpMult", 1))
+        nj_req = format_short_num(eta.get("nextJumpReq", 0))
+        return f"{nj_label} (x{nj_mult} @ {nj_req})"[:64]
     eta_target = eta.get("nextTarget")
     if isinstance(eta_target, str) and eta_target.strip():
         return eta_target.strip()[:64]
@@ -369,6 +404,11 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "kills_hr": "0",
             "shards_hr": "0",
             "fs_hr": "0",
+            "bt_hr": "0",
+            "pp_hr": "0",
+            "tokens_hr": "0",
+            "active_stat": "FS",
+            "active_rate_hr": "0",
             "active_quest": "None",
             "eta_text": "-",
             "progress_pct": 0.0,
@@ -417,6 +457,11 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "kills_hr": "0",
             "shards_hr": "0",
             "fs_hr": "0",
+            "bt_hr": "0",
+            "pp_hr": "0",
+            "tokens_hr": "0",
+            "active_stat": "FS",
+            "active_rate_hr": "0",
             "active_quest": "None",
             "eta_text": "-",
             "progress_pct": 0.0,
@@ -557,7 +602,9 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         or "-"
     )[:40]
 
-    next_bp = _format_next_breakpoint(bt_ladder, eta)
+    active_mode_str = str(diag.get("activeMode") or "Idle")[:32]
+    active_stat = _parse_active_stat(eta, active_mode_str)
+    next_bp = _format_next_breakpoint(bt_ladder, eta, active_stat=active_stat)
 
     kills_raw = (
         rates.get("Kills")
@@ -574,10 +621,36 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         if rates.get("FS") is not None
         else (rates.get("fsPerHour") or rates.get("fs_hr") or 0)
     )
+    bt_raw = rates.get("BT") if rates.get("BT") is not None else (rates.get("btPerHour") or rates.get("bt_hr") or 0)
+    pp_raw = rates.get("PP") if rates.get("PP") is not None else (rates.get("ppPerHour") or rates.get("pp_hr") or 0)
+    tokens_raw = (
+        rates.get("Tokens")
+        if rates.get("Tokens") is not None
+        else (rates.get("tokensPerHour") or rates.get("tokens_hr") or 0)
+    )
 
     fs_hr_str = format_short_num(fs_raw)
+    bt_hr_str = format_short_num(bt_raw)
+    pp_hr_str = format_short_num(pp_raw)
+    tokens_hr_str = format_short_num(tokens_raw)
+
+    eta_rate_hr = _safe_float(eta.get("ratePerSec"), 0.0) * 3600.0
+    if eta_rate_hr > 0:
+        active_rate_raw = eta_rate_hr
+    else:
+        stat_rate_candidate = rates.get(active_stat)
+        if stat_rate_candidate is None:
+            stat_rate_candidate = rates.get(active_stat.lower())
+        if _safe_float(stat_rate_candidate, 0.0) > 0:
+            active_rate_raw = _safe_float(stat_rate_candidate, 0.0)
+        else:
+            active_rate_raw = _safe_float(fs_raw, 0.0)
+    active_rate_hr = format_short_num(active_rate_raw)
+
     top_shard_short = _extract_top_shard_rate_short(blitz_raw)
-    if top_shard_short:
+    if active_mode_str.lower().startswith("train"):
+        spts_hud_rate_str = f"{active_stat} {active_rate_hr}/h"
+    elif top_shard_short:
         spts_hud_rate_str = f"{fs_hr_str}/h \u00b7 {top_shard_short}"
     elif _safe_float(shards_raw, 0.0) > 0:
         spts_hud_rate_str = f"{fs_hr_str}/h \u00b7 {format_short_num(shards_raw)}"
@@ -607,12 +680,17 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         "pp": format_short_num(stats.get("pp") if "pp" in stats else stats.get("PP")),
         "tokens": format_short_num(stats.get("tokens") if "tokens" in stats else stats.get("Tokens")),
         "shards": format_short_num(stats.get("shards") if "shards" in stats else stats.get("Shards")),
-        "mode": str(diag.get("activeMode") or "Idle")[:32],
+        "mode": active_mode_str,
         "zone": str(diag.get("currentZone") or "-")[:40],
         "doing": str(diag.get("doing") or "-")[:60],
         "kills_hr": format_short_num(kills_raw),
         "shards_hr": format_short_num(shards_raw),
         "fs_hr": fs_hr_str,
+        "bt_hr": bt_hr_str,
+        "pp_hr": pp_hr_str,
+        "tokens_hr": tokens_hr_str,
+        "active_stat": active_stat,
+        "active_rate_hr": active_rate_hr,
         "active_quest": active_quest,
         "eta_text": eta_text,
         "progress_pct": progress_pct,
@@ -877,3 +955,155 @@ def capture_roblox_screenshot_png(instance_idx: int | None = None) -> tuple[byte
     if png_bytes:
         return png_bytes, f"MuMu ({serial})"
     return None, f"Failed to capture screencap from {serial}"
+
+
+# --- 2-Way SPTS Remote Control & Growth History ---
+def send_spts_remote_command_adb(
+    action: str,
+    args: dict | None = None,
+    instance_idx: int | None = None,
+    wait_ack_sec: float = 5.0,
+) -> dict:
+    clean_action = str(action or "").strip()
+    if clean_action not in ALLOWED_REMOTE_ACTIONS:
+        return {
+            "ok": False,
+            "acked": False,
+            "id": "",
+            "serial": None,
+            "detail": f"Action '{clean_action}' is not in ALLOWED_REMOTE_ACTIONS",
+        }
+
+    cmd_id = f"cmd_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+    adb, serial = _resolve_adb_serial(instance_idx)
+    if not adb or not serial:
+        return {
+            "ok": False,
+            "acked": False,
+            "id": cmd_id,
+            "serial": serial,
+            "detail": "MuMu ADB device unavailable",
+        }
+
+    _ensure_adb_connected(adb, serial)
+    remote_dir = posixpath.dirname(SPTS_CMD_REMOTE_PATH)
+    tmp_remote = f"{SPTS_CMD_REMOTE_PATH}.tmp"
+    payload = {
+        "id": cmd_id,
+        "action": clean_action,
+        "args": args if isinstance(args, dict) else {},
+        "issuedAt": int(time.time()),
+    }
+
+    tmp_path: Path | None = None
+    try:
+        subprocess.run(
+            [str(adb), "-s", serial, "shell", f"mkdir -p {shlex.quote(remote_dir)}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            suffix=".json",
+            delete=False,
+        ) as tf:
+            json.dump(payload, tf, ensure_ascii=False)
+            tmp_path = Path(tf.name)
+
+        push_res = subprocess.run(
+            [str(adb), "-s", serial, "push", str(tmp_path), tmp_remote],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        if push_res.returncode != 0:
+            return {
+                "ok": False,
+                "acked": False,
+                "id": cmd_id,
+                "serial": serial,
+                "detail": "Failed to push spts_cmd.json over ADB",
+            }
+
+        mv_res = subprocess.run(
+            [
+                str(adb),
+                "-s",
+                serial,
+                "shell",
+                f"mv -f {shlex.quote(tmp_remote)} {shlex.quote(SPTS_CMD_REMOTE_PATH)}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        if mv_res.returncode != 0:
+            return {
+                "ok": False,
+                "acked": False,
+                "id": cmd_id,
+                "serial": serial,
+                "detail": "Failed to finalize spts_cmd.json atomically on device",
+            }
+    except (subprocess.SubprocessError, OSError) as exc:
+        return {
+            "ok": False,
+            "acked": False,
+            "id": cmd_id,
+            "serial": serial,
+            "detail": f"ADB command error: {exc}",
+        }
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    budget = max(0.0, float(wait_ack_sec))
+    deadline = time.monotonic() + budget
+    acked = False
+    ack_detail = ""
+
+    while True:
+        ack_data = read_adb_json_file(adb, serial, SPTS_CMD_ACK_REMOTE_PATH)
+        if isinstance(ack_data, dict) and str(ack_data.get("id") or "") == cmd_id:
+            acked = True
+            ack_status = str(ack_data.get("status") or "ok")
+            ack_msg = str(ack_data.get("message") or ack_data.get("detail") or "").strip()
+            ack_detail = f"Acked ({ack_status})" + (f": {ack_msg}" if ack_msg else "")
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            break
+        time.sleep(min(0.6, remaining))
+
+    return {
+        "ok": True,
+        "acked": acked,
+        "id": cmd_id,
+        "serial": serial,
+        "detail": ack_detail if acked else f"Sent {clean_action} (awaiting ack on device)",
+    }
+
+
+def get_spts_growth_history_adb(instance_idx: int | None = None) -> list[dict]:
+    adb, serial = _resolve_adb_serial(instance_idx)
+    if not adb or not serial:
+        return []
+    _ensure_adb_connected(adb, serial)
+    raw = read_adb_json_file(adb, serial, SPTS_GROWTH_REMOTE_PATH)
+    if isinstance(raw, list):
+        return [item for item in raw if isinstance(item, dict)]
+    if isinstance(raw, dict):
+        for key in ("entries", "history", "samples"):
+            val = raw.get(key)
+            if isinstance(val, list):
+                return [item for item in val if isinstance(item, dict)]
+    return []

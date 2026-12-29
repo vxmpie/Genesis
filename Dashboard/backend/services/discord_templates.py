@@ -71,17 +71,106 @@ UI_ICONS: dict[str, str] = {
 _DOT_SEP = "\u30fb"
 _MID_DOT = "\u00b7"
 
-# --- Casual Gamer Hub v5.1 Topology Constants ---
-TOPOLOGY_VERSION = 6
+# --- Casual Gamer Hub v5.2 Topology & Theme Constants ---
+TOPOLOGY_VERSION = 7
 GUILD_HUB_NAME = "Genesis Gamer Hub"
 BOT_HUB_NICK = "Genesis Core"
 
-CATEGORY_STATS = f"{UI_ICONS['stats']} LIVE STATUS"
-CATEGORY_START = f"{UI_ICONS['start']} START HERE"
-CATEGORY_ROBLOX = f"{UI_ICONS['roblox']} ROBLOX ARCADE"
-CATEGORY_PC = f"{UI_ICONS['pc']} PC CONTROL"
-CATEGORY_FEEDS = f"{UI_ICONS['feeds']} NEWS & DROPS"
-CATEGORY_CHILL = f"{UI_ICONS['chill']} CHILL & VOICE"
+
+def normalize_discord_channel_name(name: str, ch_type: int = 0) -> str:
+    cleaned = str(name or "").replace("\uFE0F", "")
+    if int(ch_type) == 0:
+        cleaned = cleaned.lower()
+    return cleaned
+
+
+def _txt_icon(icon_key: str) -> str:
+    return UI_ICONS[icon_key].replace("\uFE0F", "")
+
+
+THEME_PRESETS: dict[str, dict] = {
+    "casual_gamer": {
+        "key": "casual_gamer",
+        "label": "Casual Gamer Hub",
+        "guild_name": "Genesis Gamer Hub",
+        "accent_color": 0x06B6D4,
+        "secondary_color": 0x3B82F6,
+        "tagline_en": "Personal gaming & PC command hub built for fast navigation, live Roblox telemetry, and zero channel clutter.",
+        "tagline_th": "ศูนย์รวมเกม พีซี และบอท Roblox แบบเรียบง่าย สะอาดตา กดปุ่มหรือใช้คำสั่ง `/` ได้เลย",
+        "categories": {
+            "stats": f"{UI_ICONS['stats']} LIVE STATUS",
+            "start": f"{UI_ICONS['start']} START HERE",
+            "roblox": f"{UI_ICONS['roblox']} ROBLOX ARCADE",
+            "pc": f"{UI_ICONS['pc']} PC CONTROL",
+            "feeds": f"{UI_ICONS['feeds']} NEWS & DROPS",
+            "chill": f"{UI_ICONS['chill']} CHILL & VOICE",
+        },
+    },
+    "esports_clan": {
+        "key": "esports_clan",
+        "label": "Esports Clan HQ",
+        "guild_name": "Genesis Esports HQ",
+        "accent_color": 0xF5B82E,
+        "secondary_color": 0xEF4444,
+        "tagline_en": "Competitive squad HQ with live telemetry counters, instant alerts, remote automation, and match-ready voice bays.",
+        "tagline_th": "ศูนย์บัญชาการทีม Esports พร้อมตัวนับสด แจ้งเตือนไว คุมระยะไกล และห้องเสียงพร้อมลงแมตช์",
+        "categories": {
+            "stats": f"{UI_ICONS['stats']} MATCH TELEMETRY",
+            "start": f"{UI_ICONS['crown']} CLAN BRIEFING",
+            "roblox": f"{UI_ICONS['swords']} GRIND ARENA",
+            "pc": f"{UI_ICONS['bolt']} RIG COMMAND",
+            "feeds": f"{UI_ICONS['fire']} META & DROPS",
+            "chill": f"{UI_ICONS['headphones']} COMMS & VODS",
+        },
+    },
+    "dev_studio": {
+        "key": "dev_studio",
+        "label": "Dev Studio Ops",
+        "guild_name": "Genesis Dev Studio",
+        "accent_color": 0x10B981,
+        "secondary_color": 0x6366F1,
+        "tagline_en": "Engineering operations hub combining host observability, ADB automation pipelines, AI radar, and CVE intelligence.",
+        "tagline_th": "ศูนย์ปฏิบัติการ Dev Studio รวมมอนิเตอร์เครื่อง ADB อัตโนมัติ เรดาร์ AI และข่าวช่องโหว่ CVE",
+        "categories": {
+            "stats": f"{UI_ICONS['stats']} SYS METRICS",
+            "start": f"{UI_ICONS['guide']} DOCS & ONBOARD",
+            "roblox": f"{UI_ICONS['cpu']} ADB RUNTIME",
+            "pc": f"{UI_ICONS['console']} HOST CONSOLE",
+            "feeds": f"{UI_ICONS['robot']} AI & CVE RADAR",
+            "chill": f"{UI_ICONS['chat']} STANDUP & VAULT",
+        },
+    },
+    "community": {
+        "key": "community",
+        "label": "Community Hangout",
+        "guild_name": "Genesis Community Hub",
+        "accent_color": 0x8B5CF6,
+        "secondary_color": 0x38BDF8,
+        "tagline_en": "Friendly community lounge with onboarding verification, private support tickets, live game trackers, and curated drops.",
+        "tagline_th": "คอมมูนิตี้อบอุ่นพร้อมระบบยืนยันตัวตน เปิดตั๋วช่วยเหลือ บอร์ดเกมสด และห้องแจกเกมฟรี",
+        "categories": {
+            "stats": f"{UI_ICONS['stats']} SERVER PULSE",
+            "start": f"{UI_ICONS['wave']} WELCOME DESK",
+            "roblox": f"{UI_ICONS['roblox']} GAME CORNER",
+            "pc": f"{UI_ICONS['pc']} TECH DECK",
+            "feeds": f"{UI_ICONS['gift']} NEWS & FREEBIES",
+            "chill": f"{UI_ICONS['chill']} LOUNGE & VOICE",
+        },
+    },
+}
+
+
+def get_theme_preset(theme: str | None = None) -> dict:
+    key = str(theme or "casual_gamer").strip().lower()
+    return THEME_PRESETS.get(key, THEME_PRESETS["casual_gamer"])
+
+
+CATEGORY_STATS = THEME_PRESETS["casual_gamer"]["categories"]["stats"]
+CATEGORY_START = THEME_PRESETS["casual_gamer"]["categories"]["start"]
+CATEGORY_ROBLOX = THEME_PRESETS["casual_gamer"]["categories"]["roblox"]
+CATEGORY_PC = THEME_PRESETS["casual_gamer"]["categories"]["pc"]
+CATEGORY_FEEDS = THEME_PRESETS["casual_gamer"]["categories"]["feeds"]
+CATEGORY_CHILL = THEME_PRESETS["casual_gamer"]["categories"]["chill"]
 
 ALL_CATEGORIES = (
     CATEGORY_STATS,
@@ -93,21 +182,21 @@ ALL_CATEGORIES = (
 )
 
 CHANNEL_NAMES: dict[str, str] = {
-    "welcome_hub": f"{UI_ICONS['wave']}{_DOT_SEP}welcome-hub",
-    "command_guide": f"{UI_ICONS['guide']}{_DOT_SEP}command-guide",
-    "spts_live": f"{UI_ICONS['swords']}{_DOT_SEP}spts-live",
-    "warnetopia_live": f"{UI_ICONS['shop']}{_DOT_SEP}warnetopia-live",
-    "delta_key": f"{UI_ICONS['key']}{_DOT_SEP}delta-key-hub",
-    "roblox_alerts": f"{UI_ICONS['siren']}{_DOT_SEP}roblox-alerts",
-    "pc_console": f"{UI_ICONS['console']}{_DOT_SEP}pc-console",
-    "pc_alerts": f"{UI_ICONS['warn']}{_DOT_SEP}pc-alerts",
-    "free_games": f"{UI_ICONS['gift']}{_DOT_SEP}free-games",
-    "google_ai_radar": f"{UI_ICONS['start']}{_DOT_SEP}google-ai-radar",
-    "tech_and_ai": f"{UI_ICONS['robot']}{_DOT_SEP}tech-and-ai",
-    "world_pulse": f"{UI_ICONS['globe']}{_DOT_SEP}world-pulse",
-    "chill_chat": f"{UI_ICONS['chat']}{_DOT_SEP}chill-chat",
-    "clips_media": f"{UI_ICONS['media']}{_DOT_SEP}clips-media",
-    "my_vault": f"{UI_ICONS['vault']}{_DOT_SEP}my-vault",
+    "welcome_hub": normalize_discord_channel_name(f"{_txt_icon('wave')}{_DOT_SEP}welcome-hub", 0),
+    "command_guide": normalize_discord_channel_name(f"{_txt_icon('guide')}{_DOT_SEP}command-guide", 0),
+    "spts_live": normalize_discord_channel_name(f"{_txt_icon('swords')}{_DOT_SEP}spts-live", 0),
+    "warnetopia_live": normalize_discord_channel_name(f"{_txt_icon('shop')}{_DOT_SEP}warnetopia-live", 0),
+    "delta_key": normalize_discord_channel_name(f"{_txt_icon('key')}{_DOT_SEP}delta-key-hub", 0),
+    "roblox_alerts": normalize_discord_channel_name(f"{_txt_icon('siren')}{_DOT_SEP}roblox-alerts", 0),
+    "pc_console": normalize_discord_channel_name(f"{_txt_icon('console')}{_DOT_SEP}pc-console", 0),
+    "pc_alerts": normalize_discord_channel_name(f"{_txt_icon('warn')}{_DOT_SEP}pc-alerts", 0),
+    "free_games": normalize_discord_channel_name(f"{_txt_icon('gift')}{_DOT_SEP}free-games", 0),
+    "google_ai_radar": normalize_discord_channel_name(f"{_txt_icon('start')}{_DOT_SEP}google-ai-radar", 0),
+    "tech_and_ai": normalize_discord_channel_name(f"{_txt_icon('robot')}{_DOT_SEP}tech-and-ai", 0),
+    "world_pulse": normalize_discord_channel_name(f"{_txt_icon('globe')}{_DOT_SEP}world-pulse", 0),
+    "chill_chat": normalize_discord_channel_name(f"{_txt_icon('chat')}{_DOT_SEP}chill-chat", 0),
+    "clips_media": normalize_discord_channel_name(f"{_txt_icon('media')}{_DOT_SEP}clips-media", 0),
+    "my_vault": normalize_discord_channel_name(f"{_txt_icon('vault')}{_DOT_SEP}my-vault", 0),
     "voice_lobby": f"{UI_ICONS['headphones']} Lobby",
     "voice_squad": f"{UI_ICONS['roblox']} Squad Gaming",
     "voice_music": f"{UI_ICONS['music']} Music Lounge",
@@ -125,6 +214,7 @@ ROLE_DEFINITIONS: list[dict] = [
     {"key": "owner", "name": "Owner", "color": 0xF59E0B, "hoist": True, "mentionable": True, "self_assign": False},
     {"key": "core", "name": "Genesis Core", "color": 0x06B6D4, "hoist": True, "mentionable": True, "self_assign": False},
     {"key": "music", "name": "Music Bot", "color": 0x8B5CF6, "hoist": True, "mentionable": True, "self_assign": False},
+    {"key": "member", "name": "Member", "color": 0x34D399, "hoist": False, "mentionable": False, "self_assign": False},
     {"key": "ping_roblox", "name": "Roblox Ping", "color": 0x38BDF8, "hoist": False, "mentionable": True, "self_assign": True},
     {"key": "ping_pc", "name": "PC Alerts", "color": 0xEF4444, "hoist": False, "mentionable": True, "self_assign": True},
     {"key": "ping_games", "name": "Free Games", "color": 0x10B981, "hoist": False, "mentionable": True, "self_assign": True},
@@ -232,8 +322,11 @@ def build_welcome_hub_payload(
     roles_map: dict | None = None,
     channel_map: dict | None = None,
     lang: str | None = "dual",
+    theme: str | None = None,
 ) -> dict:
     mode = normalize_lang(lang)
+    preset = get_theme_preset(theme)
+    cats = preset["categories"]
     rm = roles_map if isinstance(roles_map, dict) else {}
     cm = channel_map if isinstance(channel_map, dict) else {}
 
@@ -241,34 +334,35 @@ def build_welcome_hub_payload(
     music_mention = f"<@&{rm['music']}>" if rm.get("music") else "`Music Bot`"
 
     server_map_lines = [
-        f"**{CATEGORY_STATS}** - Real-time PC, MuMu, SPTS, and Delta Key counters",
-        f"**{CATEGORY_START}** - {_ch_mention(cm, 'welcome_hub', 'welcome-hub')} | {_ch_mention(cm, 'command_guide', 'command-guide')}",
-        f"**{CATEGORY_ROBLOX}** - {_ch_mention(cm, 'spts_live', 'spts-live')} | {_ch_mention(cm, 'warnetopia_live', 'warnetopia-live')} | {_ch_mention(cm, 'delta_key', 'delta-key-hub')} | {_ch_mention(cm, 'roblox_alerts', 'roblox-alerts')}",
-        f"**{CATEGORY_PC}** - {_ch_mention(cm, 'pc_console', 'pc-console')} | {_ch_mention(cm, 'pc_alerts', 'pc-alerts')}",
-        f"**{CATEGORY_FEEDS}** - {_ch_mention(cm, 'free_games', 'free-games')} | {_ch_mention(cm, 'google_ai_radar', 'google-ai-radar')} | {_ch_mention(cm, 'tech_and_ai', 'tech-and-ai')} | {_ch_mention(cm, 'world_pulse', 'world-pulse')}",
-        f"**{CATEGORY_CHILL}** - {_ch_mention(cm, 'chill_chat', 'chill-chat')} | {_ch_mention(cm, 'clips_media', 'clips-media')} | {_ch_mention(cm, 'my_vault', 'my-vault')}",
+        f"**{cats['stats']}** - Real-time PC, MuMu, SPTS, and Delta Key counters",
+        f"**{cats['start']}** - {_ch_mention(cm, 'welcome_hub', 'welcome-hub')} | {_ch_mention(cm, 'command_guide', 'command-guide')}",
+        f"**{cats['roblox']}** - {_ch_mention(cm, 'spts_live', 'spts-live')} | {_ch_mention(cm, 'warnetopia_live', 'warnetopia-live')} | {_ch_mention(cm, 'delta_key', 'delta-key-hub')} | {_ch_mention(cm, 'roblox_alerts', 'roblox-alerts')}",
+        f"**{cats['pc']}** - {_ch_mention(cm, 'pc_console', 'pc-console')} | {_ch_mention(cm, 'pc_alerts', 'pc-alerts')}",
+        f"**{cats['feeds']}** - {_ch_mention(cm, 'free_games', 'free-games')} | {_ch_mention(cm, 'google_ai_radar', 'google-ai-radar')} | {_ch_mention(cm, 'tech_and_ai', 'tech-and-ai')} | {_ch_mention(cm, 'world_pulse', 'world-pulse')}",
+        f"**{cats['chill']}** - {_ch_mention(cm, 'chill_chat', 'chill-chat')} | {_ch_mention(cm, 'clips_media', 'clips-media')} | {_ch_mention(cm, 'my_vault', 'my-vault')}",
     ]
 
     ansi_header = _ansi_block(
         [
-            "\x1b[36mGENESIS GAMER HUB v5.1\x1b[0m  |  \x1b[32mSTATUS: ONLINE\x1b[0m",
-            "Theme : 1-Glance Gaming Hub | Ephemeral-First Controls",
+            f"\x1b[36m{preset['guild_name'].upper()} v5.2\x1b[0m  |  \x1b[32mSTATUS: ONLINE\x1b[0m",
+            f"Theme : {preset['label']} ({preset['key']}) | Ephemeral-First Controls",
             "Bots  : Genesis Core (Telemetry/ADB) + Jockie Music (Audio)",
         ]
     )
 
+    guild_label = str(preset["guild_name"])
     embed = {
-        "title": f"{UI_ICONS['wave']} {tr(mode, 'GENESIS GAMER HUB v5.1', 'ยินดีต้อนรับสู่ Genesis Gamer Hub v5.1')}",
+        "title": f"{UI_ICONS['wave']} {tr(mode, f'{guild_label.upper()} v5.2', f'ยินดีต้อนรับสู่ {guild_label} v5.2')}",
         "description": (
             ansi_header
             + "\n"
             + tr_block(
                 mode,
-                "Personal gaming & PC command hub built for fast navigation, live Roblox telemetry, and zero channel clutter. All board responses are private (ephemeral) so channels stay spotless.",
-                "ศูนย์รวมเกม พีซี และบอท Roblox แบบเรียบง่าย สะอาดตา กดปุ่มหรือใช้คำสั่ง `/` ได้เลย ข้อความตอบกลับจะเป็นแบบส่วนตัว (Ephemeral) เพื่อไม่ให้ห้องรก",
+                f"{preset['tagline_en']} All board responses are private (ephemeral) so channels stay spotless.",
+                f"{preset['tagline_th']} ข้อความตอบกลับจะเป็นแบบส่วนตัว (Ephemeral) เพื่อไม่ให้ห้องรก",
             )
         ),
-        "color": 0x06B6D4,
+        "color": int(preset["accent_color"]),
         "fields": [
             {
                 "name": tr(mode, "Server Map (6 Sections)", "แผนที่เซิร์ฟเวอร์ (6 หมวด)"),
@@ -278,22 +372,22 @@ def build_welcome_hub_payload(
             {
                 "name": tr(mode, "Companion Bots", "บอทประจำเซิร์ฟเวอร์"),
                 "value": (
-                    f"{core_mention} - Live telemetry, ADB bridge, PC optimizer, smart alert router\n"
+                    f"{core_mention} - Live telemetry, ADB 2-way bridge, PNG charts, smart alert router\n"
                     f"{music_mention} - Jockie Music ready for voice rooms (`Music Lounge`)"
                 ),
                 "inline": False,
             },
             {
-                "name": tr(mode, "Self-Assignable Ping Roles", "เลือกยศแจ้งเตือนด้วยตัวเอง"),
+                "name": tr(mode, "Onboarding & Self-Roles", "ยืนยันตัวตนและเลือกยศแจ้งเตือน"),
                 "value": tr(
                     mode,
-                    "Use the dropdown menu below to toggle ping roles anytime (Roblox, PC, Free Games, AI & Tech, Squad).",
-                    "เลือกเปิดหรือปิดยศแจ้งเตือนที่ต้องการได้จากเมนูด้านล่างทุกเมื่อ",
+                    "Click **Verify Member** for access, **Open Support Ticket** for a private thread, or pick ping roles below.",
+                    "กด **Verify Member** เพื่อรับยศ Member กด **Open Support Ticket** เพื่อเปิดห้องส่วนตัว หรือเลือกยศแจ้งเตือนด้านล่าง",
                 ),
                 "inline": False,
             },
         ],
-        "footer": {"text": f"{GUILD_HUB_NAME} | v5.1 (Topology v{TOPOLOGY_VERSION}) | Lang: {mode.upper()}"},
+        "footer": {"text": f"{preset['guild_name']} | v5.2 (Topology v{TOPOLOGY_VERSION}) | Theme: {preset['key']} | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
 
@@ -322,10 +416,11 @@ def build_welcome_hub_payload(
         {
             "type": 1,
             "components": [
-                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:welcome", "emoji": _emoji("globe")},
-                {"type": 2, "style": 2, "label": tr(mode, "Refresh Guide", "รีเฟรชหน้านี้"), "custom_id": "cmd:welcome_refresh", "emoji": _emoji("refresh")},
-                {"type": 2, "style": 1, "label": tr(mode, "Command Guide", "คู่มือคำสั่ง"), "custom_id": "cmd:wall", "emoji": _emoji("guide")},
+                {"type": 2, "style": 3, "label": tr(mode, "Verify Member", "ยืนยันตัวตน"), "custom_id": "cmd:verify_member", "emoji": _emoji("shield")},
+                {"type": 2, "style": 1, "label": tr(mode, "Open Support Ticket", "เปิดตั๋วช่วยเหลือ"), "custom_id": "cmd:open_ticket", "emoji": _emoji("chat")},
+                {"type": 2, "style": 2, "label": tr(mode, "Command Guide", "คู่มือคำสั่ง"), "custom_id": "cmd:wall", "emoji": _emoji("guide")},
                 {"type": 2, "style": 2, "label": tr(mode, "Export Blueprint", "ส่งออกพิมพ์เขียว"), "custom_id": "cmd:server_blueprint", "emoji": _emoji("doc")},
+                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:welcome", "emoji": _emoji("globe")},
             ],
         },
     ]
@@ -362,7 +457,7 @@ def build_command_guide_payload(
         ),
         "color": 0x06B6D4,
         "fields": directory_fields[:25],
-        "footer": {"text": f"Slash Commands: {len(slash_commands)} | v5.1 (Topology v{TOPOLOGY_VERSION}) | Lang: {mode.upper()}"},
+        "footer": {"text": f"Slash Commands: {len(slash_commands)} | v5.2 (Topology v{TOPOLOGY_VERSION}) | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
 
@@ -489,9 +584,9 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
             {
                 "name": tr(mode, "Live Rates (/hr)", "เรทฟาร์มสด (/ชม.)"),
                 "value": (
+                    f"Active ({s.get('active_stat', 'FS')}): `{s.get('active_rate_hr', s.get('fs_hr', '0'))}/h`\n"
                     f"Kills/hr : `{s.get('kills_hr', '0')}`\n"
-                    f"Shards/hr: `{s.get('shards_hr', '0')}`\n"
-                    f"FS/hr    : `{s.get('fs_hr', '0')}`"
+                    f"Shards/hr: `{s.get('shards_hr', '0')}`"
                 ),
                 "inline": True,
             },
@@ -525,17 +620,42 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
         "timestamp": _utc_iso_now(),
     }
 
+    remote_options = [
+        {"label": "Auto Best Setting", "value": "auto_best:auto_optimal", "description": "Let Genesis pick optimal training/farm config", "emoji": _emoji("star")},
+        {"label": "Max Shards Blitz", "value": "auto_best:max_shards", "description": "Switch to maximum shard blitz farm preset", "emoji": _emoji("fire")},
+        {"label": "Pure 2x Stat Grind", "value": "auto_best:pure_2x_grind", "description": "Optimize purely for 2x stat gain", "emoji": _emoji("bolt")},
+        {"label": "Ultra-Stealth AFK", "value": "auto_best:ultra_stealth", "description": "Low-profile remote rate stealth mode", "emoji": _emoji("shield")},
+        {"label": "Train PP (Catch-Up)", "value": "set_mode:train_pp", "description": "Switch active training mode to Psychic Power", "emoji": _emoji("start")},
+        {"label": "Train BT (Death-Train)", "value": "set_mode:train_bt", "description": "Switch active training mode to Body Toughness", "emoji": _emoji("swords")},
+        {"label": "Toggle Pause / Resume", "value": "toggle_pause", "description": "Pause or resume SPTS autopilot loop", "emoji": _emoji("clock")},
+        {"label": "Toggle Extreme AFK", "value": "toggle_extreme_afk", "description": "Toggle low-power extreme AFK throttle", "emoji": _emoji("sleep")},
+        {"label": "Run Self-Test + Verify", "value": "run_selftest", "description": "Trigger diagnostic self-test on MuMu", "emoji": _emoji("wrench")},
+    ]
+
     components = [
         {
             "type": 1,
             "components": [
                 {"type": 2, "style": 1, "label": tr(mode, "Refresh", "รีเฟรช"), "custom_id": "cmd:spts_refresh", "emoji": _emoji("refresh")},
+                {"type": 2, "style": 2, "label": tr(mode, "Growth Chart", "กราฟเติบโต"), "custom_id": "cmd:spts_chart", "emoji": _emoji("chart")},
                 {"type": 2, "style": 2, "label": tr(mode, "Snap MuMu", "แคปจอ"), "custom_id": "cmd:screenshot_mumu", "emoji": _emoji("camera")},
-                {"type": 2, "style": 2, "label": tr(mode, "Audit Summary", "สรุปย่อ"), "custom_id": "cmd:spts_audit", "emoji": _emoji("chart")},
                 {"type": 2, "style": 4, "label": tr(mode, "Recover Roblox", "กู้คืนเกม"), "custom_id": "cmd:recover", "emoji": _emoji("siren")},
                 {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:spts", "emoji": _emoji("globe")},
             ],
-        }
+        },
+        {
+            "type": 1,
+            "components": [
+                {
+                    "type": 3,
+                    "custom_id": "sel:spts_remote",
+                    "placeholder": tr(mode, "2-Way Remote Control (writes spts_cmd.json)...", "สั่งงาน SPTS ระยะไกล (ผ่าน ADB)...")[:100],
+                    "min_values": 1,
+                    "max_values": 1,
+                    "options": remote_options,
+                }
+            ],
+        },
     ]
     return {"embeds": [embed], "components": components}
 
@@ -705,8 +825,11 @@ def build_pc_console_payload(
     weather: dict | None = None,
     markets: dict | None = None,
     lang: str | None = "dual",
+    theme: str | None = None,
+    quiet_hours_enabled: bool = False,
 ) -> dict:
     mode = normalize_lang(lang)
+    preset = get_theme_preset(theme)
     m = metrics if isinstance(metrics, dict) else {}
     mh = mumu_health if isinstance(mumu_health, dict) else {}
     tn = tunnel if isinstance(tunnel, dict) else {}
@@ -741,15 +864,16 @@ def build_pc_console_payload(
     bkk_line = f"`{wx['temp_c']:.1f}C`" if wx.get("ok") else "`Offline`"
     btc_line = f"`${mk['btc_usd']:,.0f}`" if mk.get("ok") else "`Offline`"
 
+    qh_label = "ON" if quiet_hours_enabled else "OFF"
     embed = {
         "title": f"{UI_ICONS['console']} {tr(mode, 'PC CONSOLE & OPTIMIZER', 'แผงควบคุมพีซีและบำรุงรักษา')}",
-        "description": f"**{UI_ICONS['green']} ONLINE** | Auto Clean: `{'ON' if auto_on else 'OFF'}`\n" + panel,
-        "color": 0x3B82F6,
+        "description": f"**{UI_ICONS['green']} ONLINE** | Auto Clean: `{'ON' if auto_on else 'OFF'}` | Quiet Hours: `{qh_label}`\n" + panel,
+        "color": int(preset["secondary_color"]),
         "fields": [
             {
                 "name": tr(mode, "Quick Summary", "สรุประบบ"),
                 "value": (
-                    f"Auto Clean: `{'ON' if auto_on else 'OFF'}` (`{auto_hour:02d}:00`)\n"
+                    f"Auto Clean: `{'ON' if auto_on else 'OFF'}` (`{auto_hour:02d}:00`) | Quiet Hours (23:00-07:00): `{qh_label}`\n"
                     f"Ingress: `{tunnel_url}`\n"
                     f"Bangkok: {bkk_line} | BTC: {btc_line}"
                 ),
@@ -759,23 +883,24 @@ def build_pc_console_payload(
                 "name": tr(mode, "Maintenance Menu", "เมนูบำรุงรักษา"),
                 "value": tr(
                     mode,
-                    "Pick Deep Clean, VDI Compact, VM Trim, Auto-Clean toggle, Top Processes, or Omni-Briefing from the dropdown below.",
-                    "เลือกงานบำรุงรักษา เครื่องมือ VDI และสรุประบบจากเมนูดรอปดาวน์ด้านล่าง",
+                    "Pick PC Chart, Deep Clean, VDI Compact, VM Trim, Auto-Clean toggle, Top Processes, or Omni-Briefing from the dropdown below.",
+                    "เลือกกราฟพีซี งานบำรุงรักษา เครื่องมือ VDI และสรุประบบจากเมนูดรอปดาวน์ด้านล่าง",
                 ),
                 "inline": False,
             },
         ],
-        "footer": {"text": f"{GUILD_HUB_NAME} | Ephemeral-First Console | Lang: {mode.upper()}"},
+        "footer": {"text": f"{preset['guild_name']} | Ephemeral-First Console | v5.2 | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
 
     maint_options = [
+        {"label": "PC Chart (Live PNG)", "value": "pc_chart", "description": "Render live RAM & CPU dual-line PNG chart", "emoji": _emoji("chart")},
         {"label": "Preview Deep Clean", "value": "clean_preview", "description": "Scan reclaimable cache size before deleting", "emoji": _emoji("search")},
         {"label": "Run Deep Clean", "value": "clean", "description": "Execute safe system & cache deep clean", "emoji": _emoji("broom")},
         {"label": "Compact Stopped VDI", "value": "compact_vdi", "description": "Compact offline MuMu VDI disks safely", "emoji": _emoji("disk")},
         {"label": "Trim VM Cache", "value": "trim_vm", "description": "Trim caches inside running MuMu VMs", "emoji": _emoji("wrench")},
         {"label": f"Toggle Auto-Clean ({'ON' if auto_on else 'OFF'})", "value": "toggle_auto_clean", "description": "Switch scheduled daily auto clean", "emoji": _emoji("cpu")},
-        {"label": "Top 10 Processes", "value": "processes", "description": "Show top 10 RAM consumers on host", "emoji": _emoji("chart")},
+        {"label": "Top 10 Processes", "value": "processes", "description": "Show top 10 RAM consumers on host", "emoji": _emoji("stats")},
         {"label": "Omni-Briefing", "value": "briefing", "description": "Full hardware + weather + markets + AI briefing", "emoji": _emoji("globe")},
     ]
 
@@ -808,6 +933,7 @@ def build_pc_console_payload(
             "components": [
                 {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:bridge", "emoji": _emoji("globe")},
                 {"type": 2, "style": 2, "label": tr(mode, "Refresh Console", "รีเฟรชแผง"), "custom_id": "cmd:deck_refresh", "emoji": _emoji("refresh")},
+                {"type": 2, "style": 2, "label": tr(mode, f"Quiet Hours: {qh_label}", f"โหมดเงียบ: {qh_label}"), "custom_id": "cmd:toggle_quiet_hours", "emoji": _emoji("sleep")},
             ],
         },
     ]
@@ -918,24 +1044,31 @@ def build_server_blueprint_markdown(state: dict | None = None, slash_commands: l
     st = state if isinstance(state, dict) else {}
     cmds = slash_commands if isinstance(slash_commands, list) else []
     ch_map = st.get("channel_ids", {}) if isinstance(st.get("channel_ids"), dict) else {}
+    preset = get_theme_preset(st.get("theme"))
+    qh_state = "ON (23:00-07:00)" if bool(st.get("quiet_hours_enabled", False)) else "OFF"
 
     lines: list[str] = [
-        f"# {GUILD_HUB_NAME} - Portfolio Blueprint (v5.1 / Topology v{TOPOLOGY_VERSION})",
+        f"# {preset['guild_name']} - Portfolio Blueprint (v5.2 / Topology v{TOPOLOGY_VERSION})",
         "",
         "Generated automatically from the active Genesis Discord architecture.",
         "",
         "## 1. Architecture Summary",
-        "- Edition: Casual Gamer Hub v5.1 (Portfolio Edition)",
+        "- Edition: Portfolio Sellable 100/100 Edition (v5.2)",
         f"- Topology Version: `{TOPOLOGY_VERSION}`",
+        f"- Active Theme Preset: `{preset['key']}` ({preset['label']})",
+        f"- Available Theme Presets: {', '.join(f'`{k}`' for k in THEME_PRESETS)}",
+        f"- Quiet Hours: `{qh_state}` (suppresses non-critical role pings; critical pings stay active)",
         f"- Bot Identity: `{BOT_HUB_NICK}` + Companion `Jockie Music`",
         "- Interaction Model: Ephemeral-first (`flags: 64`) to keep pinned consoles spotless",
-        "- Telemetry Bridge: Live MuMu ADB (`spts_diag.json`, `warnetopia_diag.json`, `delta_key_state.json`)",
+        "- Onboarding & Support: `Verify Member` (`Member` role) + `Open Support Ticket` (private thread)",
+        "- Diagnostics: `/server-doctor` health audit (0-100 score + 1-click auto-repair)",
+        "- Telemetry Bridge: Live MuMu ADB (`spts_diag.json`, `warnetopia_diag.json`, `delta_key_state.json`, `spts_growth_history.json`)",
         "- Alert Routing: Smart Multi-Channel Router (`pc_alerts`, `roblox_alerts`, `delta_key`) with webhook fallback",
         "",
         "## 2. Six-Section Topology & Channel Map",
         "| Section | Channel | Type | Access | Route / ID |",
         "| --- | --- | --- | --- | --- |",
-        f"| LIVE STATUS | PC / MuMu / SPTS / Key counters | Voice (4) | Locked view | HUD updater (6m) |",
+        "| LIVE STATUS | PC / MuMu / SPTS / Key counters | Voice (4) | Locked view | HUD updater (6m) + Live Presence |",
         f"| START HERE | welcome-hub | Text | Read-only board | `{ch_map.get('welcome_hub', 'unprovisioned')}` |",
         f"| START HERE | command-guide | Text | Read-only board | `{ch_map.get('command_guide', 'unprovisioned')}` |",
         f"| ROBLOX ARCADE | spts-live | Text | Read-only board | `{ch_map.get('spts_live', 'unprovisioned')}` |",
@@ -965,11 +1098,28 @@ def build_server_blueprint_markdown(state: dict | None = None, slash_commands: l
     lines.extend(
         [
             "",
-            "## 4. Companion Bot Setup",
-            f"- **{BOT_HUB_NICK}**: Primary Python Gateway + REST v10 bot (handles slash commands, dropdowns, modals, ADB bridge, and alerts).",
-            "- **Jockie Music**: Optional voice audio companion assigned under the `Music Bot` role for `Music Lounge`.",
+            "## 4. 2-Way SPTS Remote Control Matrix (`sel:spts_remote`)",
+            "Commands are written atomically to `spts_cmd.json` over ADB and polled against `spts_cmd_ack.json`.",
+            "| Select Option | Action | Args |",
+            "| --- | --- | --- |",
+            "| Auto Best Setting | `auto_best` | `preset=auto_optimal` |",
+            "| Max Shards Blitz | `auto_best` | `preset=max_shards` |",
+            "| Pure 2x Stat Grind | `auto_best` | `preset=pure_2x_grind` |",
+            "| Ultra-Stealth AFK | `auto_best` | `preset=ultra_stealth` |",
+            "| Train PP (Catch-Up) | `set_mode` | `mode=train_pp` |",
+            "| Train BT (Death-Train) | `set_mode` | `mode=train_bt` |",
+            "| Toggle Pause / Resume | `toggle_pause` | `{}` |",
+            "| Toggle Extreme AFK | `toggle_extreme_afk` | `{}` |",
+            "| Run Self-Test + Verify | `run_selftest` | `{}` |",
             "",
-            "## 5. Smart Multi-Channel Alert Routing Matrix",
+            "## 5. Pure-Python PNG Chart Engine (`discord_charts.py`)",
+            "- Zero third-party dependencies (stdlib `zlib`, `struct`, `math` only).",
+            "- Dark-mode palette: `#0D1117` canvas, `#161B22` card, `#21262D` grid, gold/cyan/emerald/red series.",
+            "- `render_pc_telemetry_chart_png`: Dual-line RAM + CPU chart with 80% warning threshold and min/avg/now legend.",
+            "- `render_spts_growth_chart_png`: Growth curve from `spts_growth_history.json` with delta %, Shards/Kills summary, and `<2` sample fallback card.",
+            "- Scheduled daily digests: Morning Briefing (08:30 -> `#world-pulse`) and Midnight 24h SPTS Growth Recap (00:05 -> `#roblox-alerts` with PNG chart).",
+            "",
+            "## 6. Smart Multi-Channel Alert Routing Matrix",
             "| Event Type | Target Route | Channel | Ping Role (Critical) |",
             "| --- | --- | --- | --- |",
             "| `delta_key_alert` | `delta_key` | `delta-key-hub` | `Roblox Ping` |",
@@ -979,7 +1129,7 @@ def build_server_blueprint_markdown(state: dict | None = None, slash_commands: l
             "| `ram_critical` / `vm_disk_critical` | `pc_alerts` | `pc-alerts` | `PC Alerts` |",
             "| `startup` / `drift` / `tunnel_change` / `net_outage` / `auto_clean` / `test` | `pc_alerts` | `pc-alerts` | - |",
             "",
-            f"## 6. Slash Command Catalog ({len(cmds)} Commands)",
+            f"## 7. Slash Command Catalog ({len(cmds)} Commands)",
             "| Command | Group | Description |",
             "| --- | --- | --- |",
         ]

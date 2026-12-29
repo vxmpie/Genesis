@@ -15,6 +15,7 @@ if DASHBOARD_DIR not in sys.path:
 from backend.core.config import DEFAULT_ALERTS_CONFIG  # noqa: E402
 from backend.services import (  # noqa: E402
     discord_bot,
+    discord_charts,
     discord_notifier,
     discord_roblox,
     discord_templates,
@@ -30,7 +31,7 @@ _FAKE_PNG = b"\x89PNG\r\n\x1a\n" + (b"\x00" * 64)
 # --- Formatters, v5.1 Emoji Theme & Comment Hygiene Tests ---
 class TestDiscordV51TemplatesAndHygiene(unittest.TestCase):
     def test_v51_topology_icons_and_native_component_emojis(self) -> None:
-        self.assertEqual(discord_templates.TOPOLOGY_VERSION, 6)
+        self.assertEqual(discord_templates.TOPOLOGY_VERSION, 7)
         self.assertEqual(len(discord_templates.ALL_CATEGORIES), 6)
         self.assertEqual(discord_templates.CATEGORY_STATS, "\U0001F4CA LIVE STATUS")
         self.assertEqual(discord_templates.CATEGORY_START, "\u2728 START HERE")
@@ -141,7 +142,7 @@ class TestDiscordV51TemplatesAndHygiene(unittest.TestCase):
 
     def test_zero_emojis_in_python_comments_across_services(self) -> None:
         svc_dir = Path(DASHBOARD_DIR) / "backend" / "services"
-        for fname in ("discord_roblox.py", "discord_templates.py", "discord_bot.py", "discord_notifier.py", "intel_feeds.py"):
+        for fname in ("discord_charts.py", "discord_roblox.py", "discord_templates.py", "discord_bot.py", "discord_notifier.py", "intel_feeds.py"):
             fpath = svc_dir / fname
             with fpath.open("rb") as fh:
                 for tok in tokenize.tokenize(fh.readline):
@@ -499,6 +500,9 @@ class TestDiscordV51FeaturesAndMigration(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Six-Section Topology", md_content)
         self.assertIn("Role Hierarchy", md_content)
         self.assertIn("Smart Multi-Channel Alert Routing Matrix", md_content)
+        self.assertIn("2-Way SPTS Remote Control Matrix", md_content)
+        self.assertIn("Pure-Python PNG Chart Engine", md_content)
+        self.assertIn("/server-doctor", md_content)
         body, _ctype = discord_bot.encode_multipart_form_data(bp_payload, bp_files)
         self.assertIn(b"Content-Type: text/markdown; charset=utf-8", body)
 
@@ -652,7 +656,7 @@ class TestDiscordV51FeaturesAndMigration(unittest.IsolatedAsyncioTestCase):
             res = await discord_bot.provision_guild_station("FAKE_TOKEN", "c_pc_alerts")
 
         self.assertTrue(res["ok"])
-        self.assertEqual(res["topology_version"], 6)
+        self.assertEqual(res["topology_version"], 7)
         self.assertEqual(saved_state["channel_ids"]["welcome_hub"], "c_welcome")
         self.assertEqual(saved_state["channel_ids"]["spts_live"], "c_spts")
         self.assertEqual(saved_state["channel_ids"]["pc_console"], "c_pc")
@@ -665,6 +669,374 @@ class TestDiscordV51FeaturesAndMigration(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(discord_templates.CHANNEL_NAMES["welcome_hub"], created_names)
         self.assertNotIn(discord_templates.CHANNEL_NAMES["spts_live"], created_names)
         self.assertNotIn(discord_templates.CHANNEL_NAMES["voice_lobby"], created_names)
+
+
+# --- Phase 11 (v5.2) Portfolio Sellable Edition Tests ---
+class TestDiscordV52PortfolioEdition(unittest.IsolatedAsyncioTestCase):
+    def test_channel_name_normalization_strips_fe0f_and_eliminates_patch_loops(self) -> None:
+        self.assertEqual(
+            discord_templates.normalize_discord_channel_name("\u2694\uFE0F\u30fbspts-live", 0),
+            "\u2694\u30fbspts-live",
+        )
+        self.assertEqual(
+            discord_templates.normalize_discord_channel_name("\U0001F39B\uFE0F\u30fbPC-Console", 0),
+            "\U0001F39B\u30fbpc-console",
+        )
+        for ch_key, ch_name in discord_templates.CHANNEL_NAMES.items():
+            if not ch_key.startswith("voice_"):
+                self.assertNotIn("\uFE0F", ch_name, f"Text channel {ch_key} must not contain U+FE0F")
+
+        self.assertEqual(discord_templates.normalize_discord_channel_name(discord_templates.CHANNEL_NAMES["spts_live"], 0), discord_templates.CHANNEL_NAMES["spts_live"])
+
+    async def test_repeated_migration_produces_zero_duplicates_and_zero_name_patches(self) -> None:
+        channels = [
+            {"id": "c_spts", "name": "\u2694\uFE0F\u30fbspts-live", "type": 0, "parent_id": "cat_2", "position": 0, "topic": discord_templates.CHANNEL_TOPICS["spts-live"]},
+        ]
+        patch_calls: list[dict] = []
+
+        async def fake_api(method: str, path: str, _token=None, payload=None, **_kw):
+            if method == "PATCH":
+                patch_calls.append({"path": path, "payload": payload})
+                return 200, payload or {}, ""
+            if method == "POST":
+                raise AssertionError(f"Unexpected duplicate POST: {path} {payload}")
+            return 200, {}, ""
+
+        with patch.object(discord_bot, "_discord_api", side_effect=fake_api):
+            ch = await discord_bot._find_or_create_channel(
+                "tok", "g1", channels, discord_templates.CHANNEL_NAMES["spts_live"], 0,
+                parent_id="cat_2", position=0, topic=discord_templates.CHANNEL_TOPICS["spts-live"],
+            )
+        self.assertEqual(ch["id"], "c_spts")
+        self.assertEqual(patch_calls, [])
+
+    async def test_checkpoint_safe_migration_survives_single_channel_error(self) -> None:
+        saved_snapshots: list[dict] = []
+        state: dict = {"topology_version": 6, "channel_ids": {"spts_live": "c_spts_old"}}
+        channels = [
+            {"id": "c_spts_old", "name": "spts-live", "type": 0},
+        ]
+        next_id = 8000
+
+        async def fake_api(method: str, path: str, _token=None, payload=None, **_kw):
+            nonlocal next_id
+            if method == "GET" and path == "/users/@me":
+                return 200, {"id": "bot_1"}, ""
+            if method == "GET" and path == "/channels/c_pc_alerts":
+                return 200, {"id": "c_pc_alerts", "guild_id": "g_1"}, ""
+            if method == "GET" and path == "/guilds/g_1":
+                return 200, {"id": "g_1", "owner_id": "owner_1"}, ""
+            if method == "GET" and path == "/guilds/g_1/roles":
+                return 200, [], ""
+            if method == "POST" and path == "/guilds/g_1/roles":
+                next_id += 1
+                return 200, {"id": f"r_{next_id}", "name": (payload or {}).get("name", "")}, ""
+            if method == "GET" and path == "/guilds/g_1/channels":
+                return 200, list(channels), ""
+            if method == "POST" and path == "/guilds/g_1/channels":
+                cname = (payload or {}).get("name", "")
+                if "clips-media" in cname:
+                    return 403, {}, "Missing Permissions"
+                next_id += 1
+                obj = {"id": f"c_{next_id}", **(payload or {})}
+                channels.append(obj)
+                return 200, obj, ""
+            if method == "PATCH" and path.startswith("/channels/"):
+                return 200, payload or {}, ""
+            if method == "PUT" and path.endswith("/commands"):
+                return 200, [], ""
+            return 200, {}, ""
+
+        def fake_save(s: dict) -> None:
+            state.clear()
+            state.update(copy.deepcopy(s))
+            saved_snapshots.append(copy.deepcopy(s))
+
+        with patch.object(discord_bot, "_discord_api", side_effect=fake_api), patch.object(
+            discord_bot, "load_station_state", side_effect=lambda: copy.deepcopy(state)
+        ), patch.object(discord_bot, "save_station_state", side_effect=fake_save), patch.object(
+            discord_bot, "format_hud_channel_names", return_value=["PC: 1%", "MuMu: 1", "SPTS: Live", "Key: 1h"]
+        ), patch.object(discord_bot, "check_local_antigravity_delta_sync", return_value=([], False)), patch.object(
+            discord_bot, "check_google_external_feeds_delta_sync", return_value=([], False)
+        ), patch.object(discord_bot, "refresh_welcome_hub", new_callable=AsyncMock), patch.object(
+            discord_bot, "refresh_command_guide", new_callable=AsyncMock
+        ), patch.object(discord_bot, "refresh_spts_board", new_callable=AsyncMock), patch.object(
+            discord_bot, "refresh_warnetopia_board", new_callable=AsyncMock
+        ), patch.object(discord_bot, "refresh_delta_key_hub", new_callable=AsyncMock), patch.object(
+            discord_bot, "refresh_alert_headers", new_callable=AsyncMock
+        ), patch.object(discord_bot, "refresh_pc_console", new_callable=AsyncMock), patch.object(
+            discord_bot, "refresh_vault_header", new_callable=AsyncMock
+        ), patch.object(discord_bot, "sync_intel_channels", new_callable=AsyncMock, return_value={"ok": True}):
+            res = await discord_bot.provision_guild_station("FAKE_TOKEN", "c_pc_alerts", theme="esports_clan")
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["topology_version"], 7)
+        self.assertEqual(res["theme"], "esports_clan")
+        self.assertEqual(res["guild_name"], "Genesis Esports HQ")
+        self.assertTrue(any("clips_media" in w for w in res["warnings"]))
+        self.assertGreaterEqual(len(saved_snapshots), 2)
+        self.assertEqual(state["topology_version"], 7)
+        self.assertEqual(state["theme"], "esports_clan")
+        self.assertIn("spts_live", state["channel_ids"])
+        self.assertIn("pc_console", state["channel_ids"])
+
+    def test_train_bt_active_rate_and_fs_pp_next_jump_breakpoint(self) -> None:
+        train_bt_fixture = {
+            "version": "v8.5.0",
+            "rankName": "Overlord",
+            "timestamp": "2026-12-29 14:25:00",
+            "activeMode": "Train BT",
+            "currentZone": "Acid Bath",
+            "doing": "Death-Train BT",
+            "stats": {"TP": 5e27, "FS": 2e27, "BT": 3e27, "PP": 1e24, "Tokens": 8000, "Shards": 500},
+            "rates": {"BT": 3.92e28, "PP": 2.4e23, "FS": 1.1e26, "Kills": 0, "Shards": 0, "Tokens": 3000},
+            "trainingEta": {
+                "stat": "BT",
+                "ratePerSec": 3.92e28 / 3600.0,
+                "current": 40,
+                "req": 100,
+                "etaShortText": "22m",
+                "questLabel": "BT Training",
+            },
+            "btLadder": {
+                "nextBreakpoint": {"label": "Death Zone", "progressPct": 40.0, "jumpMult": 10}
+            },
+            "perf": {"fps": 60, "ramMB": 1100},
+        }
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
+            discord_roblox, "_ensure_adb_connected"
+        ), patch.object(discord_roblox, "read_adb_json_file", return_value=train_bt_fixture):
+            sp = discord_roblox.get_live_spts_snapshot()
+
+        self.assertEqual(sp["active_stat"], "BT")
+        self.assertEqual(sp["active_rate_hr"], "39.2Oc")
+        self.assertEqual(sp["bt_hr"], "39.2Oc")
+        self.assertEqual(sp["pp_hr"], "240Sx")
+        self.assertEqual(sp["spts_hud_rate_str"], "BT 39.2Oc/h")
+        self.assertEqual(sp["next_bp"], "Death Zone (40% | x10)")
+
+        board = discord_templates.build_spts_board_payload(sp, "dual")
+        self.assertIn("Active (BT): `39.2Oc/h`", json.dumps(board))
+        remote_row = board["components"][1]["components"][0]
+        self.assertEqual(remote_row["custom_id"], "sel:spts_remote")
+        self.assertEqual(len(remote_row["options"]), 9)
+
+        bp_fs = discord_roblox._format_next_breakpoint(
+            {"nextBreakpoint": {"label": "BT Fallback", "progressPct": 10, "jumpMult": 2}},
+            {"stat": "FS", "nextJumpLabel": "Crystal Fist", "nextJumpMult": 100, "nextJumpReq": 1e15},
+            active_stat="FS",
+        )
+        self.assertEqual(bp_fs, "Crystal Fist (x100 @ 1.00Qa)")
+
+    def test_pure_python_png_charts_render_valid_pngs(self) -> None:
+        png_pc = discord_charts.render_pc_telemetry_chart_png([35.0, 42.5, 68.0, 81.2, 55.0], [18.0, 29.0, 74.0, 88.5, 41.0])
+        self.assertTrue(png_pc.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertIn(b"IHDR", png_pc)
+        self.assertIn(b"IEND", png_pc)
+
+        png_pc_empty = discord_charts.render_pc_telemetry_chart_png([], [])
+        self.assertTrue(png_pc_empty.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        png_spts = discord_charts.render_spts_growth_chart_png(
+            [
+                {"tp": 1.0e24, "shards": 100, "kills": 50},
+                {"tp": 1.5e24, "shards": 180, "kills": 95},
+                {"tp": 2.4e24, "shards": 260, "kills": 140},
+            ],
+            stat="tp",
+            title="SPTS GROWTH",
+        )
+        self.assertTrue(png_spts.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        png_spts_few = discord_charts.render_spts_growth_chart_png([{"tp": 1.0e24}], stat="tp")
+        self.assertTrue(png_spts_few.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertGreater(len(png_spts_few), 500)
+
+    def test_send_spts_remote_command_allowlist_and_ack(self) -> None:
+        blocked = discord_roblox.send_spts_remote_command_adb("rm_rf_everything")
+        self.assertFalse(blocked["ok"])
+        self.assertFalse(blocked["acked"])
+        self.assertIn("ALLOWED_REMOTE_ACTIONS", blocked["detail"])
+
+        pushed_payloads: list[dict] = []
+
+        def fake_run(cmd, **_kw):
+            if "push" in cmd:
+                src_file = Path(cmd[cmd.index("push") + 1])
+                pushed_payloads.append(json.loads(src_file.read_text(encoding="utf-8")))
+            return MagicMock(returncode=0, stdout="ok")
+
+        def fake_read_ack(_adb, _serial, remote_path):
+            if remote_path == discord_roblox.SPTS_CMD_ACK_REMOTE_PATH and pushed_payloads:
+                return {"id": pushed_payloads[-1]["id"], "status": "ok", "message": "Switched to train_bt"}
+            return None
+
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
+            discord_roblox, "_ensure_adb_connected"
+        ), patch.object(discord_roblox.subprocess, "run", side_effect=fake_run), patch.object(
+            discord_roblox, "read_adb_json_file", side_effect=fake_read_ack
+        ):
+            res = discord_roblox.send_spts_remote_command_adb("set_mode", {"mode": "train_bt"}, wait_ack_sec=2.0)
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["acked"])
+        self.assertEqual(pushed_payloads[0]["action"], "set_mode")
+        self.assertEqual(pushed_payloads[0]["args"], {"mode": "train_bt"})
+        self.assertIn("Switched to train_bt", res["detail"])
+
+    async def test_remote_select_doctor_onboarding_quiet_hours_presence_and_single_adb_fetch(self) -> None:
+        api_calls: list[tuple[str, str, dict | None]] = []
+        state: dict = {
+            "guild_id": "g1",
+            "app_id": "a1",
+            "topology_version": 7,
+            "theme": "casual_gamer",
+            "roles": {"member": "r_mem", "owner": "r_own", "ping_roblox": "r_rblx"},
+            "channel_ids": {
+                "welcome_hub": "c1", "command_guide": "c2", "spts_live": "c3", "warnetopia_live": "c4",
+                "delta_key": "c5", "roblox_alerts": "c6", "pc_console": "c7", "pc_alerts": "c8",
+                "free_games": "c9", "google_ai_radar": "c10", "tech_and_ai": "c11", "world_pulse": "c12",
+                "chill_chat": "c13", "clips_media": "c14", "my_vault": "c15",
+            },
+            "hud_channel_ids": ["h1", "h2", "h3", "h4"],
+            "board_message_ids": {
+                "welcome_hub": "m1", "command_guide": "m2", "spts_live": "m3",
+                "warnetopia_live": "m4", "delta_key": "m5", "pc_console": "m7",
+            },
+            "quiet_hours_enabled": True,
+            "quiet_hours_start": 23,
+            "quiet_hours_end": 7,
+        }
+
+        async def fake_api(method: str, path: str, _token=None, payload=None, **_kw):
+            api_calls.append((method, path, payload))
+            if method == "GET" and path == "/users/@me":
+                return 200, {"id": "a1"}, ""
+            if method == "GET" and path == "/guilds/g1":
+                return 200, {"id": "g1"}, ""
+            if method == "GET" and path == "/guilds/g1/channels":
+                chs = [{"id": f"cat_{i}", "type": 4} for i in range(6)]
+                chs += [{"id": cid, "type": 0} for cid in state["channel_ids"].values()]
+                chs += [{"id": hid, "type": 2} for hid in state["hud_channel_ids"]]
+                return 200, chs, ""
+            if method == "GET" and path.endswith("/commands"):
+                return 200, list(discord_bot.SLASH_COMMANDS), ""
+            if method == "POST" and path.endswith("/threads"):
+                return 201, {"id": "th_99"}, ""
+            return 200, {"id": "ok_1"}, ""
+
+        svc = discord_bot.DiscordBotService(config_provider=lambda: {"alerts": {"discord_bot_token": "FAKE_TOK"}})
+
+        with patch.object(discord_bot, "CONFIG", {"alerts": {"discord_bot_token": "FAKE_TOK"}}), patch.object(
+            discord_bot, "load_station_state", side_effect=lambda: state
+        ), patch.object(discord_bot, "save_station_state", side_effect=lambda s: state.update(s)), patch.object(
+            discord_bot, "_discord_api", side_effect=fake_api
+        ), patch.object(
+            discord_bot, "send_spts_remote_command_adb",
+            return_value={"ok": True, "acked": True, "id": "cmd_1", "serial": "127.0.0.1:16416", "detail": "Acked (ok)"},
+        ) as mock_remote, patch.object(
+            discord_bot, "refresh_spts_board", new_callable=AsyncMock
+        ) as mock_ref_spts, patch.object(
+            discord_bot, "get_live_spts_snapshot",
+            return_value={"online": True, "active_stat": "BT", "active_rate_hr": "39.2Oc", "delta_key": {"short_text": "11h 5m"}},
+        ) as mock_get_spts, patch.object(
+            discord_bot, "check_mumu_health", return_value={"count": 1}
+        ), patch.object(
+            discord_bot, "refresh_warnetopia_board", new_callable=AsyncMock
+        ), patch.object(
+            discord_bot, "refresh_delta_key_hub", new_callable=AsyncMock
+        ) as mock_ref_key, patch.object(
+            discord_bot, "refresh_pc_console", new_callable=AsyncMock
+        ), patch.object(
+            discord_bot, "get_spts_growth_history_adb", return_value=[{"tp": 100}, {"tp": 250}]
+        ), patch.object(
+            discord_bot, "get_chart_history", return_value={"ram": [40, 55, 70], "cpu": [20, 35, 85]}
+        ), patch.object(
+            discord_bot, "check_and_dispatch_spts_milestones", new_callable=AsyncMock
+        ):
+            await svc._handle_interaction(
+                {
+                    "id": "i1", "token": "t1", "application_id": "a1", "type": 3, "channel_id": "c3",
+                    "data": {"component_type": 3, "custom_id": "sel:spts_remote", "values": ["auto_best:max_shards"]},
+                },
+                "FAKE_TOK",
+            )
+            mock_remote.assert_called_once_with("auto_best", {"preset": "max_shards"})
+            await asyncio.sleep(0)
+            mock_ref_spts.assert_awaited()
+
+            spts_chart_payload, spts_chart_files = await discord_bot._execute_command_action("spts_chart")
+            self.assertTrue(spts_chart_files and spts_chart_files[0][2].startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertIn("spts_growth_", spts_chart_payload["attachments"][0]["filename"])
+
+            pc_chart_payload, pc_chart_files = await discord_bot._execute_command_action("pc_chart")
+            self.assertTrue(pc_chart_files and pc_chart_files[0][2].startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertIn("pc_telemetry_", pc_chart_payload["attachments"][0]["filename"])
+
+            qh_prev = bool(state.get("quiet_hours_enabled"))
+            qh_payload, _ = await discord_bot._execute_command_action("toggle_quiet_hours")
+            self.assertNotEqual(bool(state.get("quiet_hours_enabled")), qh_prev)
+            self.assertIn("Quiet Hours:", qh_payload["embeds"][0]["title"])
+
+            doc_payload, _ = await discord_bot._execute_command_action("server-doctor")
+            self.assertIn("100/100", doc_payload["embeds"][0]["title"])
+            self.assertEqual(doc_payload["components"][0]["components"][0]["custom_id"], "cmd:setup_server")
+
+            verify_payload, _ = await discord_bot._execute_command_action("verify_member", guild_id="g1", user_id="u_42")
+            self.assertIn("Member Verified", verify_payload["embeds"][0]["title"])
+            self.assertTrue(any(m == "PUT" and "/members/u_42/roles/r_mem" in p for m, p, _ in api_calls))
+
+            ticket_payload, _ = await discord_bot._execute_command_action(
+                "open_ticket", guild_id="g1", user_id="u_42", author_name="Tester One"
+            )
+            self.assertIn("<#th_99>", ticket_payload["embeds"][0]["description"])
+            self.assertTrue(any(m == "POST" and p == "/channels/c13/threads" for m, p, _ in api_calls))
+
+            mock_get_spts.reset_mock()
+            mock_ref_spts.reset_mock()
+            await svc._roblox_boards_once("FAKE_TOK")
+            self.assertEqual(mock_get_spts.call_count, 1)
+            self.assertIn("snap", mock_ref_spts.call_args.kwargs)
+            self.assertIn("snap", mock_ref_key.call_args.kwargs)
+
+            ws_mock = AsyncMock()
+            svc._active_ws = ws_mock
+            svc._connected = True
+            updated = await svc.update_presence(
+                spts_snap={"online": True, "active_stat": "BT", "active_rate_hr": "39.2Oc", "delta_key": {"short_text": "11h 5m"}}
+            )
+            self.assertTrue(updated)
+            sent_frame = json.loads(ws_mock.send.call_args.args[0])
+            self.assertEqual(sent_frame["op"], 3)
+            self.assertIn("SPTS BT 39.2Oc/h", sent_frame["d"]["activities"][0]["name"])
+
+        from datetime import datetime as dt_cls
+        qh_state = {"quiet_hours_enabled": True, "quiet_hours_start": 23, "quiet_hours_end": 7}
+        self.assertTrue(discord_notifier.is_quiet_hours_active(qh_state, dt_cls(2026, 12, 29, 2, 0)))
+        self.assertFalse(discord_notifier.is_quiet_hours_active(qh_state, dt_cls(2026, 12, 29, 14, 0)))
+        self.assertFalse(discord_notifier.should_ping_role("rank_up", "info", qh_state, dt_cls(2026, 12, 29, 2, 0)))
+        self.assertFalse(discord_notifier.should_ping_role("delta_key_alert", "warning", qh_state, dt_cls(2026, 12, 29, 23, 30)))
+        self.assertTrue(discord_notifier.should_ping_role("mumu_crash", "critical", qh_state, dt_cls(2026, 12, 29, 2, 0)))
+        self.assertTrue(discord_notifier.should_ping_role("update_guard", "warning", qh_state, dt_cls(2026, 12, 29, 2, 0)))
+        self.assertTrue(discord_notifier.should_ping_role("script_dead", "critical", qh_state, dt_cls(2026, 12, 29, 2, 0)))
+        self.assertTrue(discord_notifier.should_ping_role("ram_critical", "critical", qh_state, dt_cls(2026, 12, 29, 2, 0)))
+
+    async def test_lang_cycle_refreshes_all_boards(self) -> None:
+        with patch.object(discord_bot, "cycle_station_lang", return_value="en"), patch.object(
+            discord_bot, "_render_board_for_key", new_callable=AsyncMock, return_value={"embeds": []}
+        ), patch.object(discord_bot, "refresh_welcome_hub", new_callable=AsyncMock) as r_w, patch.object(
+            discord_bot, "refresh_pc_console", new_callable=AsyncMock
+        ) as r_pc, patch.object(discord_bot, "refresh_command_guide", new_callable=AsyncMock) as r_cg, patch.object(
+            discord_bot, "refresh_spts_board", new_callable=AsyncMock
+        ) as r_sp, patch.object(discord_bot, "refresh_warnetopia_board", new_callable=AsyncMock) as r_wn, patch.object(
+            discord_bot, "refresh_delta_key_hub", new_callable=AsyncMock
+        ) as r_dk, patch.object(discord_bot, "refresh_alert_headers", new_callable=AsyncMock) as r_ah, patch.object(
+            discord_bot, "refresh_vault_header", new_callable=AsyncMock
+        ) as r_vh, patch.object(discord_bot, "sync_intel_channels", new_callable=AsyncMock) as r_in:
+            await discord_bot._execute_command_action("lang_cycle:spts")
+            await asyncio.sleep(0)
+        for m in (r_w, r_pc, r_cg, r_sp, r_wn, r_dk, r_ah, r_vh, r_in):
+            m.assert_awaited_once()
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(_EMOJI_RE.search(raw_cmds))
         self.assertIsNone(_DASH_RE.search(raw_cmds))
         self.assertEqual(discord_bot.GUILD_HUB_NAME, "Genesis Gamer Hub")
-        self.assertEqual(discord_bot.TOPOLOGY_VERSION, 6)
+        self.assertEqual(discord_bot.TOPOLOGY_VERSION, 7)
 
         for ch_name, topic in discord_bot.CHANNEL_TOPICS.items():
             self.assertNotIn("//", topic, f"Found // in topic for {ch_name}")
@@ -60,6 +60,7 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
                 "feed-add",
                 "feed-remove",
                 "setup-server",
+                "server-doctor",
                 "server-blueprint",
             }.issubset(cmd_names)
         )
@@ -161,7 +162,7 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(deck_dual["components"]), 3)
         self.assertEqual(len(deck_dual["components"][0]["components"]), 5)
         self.assertEqual(deck_dual["components"][1]["components"][0]["custom_id"], "sel:pc_maint")
-        self.assertEqual(len(deck_dual["components"][2]["components"]), 2)
+        self.assertEqual(len(deck_dual["components"][2]["components"]), 3)
         self.assertEqual(len(hud), 4)
         self.assertIn("PC:", hud[0])
         self.assertIn("MuMu:", hud[1])
@@ -332,7 +333,7 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
             return_value=[{"name": "ping", "description": "Test", "response": "Pong!"}],
         ):
             run_payload, _ = await discord_bot._execute_command_action("run", {"name": "ping"})
-        self.assertEqual(run_payload["embeds"][0]["title"], "[MACRO] /ping")
+        self.assertEqual(run_payload["embeds"][0]["title"], f"{discord_templates.UI_ICONS['wrench']} /ping")
         self.assertEqual(run_payload["embeds"][0]["description"], "Pong!")
 
     def test_epic_url_resolution_and_loot_deduplication(self) -> None:
