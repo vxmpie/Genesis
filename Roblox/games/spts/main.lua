@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.2.3",
-    commit = "b93382c",
-    builtAt = "2026-12-29 08:03",
+    version = "v8.2.4",
+    commit = "f530397",
+    builtAt = "2026-12-29 08:42",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "f530397", date = "2026-12-29", message = "fix(spts): v8.2.4 cold periodic ETA, dumbbell chain guard & self-tp block" },
+        { hash = "b583d33", date = "2026-12-29", message = "build(spts): rebuild main.lua for v8.2.3 (b93382c)" },
         { hash = "b93382c", date = "2026-12-29", message = "feat(spts): v8.2.3 Phase 3 ETA filter, Rep safety, FrostWraith, BT ladder & ROI fixes" },
         { hash = "977fbdb", date = "2026-12-29", message = "build(spts): rebuild v8.2.2 main.lua bundle (84cac42)" },
         { hash = "84cac42", date = "2026-12-29", message = "fix(spts): v8.2.2 resolve Phase 2 live regressions and cross-service collisions" },
         { hash = "5dc6762", date = "2026-12-29", message = "build(spts): rebuild v8.2.1 main.lua bundle (d38c236)" },
         { hash = "d38c236", date = "2026-12-29", message = "feat(spts): v8.2.1 fix false quest-complete/ETA defects & add Full Audit Probe" },
         { hash = "c587db6", date = "2026-12-29", message = "build(spts): rebuild v8.2.0 main.lua bundle (92f1c19)" },
-        { hash = "92f1c19", date = "2026-12-29", message = "feat(spts): v8.2.0 peak efficiency overdrive (compact HUD, safe index, opp, skill cache, SkillLooks)" },
-        { hash = "ac8568c", date = "2026-12-29", message = "build(spts): rebuild v8.1.5 main.lua bundle (be14c20)" },
     },
 }
 end
@@ -12203,7 +12203,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.2.3 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.2.4 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -15536,7 +15536,7 @@ function Registry.getNextTrainingBreakpoint(statCode, opts)
     }
 end
 
-function Registry.estimateStatRatePerSec(statCode)
+function Registry.estimateStatRatePerSec(statCode, opts)
     local stat = tostring(statCode or "")
     local now = os.clock()
     local mult = math.max(1, tonumber(State.getMultiplier(stat)) or 1)
@@ -15628,6 +15628,9 @@ function Registry.estimateStatRatePerSec(statCode)
         local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 50.0)
         estRate = math.max(1, curGive * mult * x2Mult * gearMult * cadence)
         cache.coldRateCache[stat] = { at = now, key = cacheKey, rate = estRate }
+    end
+    if type(opts) == "table" and opts.useColdEstimate == true then
+        return estRate, "estimated"
     end
     local rolling = tonumber(State.getRollingRatePerSec(stat, true)) or 0
     if rolling > 0 and rolling >= (estRate * 0.20) then
@@ -16522,6 +16525,7 @@ end
 
 local function maintainCombatDumbbell()
     if Config.get("cb_hold_dumbbell") == true or State.isDumbbellMobSync == true then
+        TrainService.unequipChainIfNeeded()
         TrainService.ensureCombatDumbbellNonBlocking()
         if State.isDumbbellMobSync == true then
             TrainService.syncActiveTrainMetadata("FS", nil)
@@ -19649,12 +19653,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
             local clickRange = tonumber(meta.clickRange) or 200
             local inRange = (myHrp ~= nil and skillPart ~= nil and skillPart.Parent ~= nil)
                 and ((myHrp.Position - skillPart.Position).Magnitude <= clickRange)
-            local isFrostWraithSafe = (tostring(skillId) == "FrostWraithSkill" or meta.mode == "FrostWraith")
-                and meta.selfTeleports == true
-                and CombatService.isZoneSafe(zone) == true
-                and (zonePp > 0 and pp >= zonePp * monsterRatio)
-            local selfTpBlocked = (not isFrostWraithSafe)
-                and (meta.selfTeleports == true and hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true)
+            local selfTpBlocked = (meta.selfTeleports == true)
             if (not selfTpBlocked) and canTargetMonster and hazardOk and inRange then
                 local cdKey = "Special_" .. tostring(skillId)
                 local srvKey = tostring(meta.cdKey or "SpecialSkillAt")
@@ -28163,6 +28162,7 @@ local lastStarterPackDismissAt = 0
 local lastTokenGiftClaimAt = 0
 local prioritizedCache = { at = 0, key = "", result = nil, promotedDailyKey = nil }
 local lastPromotedDailyKey = nil
+local lastStickyPeriodic = { key = nil, questType = nil, at = 0, cacheKeyBase = "" }
 
 local function invalidatePrioritizedCache()
     prioritizedCache.at = 0
@@ -28170,6 +28170,10 @@ local function invalidatePrioritizedCache()
     prioritizedCache.result = nil
     prioritizedCache.promotedDailyKey = nil
     lastPromotedDailyKey = nil
+    lastStickyPeriodic.key = nil
+    lastStickyPeriodic.questType = nil
+    lastStickyPeriodic.at = 0
+    lastStickyPeriodic.cacheKeyBase = ""
 end
 
 local function isSurvivalBusy()
@@ -29086,7 +29090,7 @@ local function collectPeriodicTargets(questType, dataKey)
                     local remaining = math.max(0, req - prog)
                     local estRate, rateSrc = 0, "none"
                     if type(Registry.estimateStatRatePerSec) == "function" then
-                        local r, src = Registry.estimateStatRatePerSec(statCode)
+                        local r, src = Registry.estimateStatRatePerSec(statCode, { useColdEstimate = true })
                         estRate = tonumber(r) or 0
                         rateSrc = tostring(src or "estimated")
                     end
@@ -29429,15 +29433,18 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
     local promotedDailyKey = nil
     local etaFilterEnabled = Config.get("q_periodic_eta_filter") ~= false
     local dailyMaxSec = (tonumber(Config.get("q_daily_max_eta_min")) or 120) * 60
-    if etaFilterEnabled
-        and chosen ~= nil
-        and chosenBucket == "Weekly"
+    local weeklyMaxSec = (tonumber(Config.get("q_weekly_max_eta_min")) or 720) * 60
+    local dailyPromoCapSec = math.min(20 * 3600, math.max(dailyMaxSec, weeklyMaxSec))
+    local canCheckDailyPromo = etaFilterEnabled
         and dailyBucketIdx ~= nil
-        and chosenBucketIdx ~= nil
-        and dailyBucketIdx < chosenBucketIdx
         and type(bucketTargets.Daily) == "table"
-    then
-        local weeklyEtaSec = tonumber(chosen.etaSec) or math.huge
+        and (
+            (chosen ~= nil and chosenBucket == "Weekly" and chosenBucketIdx ~= nil and dailyBucketIdx < chosenBucketIdx)
+            or (chosen == nil)
+        )
+    if canCheckDailyPromo then
+        local weeklyEtaSec = (chosen ~= nil) and (tonumber(chosen.etaSec) or math.huge) or math.huge
+        local maxAllowedEta = (chosen ~= nil) and math.min(20 * 3600, weeklyEtaSec) or dailyPromoCapSec
         local bestDaily = nil
         local bestDailyEta = math.huge
         for _, d in ipairs(bucketTargets.Daily) do
@@ -29453,8 +29460,8 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
                     and (not concurrentMsJfBlocked)
                 if (not isSkippedMsJf)
                     and dEta > dailyMaxSec
-                    and dEta <= (20 * 3600)
-                    and dEta < weeklyEtaSec
+                    and dEta <= maxAllowedEta
+                    and ((chosen == nil) or (dEta < weeklyEtaSec))
                     and dEta < bestDailyEta
                 then
                     bestDaily = d
@@ -29465,10 +29472,56 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         if bestDaily ~= nil then
             bestDaily.promotedFromFilter = true
             chosen = bestDaily
+            chosenBucket = "Daily"
             promotedDailyKey = tostring(bestDaily.questKey or "")
         end
     end
     if filterStat == nil then
+        local stickyHeld = false
+        if lastStickyPeriodic.key ~= nil
+            and lastStickyPeriodic.cacheKeyBase == cacheKey
+            and (now - lastStickyPeriodic.at) < 15.0
+        then
+            local higherNonPeriodic = (chosen ~= nil and chosen.questType ~= "Daily" and chosen.questType ~= "Weekly")
+            local fasterUnskippedDaily = (chosen ~= nil and chosen.questType == "Daily" and chosen.promotedFromFilter ~= true and lastStickyPeriodic.questType ~= "Daily")
+            if (not higherNonPeriodic) and (not fasterUnskippedDaily) then
+                local stickyMatch = nil
+                for _, pBucket in ipairs({ "Daily", "Weekly" }) do
+                    local pRows = bucketTargets[pBucket]
+                    if type(pRows) == "table" then
+                        for _, row in ipairs(pRows) do
+                            if type(row) == "table" and tostring(row.questKey or "") == lastStickyPeriodic.key and row.met ~= true then
+                                stickyMatch = row
+                                break
+                            end
+                        end
+                    end
+                    if stickyMatch then
+                        break
+                    end
+                end
+                if stickyMatch ~= nil then
+                    chosen = stickyMatch
+                    promotedDailyKey = stickyMatch.promotedFromFilter and tostring(stickyMatch.questKey or "") or promotedDailyKey
+                    stickyHeld = true
+                end
+            end
+        end
+        if not stickyHeld then
+            if chosen ~= nil and (chosen.questType == "Daily" or chosen.questType == "Weekly") and chosen.questKey ~= nil then
+                if lastStickyPeriodic.key ~= tostring(chosen.questKey) or lastStickyPeriodic.cacheKeyBase ~= cacheKey then
+                    lastStickyPeriodic.at = now
+                end
+                lastStickyPeriodic.key = tostring(chosen.questKey)
+                lastStickyPeriodic.questType = tostring(chosen.questType)
+                lastStickyPeriodic.cacheKeyBase = cacheKey
+            else
+                lastStickyPeriodic.key = nil
+                lastStickyPeriodic.questType = nil
+                lastStickyPeriodic.at = 0
+                lastStickyPeriodic.cacheKeyBase = ""
+            end
+        end
         lastPromotedDailyKey = promotedDailyKey
     end
     prioritizedCache.at = now
@@ -32129,6 +32182,7 @@ local gearState = {
     combatEquipAt = 0,
     chainEquipAt = 0,
     chainWarpUnequipAt = 0,
+    chainUnequippedAt = 0,
     dumbbellEquipAt = 0,
     pendingDumbbellTier = 0,
     pendingDumbbellCheckAt = 0,
@@ -32984,11 +33038,12 @@ local function verifyPendingDumbbell(now)
         hideWeightFrame("FistUpgradeFrame")
     else
         gearState.dumbbellFailCount = (gearState.dumbbellFailCount or 0) + 1
-        local backoffSec = math.max(10.0, 10.0 * math.min(3, gearState.dumbbellFailCount))
+        local isPostChainRace = (gearState.chainUnequippedAt > 0 and (now - gearState.chainUnequippedAt) < 3.0)
+        local backoffSec = isPostChainRace and 1.5 or math.max(10.0, 10.0 * math.min(3, gearState.dumbbellFailCount))
         gearState.dumbbellBackoffTier = pending
         gearState.dumbbellBackoffUntil = now + backoffSec
         appliedDumbbellIdx = liveTier
-        Watcher.recordAction("DUMBBELL", string.format("Silent reject tier %d after 0.75s (live=%d), backing off %.0fs", pending, liveTier, backoffSec))
+        Watcher.recordAction("DUMBBELL", string.format("Silent reject tier %d after 0.75s (live=%d), backing off %.1fs", pending, liveTier, backoffSec))
     end
 end
 
@@ -33037,8 +33092,13 @@ function TrainService.applyDumbbellNow(idx, force)
         if gearState.dumbbellBackoffTier == target and now < gearState.dumbbellBackoffUntil then
             return false
         end
+        if getLiveBTChainTier() > 0 or appliedChainIdx > 0 or char:FindFirstChild("BTWeight") ~= nil then
+            TrainService.unequipChainIfNeeded()
+            return false
+        end
         gearState.chainWarpUnequipAt = 0
-        if (now - State.lastSwapAt) < SWAP_COOLDOWN then
+        local swapWait = (gearState.chainUnequippedAt > 0 and (now - gearState.chainUnequippedAt) < 10.0) and 0.65 or SWAP_COOLDOWN
+        if (now - State.lastSwapAt) < swapWait then
             return false
         end
         if char:FindFirstChild("Fist Training2") == nil then
@@ -33181,6 +33241,7 @@ function TrainService.applyBodyChainNow(idx, force)
         if firedOk then
             local tNow = os.clock()
             State.lastSwapAt = tNow
+            gearState.chainUnequippedAt = tNow
             firedRemote = true
             if isWarpUnequip then
                 gearState.chainWarpUnequipAt = tNow
@@ -33357,6 +33418,10 @@ function TrainService.ensureCombatDumbbellNonBlocking()
         return false
     end
     local now = os.clock()
+    if getLiveBTChainTier() > 0 or appliedChainIdx > 0 or char:FindFirstChild("BTWeight") ~= nil then
+        TrainService.unequipChainIfNeeded()
+        return false
+    end
     local tool = char:FindFirstChild("Fist Training2")
     if not tool then
         if TrainService.equipToolNow("Fist Training2") then
@@ -33373,7 +33438,8 @@ function TrainService.ensureCombatDumbbellNonBlocking()
                 and (liveTier == db.id or appliedDumbbellIdx == db.id)
             local pendingSame = gearState.pendingDumbbellTier == db.id and now < gearState.pendingDumbbellCheckAt
             local backedOff = gearState.dumbbellBackoffTier == db.id and now < gearState.dumbbellBackoffUntil
-            if (not trusted) and (not pendingSame) and (not backedOff) and liveTier ~= db.id and (now - State.lastSwapAt) >= SWAP_COOLDOWN then
+            local swapWait = (gearState.chainUnequippedAt > 0 and (now - gearState.chainUnequippedAt) < 10.0) and 0.65 or SWAP_COOLDOWN
+            if (not trusted) and (not pendingSame) and (not backedOff) and liveTier ~= db.id and (now - State.lastSwapAt) >= swapWait then
                 local ok = State.fireRemote({ "FistWeight_Request", db.id })
                 if ok then
                     State.lastSwapAt = now
@@ -45243,7 +45309,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.2.3"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.2.4"
 end
 
 function TabSystem.formatHealthRichText()
@@ -45428,10 +45494,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v8.2.3",
-        Tooltip = "Run automated non-destructive v8.2.3 verification probe (~8s)",
+        Text = "Verify v8.2.4",
+        Tooltip = "Run automated non-destructive v8.2.4 verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.2.3", "Running automated v8.2.3 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.2.4", "Running automated v8.2.4 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -45454,10 +45520,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.2.3", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.2.4", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.2.3", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.2.4", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -47890,7 +47956,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.3"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.4"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -49140,7 +49206,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.3",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.4",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -49191,7 +49257,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.2.3 already running", nil
+        return false, "Verify v8.2.4 already running", nil
     end
     verifyState.running = true
 
@@ -49211,7 +49277,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.3",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.4",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -49456,7 +49522,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.2.3: %d/%d passed (%d failed)%s",
+            "Verify v8.2.4: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -49468,7 +49534,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.2.3 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.2.4 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
@@ -50385,7 +50451,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.3",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.4",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -50877,7 +50943,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.3",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.4",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
