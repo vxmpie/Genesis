@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.6.1",
-    commit = "39b094e",
-    builtAt = "2026-12-29 15:09",
+    version = "v8.6.2",
+    commit = "17f3c55",
+    builtAt = "2026-12-29 15:46",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "17f3c55", date = "2026-12-29", message = "fix(spts): ship v8.6.2 restore xp popups, boot auto-heal, dump-before-ack, and bt fallback" },
+        { hash = "6890f14", date = "2026-12-29", message = "chore(roblox): rebuild spts v8.6.1 and warnetopia bundles" },
         { hash = "39b094e", date = "2026-12-29", message = "fix(spts): ship v8.6.1 unified best-afk, clean travel, quest ordering, bugfixes, and dynamic discovery" },
         { hash = "ccc7acf", date = "2026-12-29", message = "feat(discord): deliver v5.2 portfolio edition with png charts, 2-way remote, themes, and self-healing migration" },
         { hash = "0528af4", date = "2026-12-29", message = "chore(roblox): rebuild spts v8.6.0 and warnetopia bundles" },
         { hash = "493bb8c", date = "2026-12-29", message = "feat(spts): add phase 10 v8.6.0 auto-best, lag catch-up, hybrid travel, and remote bridge" },
         { hash = "e0dedf0", date = "2026-12-29", message = "feat(discord): upgrade to v5.1 with real diag schema, emoji theme, CVE tab, blueprint export and milestones" },
         { hash = "996347b", date = "2026-12-29", message = "feat(discord): refactor to Casual Gamer Hub v5.0 with smart multi-channel router" },
-        { hash = "9982411", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.5.0 & warnetopia main.lua at a26c500" },
-        { hash = "a26c500", date = "2026-12-29", message = "feat(spts): Phase 8 v8.5.0 CometSleigh cruiser, Guardian M2/PowerSense, LegacyTrophy raise & UI latency trim" },
     },
 }
 end
@@ -13169,6 +13169,7 @@ local DEFAULTS = {
     _v800_stealth_defaults_migrated = true,
     _v811_instant_tp_restored = true,
     _v861_clean_travel_migrated = true,
+    _v862_restore_xp_popups_migrated = true,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -13361,6 +13362,13 @@ function Config.load()
         values.tr_fallback_stat = "BT"
         values.q_periodic_eta_filter = false
         values._v861_clean_travel_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v862_restore_xp_popups_migrated ~= true then
+        values.perf_silence_game_popups = false
+        values.perf_hide_xp_popups = false
+        values._v862_restore_xp_popups_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end
@@ -13558,19 +13566,26 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.6.1 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.6.2 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
-    if Config.get("perf_extreme_afk") ~= true then
+    local needOptimalSync = Config.get("perf_extreme_afk") == true
+    local needRestorePopups = Config.get("perf_silence_game_popups") == false
+    if not needOptimalSync and not needRestorePopups then
         return
     end
     local deadline = os.clock() + 15
     while State.running and _G.GenesisSessionToken == sessionToken and not State.isSaveLoaded() and os.clock() < deadline do
         task.wait(0.5)
     end
-    if State.running and _G.GenesisSessionToken == sessionToken and Config.get("perf_extreme_afk") == true and State.isSaveLoaded() then
-        pcall(TrainService.syncOptimalGameSettingsIfNeeded)
+    if State.running and _G.GenesisSessionToken == sessionToken and State.isSaveLoaded() then
+        if Config.get("perf_extreme_afk") == true then
+            pcall(TrainService.syncOptimalGameSettingsIfNeeded)
+        end
+        if Config.get("perf_silence_game_popups") == false then
+            pcall(TrainService.applySilencePopupSettings, false)
+        end
     end
 end)
 
@@ -13623,7 +13638,8 @@ local REMOTE_SET_MODE_PATCHES = {
 local function handleRemoteCommand(action, args)
     local a = type(args) == "table" and args or {}
     if action == "auto_best" then
-        local profile = (type(a.profile) == "string" and #a.profile > 0) and a.profile or "auto_optimal"
+        local rawProf = a.profile or a.preset
+        local profile = (type(rawProf) == "string" and #rawProf > 0) and rawProf or "best_afk"
         local res = AutoBest.apply(UI.hub, UI.ctx, profile)
         return res.ok == true, tostring(res.summary or res.error or "auto_best")
     elseif action == "set_mode" then
@@ -17475,7 +17491,8 @@ local function buildOptimalBasePatch(isPrivate)
         perf_extreme_afk = true,
         perf_vfx_nuke = true,
         perf_hide_drop_vfx = true,
-        perf_silence_game_popups = true,
+        perf_hide_xp_popups = false,
+        perf_silence_game_popups = false,
         perf_auto_save = true,
         wh_auto_recover = true,
         remote_cmd_bridge_enabled = true,
@@ -17589,14 +17606,22 @@ function AutoBest.apply(hub, ctx, profileName)
     syncHubControls(hub, ctx, patch)
 
     local meta = type(metaOrErr) == "table" and metaOrErr or {}
-    if meta.profile == "best_afk" then
-        local okTs, ts = pcall(require, "services/train_service")
-        if okTs and type(ts) == "table" and type(ts.applyOptimalGameSettings) == "function" then
+    local okTs, ts = pcall(require, "services/train_service")
+    if okTs and type(ts) == "table" then
+        if meta.profile == "best_afk" and type(ts.applyOptimalGameSettings) == "function" then
             pcall(ts.applyOptimalGameSettings)
         end
-        local okPs, ps = pcall(require, "services/perf_service")
-        if okPs and type(ps) == "table" and type(ps.applyExtremeAfk) == "function" then
-            pcall(ps.applyExtremeAfk, true)
+        if type(ts.applySilencePopupSettings) == "function" then
+            pcall(ts.applySilencePopupSettings, patch.perf_silence_game_popups == true)
+        end
+    end
+    local okPs, ps = pcall(require, "services/perf_service")
+    if okPs and type(ps) == "table" then
+        if type(ps.applyExtremeAfk) == "function" then
+            pcall(ps.applyExtremeAfk, patch.perf_extreme_afk == true)
+        end
+        if type(ps.applyHideXpPopups) == "function" then
+            pcall(ps.applyHideXpPopups, patch.perf_hide_xp_popups == true)
         end
     end
 
@@ -28321,7 +28346,7 @@ local function shouldHideDropVfx()
 end
 
 local function shouldHideXpPopups()
-    return Config.get("perf_hide_xp_popups") == true or Config.get("perf_extreme_afk") == true
+    return Config.get("perf_hide_xp_popups") == true
 end
 
 local function isDodgeTrackingActive()
@@ -29842,7 +29867,7 @@ function PerfService.applyExtremeAfk(enabled)
         applyModernNightAndMapKillSwitch(potatoGen)
         PerfService.applyVfxNuke(true)
         PerfService.applyHideDropVfx(true)
-        PerfService.applyHideXpPopups(true)
+        PerfService.applyHideXpPopups(Config.get("perf_hide_xp_popups") == true)
         suppressLowHealthGui(true)
         if universalCtrl and type(universalCtrl.setLowGfx) == "function" then
             pcall(universalCtrl.setLowGfx, true)
@@ -36899,7 +36924,7 @@ function TrainService.stepSafeHpRegenTrain()
 
     local stat, reason = TrainService.resolveTargetStat()
     if (not stat) or reason == "quest_mob" then
-        stat = tostring(Config.get("tr_fallback_stat") or "PP")
+        stat = tostring(Config.get("tr_fallback_stat") or "BT")
     end
 
     if stat == "PP" then
@@ -49016,7 +49041,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.6.1"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.6.2"
 end
 
 function TabSystem.formatHealthRichText()
@@ -49304,10 +49329,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     hub:addPairedButtons(box, {
-        Text = "Verify v8.6.1",
-        Tooltip = "Run automated non-destructive v8.6.1 verification probe (~8s)",
+        Text = "Verify v8.6.2",
+        Tooltip = "Run automated non-destructive v8.6.2 verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.6.1", "Running automated v8.6.1 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.6.2", "Running automated v8.6.2 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -49330,10 +49355,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.6.1", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.6.2", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.6.1", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.6.2", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     }, {
@@ -54518,7 +54543,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.1"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.2"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     if type(report.v860) == "table" then
         record("v860AutoBestReady", report.v860.autoBestLoaded == true and report.v860.autoOptimalOk == true, report.v860.autoBestProfile)
@@ -55781,7 +55806,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.2",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -55832,7 +55857,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.6.1 already running", nil
+        return false, "Verify v8.6.2 already running", nil
     end
     verifyState.running = true
 
@@ -55852,7 +55877,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.2",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -56152,7 +56177,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.6.1: %d/%d passed (%d failed)%s",
+            "Verify v8.6.2: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -56164,7 +56189,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.6.1 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.6.2 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
@@ -57127,7 +57152,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.2",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -57416,6 +57441,9 @@ function Watcher.pollRemoteCommand(handler)
     local okCall, okRes, detail = pcall(handler, action, args, cmd)
     local ackOk = okCall and (okRes == true)
     local ackDetail = okCall and tostring(detail or "") or tostring(okRes or "handler_error")
+    if ackOk == true then
+        pcall(Watcher.dumpNow)
+    end
     writeJsonAtomic(REMOTE_CMD_ACK_PATH, {
         id = cmdId,
         action = action,
@@ -57760,7 +57788,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.2",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
