@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v33",
-    commit = "493bb8c",
-    builtAt = "2026-12-29 14:42",
+    commit = "39b094e",
+    builtAt = "2026-12-29 15:09",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "39b094e", date = "2026-12-29", message = "fix(spts): ship v8.6.1 unified best-afk, clean travel, quest ordering, bugfixes, and dynamic discovery" },
+        { hash = "ccc7acf", date = "2026-12-29", message = "feat(discord): deliver v5.2 portfolio edition with png charts, 2-way remote, themes, and self-healing migration" },
+        { hash = "0528af4", date = "2026-12-29", message = "chore(roblox): rebuild spts v8.6.0 and warnetopia bundles" },
         { hash = "493bb8c", date = "2026-12-29", message = "feat(spts): add phase 10 v8.6.0 auto-best, lag catch-up, hybrid travel, and remote bridge" },
         { hash = "e0dedf0", date = "2026-12-29", message = "feat(discord): upgrade to v5.1 with real diag schema, emoji theme, CVE tab, blueprint export and milestones" },
         { hash = "996347b", date = "2026-12-29", message = "feat(discord): refactor to Casual Gamer Hub v5.0 with smart multi-channel router" },
         { hash = "9982411", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.5.0 & warnetopia main.lua at a26c500" },
         { hash = "a26c500", date = "2026-12-29", message = "feat(spts): Phase 8 v8.5.0 CometSleigh cruiser, Guardian M2/PowerSense, LegacyTrophy raise & UI latency trim" },
-        { hash = "84bdf83", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.4.1 & warnetopia main.lua at 163c9ea" },
-        { hash = "163c9ea", date = "2026-12-29", message = "feat(spts): Phase 7 v8.4.1 dumbbell fix, theme sync, smart gear & auto-snipe" },
-        { hash = "0492f6f", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.4.0 & warnetopia main.lua at bb29239" },
     },
 }
 end
