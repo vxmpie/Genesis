@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.3.0",
-    commit = "f57942a",
-    builtAt = "2026-12-29 10:22",
+    version = "v8.3.1",
+    commit = "4198ef0",
+    builtAt = "2026-12-29 10:36",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "4198ef0", date = "2026-12-29", message = "feat(spts): Phase 5B v8.3.1 Flight Deck overhaul for remaining 5 tabs" },
+        { hash = "0a0c5a0", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.0 at f57942a" },
         { hash = "f57942a", date = "2026-12-29", message = "feat(spts): Phase 5A v8.3.0 Tactical Flight Deck widgets, drawer, and telemetry" },
         { hash = "61b66b1", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.0 at 88061d3" },
         { hash = "88061d3", date = "2026-12-29", message = "feat(spts): Phase 5A v8.3.0 Obsidian Sovereign 2.0 dashboard and widgets" },
         { hash = "f4b2fd1", date = "2026-12-29", message = "build(spts): rebuild main.lua for v8.2.5 (601d2c9)" },
         { hash = "601d2c9", date = "2026-12-29", message = "fix(spts): v8.2.5 Phase 4 NPC locks, TimeCoin handshake, KillLog UI and telemetry" },
         { hash = "0141a59", date = "2026-12-29", message = "build(spts): rebuild main.lua for v8.2.4 (f530397)" },
-        { hash = "f530397", date = "2026-12-29", message = "fix(spts): v8.2.4 cold periodic ETA, dumbbell chain guard & self-tp block" },
-        { hash = "b583d33", date = "2026-12-29", message = "build(spts): rebuild main.lua for v8.2.3 (b93382c)" },
     },
 }
 end
@@ -13287,7 +13287,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.3.0 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.3.1 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -42263,6 +42263,7 @@ local CombatService = require("services/combat_service")
 local QuestService = require("services/quest_service")
 local RepService = require("services/rep_service")
 local Theme = require("ui/theme")
+local Telemetry = require("ui/telemetry")
 
 -- --- Module ---
 local TabCombat = {}
@@ -42341,12 +42342,15 @@ local function buildMobBlitzSubTab(ctx, box)
 
     local blitzDep = hub:addDependencyBox(box)
     Theme.addToggle(blitzDep, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
-    Theme.addToggle(blitzDep, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
     Theme.addToggle(blitzDep, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "35% Relative Yield Floor + Marginal-Yield Optimizer (>2% net cycle shards/s gain)")
-    Theme.addToggle(blitzDep, "cb_blitz_dual_perch", "Dual-Zone Sniper Perch", "Anchor on higher-yield primary zone or midpoint perch to snipe paired zones <= 260 studs without warping")
-    Theme.addToggle(blitzDep, "cb_blitz_sniper_weave", "Weave Sniper Zones in Blitz (Risky)", "Opt-in: weave unsafe Glass-Cannon Sniper zones (Zone 10 Overlord) into Shard Blitz (OFF = 100% Safe Zones only)")
-    Theme.addToggle(blitzDep, "cb_blitz_idle_bt_dip", "Blitz Idle BT+FS Dip", "Opt-in: dip into best 0-damage BT area during long Shard Blitz idle gaps (OFF by default for max Shards/hr and minimal map warping)")
     Theme.bindDependency(hub, blitzDep, { { zModeDd or "cb_zone_mode", "Shard Blitz (All Safe)" } })
+
+    local blitzExpertDep = hub:addDependencyBox(box)
+    Theme.addToggle(blitzExpertDep, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
+    Theme.addToggle(blitzExpertDep, "cb_blitz_dual_perch", "Dual-Zone Sniper Perch", "Anchor on higher-yield primary zone or midpoint perch to snipe paired zones <= 260 studs without warping")
+    Theme.addToggle(blitzExpertDep, "cb_blitz_sniper_weave", "Weave Sniper Zones in Blitz (Risky)", "Opt-in: weave unsafe Glass-Cannon Sniper zones (Zone 10 Overlord) into Shard Blitz (OFF = 100% Safe Zones only)")
+    Theme.addToggle(blitzExpertDep, "cb_blitz_idle_bt_dip", "Blitz Idle BT+FS Dip", "Opt-in: dip into best 0-damage BT area during long Shard Blitz idle gaps (OFF by default for max Shards/hr and minimal map warping)")
+    Theme.bindDependency(hub, blitzExpertDep, { { zModeDd or "cb_zone_mode", "Shard Blitz (All Safe)" }, { "ui_expert_mode", true } })
 
     local autoSafeDep = hub:addDependencyBox(box)
     Theme.addToggle(autoSafeDep, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones when primary zone is empty and snap back on respawn")
@@ -42520,11 +42524,13 @@ local function buildStanceSkillsSubTab(ctx, box)
     })
     Theme.bindDependency(hub, manualSkillDep, { { skillModeDd or "cb_skill_mode", "Manual" } })
 
-    Theme.addToggle(box, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
     Theme.addToggle(box, "cb_use_killing_intent", "Auto Killing Intent (PvE)", "Disables Invisibility while active; defeats monsters within 30 studs when PP > 1,000x zone PP (auto-suppresses when a Stealth visual witness is within radius)")
     Theme.addToggle(box, "cb_auto_max_skill_lvl", "Auto Max Skill LVL", "Automatically level up BulletPunch (10), SpherePunch (21), and SoulAttack (20) to max unlocked tier if you own Skill LVL Selector pass")
     Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
-    Theme.addToggle(box, "cb_predictive_combat", "Predictive Combat (0.65s Soft-Dead)", "Parallel cooldown target splitting with 0.65s Soft-Dead Lock on guaranteed 1-shot casts")
+    local skillExpertDep = hub:addDependencyBox(box)
+    Theme.addToggle(skillExpertDep, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+    Theme.addToggle(skillExpertDep, "cb_predictive_combat", "Predictive Combat (0.65s Soft-Dead)", "Parallel cooldown target splitting with 0.65s Soft-Dead Lock on guaranteed 1-shot casts")
+    Theme.bindDependency(hub, skillExpertDep, { { "ui_expert_mode", true } })
 
     local modeLookup = {}
     local function buildSpecialModeOpts()
@@ -42649,6 +42655,145 @@ local function buildSafetySubTab(ctx, box)
     Theme.bindDependency(hub, hpRetreatDep, { { hpRetreatTog or "cb_hp_retreat_enabled", true } })
 end
 
+-- --- Tactical Deck Helpers ---
+local function updateCombatHero(ctx)
+    if not ctx or not ctx.combatHeroCard then
+        return
+    end
+    local mode = tostring(Config.get("cb_zone_mode") or "Auto Best Safe")
+    local title = "Combat Standby"
+    local tag, stState, accent = "IDLE", "idle", "muted"
+    if State.isDumbbellMobSync == true then
+        title, tag, stState, accent = "Dumbbell + Blitz", "SYNC", "blitz", "blitz"
+    elseif Config.get("cb_hunt_index_enabled") == true then
+        title, tag, stState, accent = "Hunt Index Pilot", "INDEX", "gold", "gold"
+    elseif Config.get("cb_enabled") == true then
+        if string.find(mode, "Blitz", 1, true) then
+            title, tag, stState, accent = "Shard Blitz", "BLITZ", "blitz", "blitz"
+        else
+            title, tag, stState, accent = "Auto Mob Farm", "ACTIVE", "active", "active"
+        end
+    end
+    local gains = State.getSessionGains() or {}
+    local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
+    local killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
+    local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
+    local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
+    local rawHp = tonumber(State.getHpPercent())
+    local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+    local hpCol = hpPct >= 60 and Theme.GREEN or (hpPct >= 30 and Theme.GOLD or Theme.RED)
+    local shortZone = Telemetry.shortenZoneLabel(State.currentZone)
+    local metrics = string.format(
+        "Zone: %s | Stance: %s\n%s K/hr | +%s Shd/hr | <font color=\"%s\">HP %d%%</font>",
+        Theme.escapeRichText(shortZone),
+        Theme.escapeRichText(tostring(Config.get("cb_position_mode") or "Auto Smart")),
+        State.formatNumber(killHr),
+        State.formatNumber(shardHr),
+        hpCol,
+        hpPct
+    )
+    pcall(function()
+        ctx.combatHeroCard:setTitle(title)
+        ctx.combatHeroCard:setStatus(tag, stState)
+        ctx.combatHeroCard:setAccent(accent)
+        ctx.combatHeroCard:setMetrics(metrics)
+    end)
+end
+
+local function updateCombatChips(ctx)
+    if not ctx or not ctx.combatStatusChips or type(ctx.combatStatusChips.setChips) ~= "function" then
+        return
+    end
+    local hub = ctx.hub
+    local function makeChip(label, key, onCol, extraKey)
+        local isOn = Config.get(key) == true
+        return {
+            label = label,
+            value = isOn and "ON" or "OFF",
+            color = isOn and (onCol or "active") or "muted",
+            onTap = function()
+                local nextVal = not (Config.get(key) == true)
+                Config.set(key, nextVal)
+                local tog = hub and hub.Toggles and hub.Toggles[key]
+                if tog and type(tog.SetValue) == "function" then
+                    pcall(tog.SetValue, tog, nextVal)
+                end
+                if extraKey then
+                    local extTog = hub and hub.Toggles and hub.Toggles[extraKey]
+                    if extTog and type(extTog.SetValue) == "function" then
+                        pcall(extTog.SetValue, extTog, nextVal)
+                    end
+                end
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Combat", label .. ": " .. (nextVal and "ON" or "OFF"), 2, "swords")
+                end
+            end,
+        }
+    end
+    pcall(ctx.combatStatusChips.setChips, ctx.combatStatusChips, {
+        makeChip("MOB", "cb_enabled", "blitz", "dash_cb_enabled"),
+        makeChip("INDEX", "cb_hunt_index_enabled", "gold"),
+        makeChip("STEALTH", "cb_stealth_mode", "active"),
+        makeChip("DODGE", "cb_mob_auto_dodge", "active"),
+        makeChip("DUMBBELL", "cb_hold_dumbbell", "info"),
+        makeChip("KI", "cb_use_killing_intent", "danger"),
+    })
+end
+
+local function updateCombatRadarTable(ctx)
+    if not ctx or not ctx.combatDashTable or type(ctx.combatDashTable.setRows) ~= "function" then
+        return
+    end
+    local activeId = (ctx.combatDashTabs and type(ctx.combatDashTabs.getActive) == "function" and ctx.combatDashTabs:getActive())
+        or ctx.combatDashTabId
+        or "YIELD"
+    local ok, rows
+    if activeId == "ZONES" then
+        ok, rows = pcall(Telemetry.getZoneSafetyRows, 6)
+    else
+        ok, rows = pcall(Telemetry.getBlitzYieldRows, 6)
+    end
+    if ok and type(rows) == "table" then
+        pcall(ctx.combatDashTable.setRows, ctx.combatDashTable, rows)
+    end
+end
+
+local function buildCombatDecks(ctx, tab)
+    local hub = ctx.hub
+    local deckLeft = hub:addLeftGroupbox(tab, "Combat Tactical Deck", "swords")
+    ctx.combatHeroCard = hub:addHeroCard(deckLeft, {
+        title = "Combat Standby",
+        statusTag = "IDLE",
+        statusState = "idle",
+        accent = "muted",
+        metrics = "Zone: None | 0 K/hr",
+    })
+    ctx.combatKpiGrid = hub:addKpiGrid(deckLeft, {})
+    local okKpi, cells = pcall(Telemetry.getCombatKpiCells)
+    if okKpi and type(cells) == "table" then
+        pcall(ctx.combatKpiGrid.setCells, ctx.combatKpiGrid, cells)
+    end
+    ctx.combatStatusChips = hub:addStatusChips(deckLeft, { maxChips = 6, columns = 3, chipHeight = 24 })
+    updateCombatHero(ctx)
+    updateCombatChips(ctx)
+
+    local deckRight = hub:addRightGroupbox(tab, "Tactical Yield & Safety Radar", "radar")
+    ctx.combatDashTabId = "YIELD"
+    ctx.combatDashTabs = hub:addSegmentedTabs(deckRight, {
+        { id = "YIELD", label = "YIELD" },
+        { id = "ZONES", label = "ZONES" },
+    }, {
+        height = 24,
+        activeId = "YIELD",
+        onSelect = function(segId)
+            ctx.combatDashTabId = segId
+            updateCombatRadarTable(ctx)
+        end,
+    })
+    ctx.combatDashTable = hub:addMetricTable(deckRight, { maxRows = 6, rowHeight = 26, showBars = true })
+    updateCombatRadarTable(ctx)
+end
+
 -- --- Public API ---
 function TabCombat.build(ctx)
     local hub = ctx.hub
@@ -42658,6 +42803,10 @@ function TabCombat.build(ctx)
     local function safeSection(name, fn)
         Theme.safeSection(hub, Watcher, "Combat/" .. tostring(name), fn)
     end
+
+    safeSection("TacticalDeck", function()
+        buildCombatDecks(ctx, tab)
+    end)
 
     local leftTabbox = hub:addLeftTabbox(tab, "Targets")
     local mobBox = (leftTabbox and leftTabbox:AddTab("Mobs")) or hub:addLeftGroupbox(tab, "Mobs", "crosshair")
@@ -42697,6 +42846,16 @@ function TabCombat.refresh(ctx, now, lastRefreshAt)
         return
     end
     lastRefreshAt["combatTier2"] = now
+
+    updateCombatHero(ctx)
+    updateCombatChips(ctx)
+    if ctx.combatKpiGrid and type(ctx.combatKpiGrid.setCells) == "function" then
+        local okKpi, cells = pcall(Telemetry.getCombatKpiCells)
+        if okKpi and type(cells) == "table" then
+            pcall(ctx.combatKpiGrid.setCells, ctx.combatKpiGrid, cells)
+        end
+    end
+    updateCombatRadarTable(ctx)
 
     if ctx.repLabel and Theme.isLabelVisible(ctx.repLabel) then
         local ok, txt = pcall(RepService.getTelemetryText)
@@ -44666,6 +44825,7 @@ local QuestService = require("services/quest_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local Theme = require("ui/theme")
+local Telemetry = require("ui/telemetry")
 
 -- --- Module ---
 local TabProgression = {}
@@ -44951,12 +45111,14 @@ local function buildQuestsSubTab(ctx, box)
     }))
     hub:addSectionHeader(box, "AUTO CLAIMS")
     Theme.addToggle(box, "q_auto_main", "Auto Claim Main Quest", "Automatically turn in Sath Main Quest when every requirement is met")
-    Theme.addToggle(box, "q_auto_tutorial", "Auto Complete Tutorial", "Complete safe unfinished TutorialRemote steps every 15s")
     Theme.addToggle(box, "q_auto_daily", "Auto Claim Daily Quests", "Claim completed Daily Quests automatically")
     Theme.addToggle(box, "q_auto_weekly", "Auto Claim Weekly Quests", "Claim completed Weekly Quests automatically")
     Theme.addToggle(box, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
     Theme.addToggle(box, "q_auto_index", "Auto Claim Index Sets", "Claim completed 5-piece Hunt Index set rewards")
     Theme.addToggle(box, "q_auto_token_gift", "Auto Claim 4x Token Gift (v1.38)", "Automatically claim pending v1.38 4x Token Gift rewards")
+    local tutExpertDep = hub:addDependencyBox(box)
+    Theme.addToggle(tutExpertDep, "q_auto_tutorial", "Auto Complete Tutorial", "Complete safe unfinished TutorialRemote steps every 15s")
+    Theme.bindDependency(hub, tutExpertDep, { { "ui_expert_mode", true } })
 
     hub:addSectionHeader(box, "MANUAL ACTIONS")
     hub:addPairedButtons(box, {
@@ -44998,6 +45160,11 @@ local function buildPrioritySubTab(ctx, box)
         Text = TabProgression.formatQuestPriorityRichText(),
         DoesWrap = true,
     }))
+    ctx.progPeriodicTable = hub:addMetricTable(box, { maxRows = 6, rowHeight = 26, showBars = true })
+    local okPer, perRows = pcall(Telemetry.getPeriodicQuestRows, 6)
+    if okPer and type(perRows) == "table" then
+        pcall(ctx.progPeriodicTable.setRows, ctx.progPeriodicTable, perRows)
+    end
     local choices = { "Daily", "Main", "Weekly", "Special", "None" }
     for idx = 1, 4 do
         local key = "q_priority_" .. tostring(idx)
@@ -45222,6 +45389,28 @@ local function buildMultipliersSubTab(ctx, box)
     })
     Theme.bindDependency(hub, upExpertDep, { { "ui_expert_mode", true } })
 
+    hub:addSectionHeader(box, "MULTIPLIER MATRIX (TAP TO BUY)")
+    ctx.progMultiTable = hub:addMetricTable(box, { maxRows = 5, rowHeight = 26, showBars = true })
+    local okMult, multRows = pcall(Telemetry.getMultiplierMatrixRows)
+    if okMult and type(multRows) == "table" then
+        for _, r in ipairs(multRows) do
+            local statCode = tostring(r.code or r.left or "")
+            if statCode ~= "" then
+                r.onTap = function()
+                    local price = UpgradeService.getUpgradeInfo(statCode)
+                    local ok = UpgradeService.upgradeStat(statCode)
+                    hub:notify(
+                        "Multiplier",
+                        ok and ("Upgraded " .. statCode .. " (" .. State.formatNumber(price) .. " Tokens)") or ("Cannot upgrade " .. statCode .. " (need " .. State.formatNumber(price) .. ")"),
+                        2,
+                        ok and "check" or "alert-triangle"
+                    )
+                end
+            end
+        end
+        pcall(ctx.progMultiTable.setRows, ctx.progMultiTable, multRows)
+    end
+
     hub:addSectionHeader(box, "MANUAL UPGRADES")
     ctx.upgradeBtns = {}
     local function makeUpgradeBtnSpec(code)
@@ -45425,6 +45614,12 @@ end
 
 local function buildPacksShopSubTab(ctx, box)
     local hub = ctx.hub
+    ctx.progPackBar = hub:addProgressBar(box, {
+        label = "Shard Packs",
+        valueText = "0/0",
+        progress = 0,
+        state = "gold",
+    })
     local okPlan, initPlanTxt = pcall(function()
         return select(1, GearService.getPackPlannerSummary())
     end)
@@ -45625,11 +45820,81 @@ local function buildPacksShopSubTab(ctx, box)
     })
 end
 
+-- --- Progression Deck Helpers ---
+local function updateMultiMatrix(ctx)
+    if not ctx or not ctx.progMultiTable or type(ctx.progMultiTable.setRows) ~= "function" then
+        return
+    end
+    local hub = ctx.hub
+    local okMult, multRows = pcall(Telemetry.getMultiplierMatrixRows)
+    if not okMult or type(multRows) ~= "table" then
+        return
+    end
+    for _, r in ipairs(multRows) do
+        local statCode = tostring(r.code or r.left or "")
+        if statCode ~= "" then
+            r.onTap = function()
+                local price = UpgradeService.getUpgradeInfo(statCode)
+                local ok = UpgradeService.upgradeStat(statCode)
+                hub:notify(
+                    "Multiplier",
+                    ok and ("Upgraded " .. statCode .. " (" .. State.formatNumber(price) .. " Tokens)") or ("Cannot upgrade " .. statCode .. " (need " .. State.formatNumber(price) .. ")"),
+                    2,
+                    ok and "check" or "alert-triangle"
+                )
+            end
+        end
+    end
+    pcall(ctx.progMultiTable.setRows, ctx.progMultiTable, multRows)
+end
+
+local function updatePackBar(ctx)
+    if not ctx or not ctx.progPackBar then
+        return
+    end
+    local packs = Registry.getPacks() or {}
+    local totalPacks = #packs
+    if totalPacks <= 0 then
+        pcall(ctx.progPackBar.setProgress, ctx.progPackBar, 0, "Shard Packs", "Loading...", "muted")
+        return
+    end
+    local completed = 0
+    for _, p in ipairs(packs) do
+        local okOwn, isDone = pcall(GearService.isPackOwned, p.id)
+        if okOwn and isDone == true then
+            completed = completed + 1
+        end
+    end
+    local pct = math.clamp((completed / totalPacks) * 100, 0, 100)
+    pcall(
+        ctx.progPackBar.setProgress,
+        ctx.progPackBar,
+        pct,
+        "Shard Packs",
+        string.format("%d/%d (%.0f%%)", completed, totalPacks, pct),
+        completed >= totalPacks and "active" or "gold"
+    )
+end
+
+local function buildProgressionDeck(ctx, tab)
+    local hub = ctx.hub
+    local deckBox = hub:addLeftGroupbox(tab, "Progression Overview Deck", "award")
+    ctx.progKpiGrid = hub:addKpiGrid(deckBox, {})
+    local okKpi, cells = pcall(Telemetry.getProgressionKpiCells)
+    if okKpi and type(cells) == "table" then
+        pcall(ctx.progKpiGrid.setCells, ctx.progKpiGrid, cells)
+    end
+end
+
 -- --- Public API ---
 function TabProgression.build(ctx)
     local hub = ctx.hub
     local tab = hub:addTab("Progression", "award")
     ctx.progressionTab = tab
+
+    Theme.safeSection(hub, Watcher, "Progression/OverviewDeck", function()
+        buildProgressionDeck(ctx, tab)
+    end)
 
     local leftTabbox = hub:addLeftTabbox(tab, "Quests")
     local qBox = (leftTabbox and leftTabbox:AddTab("Quests")) or hub:addLeftGroupbox(tab, "Quests", "check-circle")
@@ -45671,6 +45936,20 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
     if (now - (lastRefreshAt["progTier2"] or 0)) >= 2.0 then
         lastRefreshAt["progTier2"] = now
 
+        if ctx.progKpiGrid and type(ctx.progKpiGrid.setCells) == "function" then
+            local okKpi, cells = pcall(Telemetry.getProgressionKpiCells)
+            if okKpi and type(cells) == "table" then
+                pcall(ctx.progKpiGrid.setCells, ctx.progKpiGrid, cells)
+            end
+        end
+        if ctx.progPeriodicTable and type(ctx.progPeriodicTable.setRows) == "function" then
+            local okPer, perRows = pcall(Telemetry.getPeriodicQuestRows, 6)
+            if okPer and type(perRows) == "table" then
+                pcall(ctx.progPeriodicTable.setRows, ctx.progPeriodicTable, perRows)
+            end
+        end
+        updateMultiMatrix(ctx)
+
         if ctx.questLabel and Theme.isLabelVisible(ctx.questLabel) then
             local ok, txt = pcall(QuestService.getDetailedMainQuestText)
             if ok and type(txt) == "string" then
@@ -45685,6 +45964,14 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
                         end
                         local avgPct = sumPct / #targets
                         pcall(ctx.questBar.setProgress, ctx.questBar, avgPct, "Sath Main Quest", string.format("%.1f%%", avgPct), avgPct >= 100 and "active" or "gold")
+                    else
+                        local okQds, qds = pcall(Registry.getQuestDataStatus)
+                        local curNo = tonumber(State.getStat("MainQuestNo")) or 0
+                        if okQds and type(qds) == "table" and qds.questInfoLoaded == true and curNo > 0 then
+                            pcall(ctx.questBar.setProgress, ctx.questBar, 100, "Sath Main Quest", string.format("All Complete (#%d)", curNo), "active")
+                        else
+                            pcall(ctx.questBar.setProgress, ctx.questBar, 0, "Sath Main Quest", "Syncing...", "muted")
+                        end
                     end
                 end
             end
@@ -45701,10 +45988,23 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
                 ctx.setLabelIfChanged("liveEvents", ctx.liveEventsLabel, txt)
                 if ctx.liveEventsBar then
                     local snap = Registry.getLiveEventsSnapshot() or {}
-                    local q = snap.quests and snap.quests[1]
-                    local pct = q and (tonumber(q.readinessPct) or 0) or 0
-                    local qName = q and tostring(q.name or "Event") or "No Active Event"
-                    pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, pct, qName, string.format("%.1f%%", pct), pct >= 100 and "active" or "blitz")
+                    local qList = type(snap.quests) == "table" and snap.quests or {}
+                    local activeQ = nil
+                    for _, item in ipairs(qList) do
+                        if type(item) == "table" and item.claimed ~= true and item.done ~= true then
+                            activeQ = item
+                            break
+                        end
+                    end
+                    if activeQ then
+                        local pct = tonumber(activeQ.readinessPct) or 0
+                        local qName = tostring(activeQ.name or "Event")
+                        pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, pct, qName, string.format("%.1f%%", pct), pct >= 100 and "active" or "blitz")
+                    elseif #qList > 0 then
+                        pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, 100, "Live Events", "All Events Complete", "active")
+                    else
+                        pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, 0, "No Active Event", "0%", "muted")
+                    end
                 end
             end
         end
@@ -45742,6 +46042,7 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
 
     if (now - (lastRefreshAt["progTier3"] or 0)) >= 4.0 then
         lastRefreshAt["progTier3"] = now
+        updatePackBar(ctx)
         if ctx.loadoutLabel and Theme.isLabelVisible(ctx.loadoutLabel) then
             local ok, txt = pcall(Theme.getEquippedLoadoutText)
             if ok and type(txt) == "string" then
@@ -45799,6 +46100,7 @@ local QuestService = require("services/quest_service")
 local RadarService = require("services/radar_service")
 local TrainService = require("services/train_service")
 local Theme = require("ui/theme")
+local Telemetry = require("ui/telemetry")
 
 -- --- Module ---
 local TabSurvival = {}
@@ -45827,8 +46129,7 @@ local function buildStealthBootSubTab(ctx, box)
         end
     end)
     Theme.addToggle(box, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
-    Theme.addToggle(box, "surv_native_skill_tp", "Native Skill_Teleport Movement", "Route mid/long travel through SPTS Skill_Teleport remote when ready, with CFrame fallback")
-    box:AddDropdown("surv_travel_mode", {
+    local travelModeDd = box:AddDropdown("surv_travel_mode", {
         Values = { "Ghost-Step (Safe)", "Instant (Fast)" },
         Default = Config.get("surv_travel_mode") or "Ghost-Step (Safe)",
         Text = "Travel Mode",
@@ -45837,8 +46138,11 @@ local function buildStealthBootSubTab(ctx, box)
             Config.set("surv_travel_mode", tostring(val))
         end,
     })
-    Theme.addToggle(box, "surv_ghost_temp_unequip_weight", "Ghost Unequip Weight", "Temporarily unequip leg weights during Ghost-Step travel")
-    Theme.addToggle(box, "surv_ghost_fly_glide", "Ghost Fly Glide", "Use fly glide on eligible mid-range Ghost-Step legs")
+    local ghostDep = hub:addDependencyBox(box)
+    Theme.addToggle(ghostDep, "surv_native_skill_tp", "Native Skill_Teleport Movement", "Route mid/long travel through SPTS Skill_Teleport remote when ready, with CFrame fallback")
+    Theme.addToggle(ghostDep, "surv_ghost_temp_unequip_weight", "Ghost Unequip Weight", "Temporarily unequip leg weights during Ghost-Step travel")
+    Theme.addToggle(ghostDep, "surv_ghost_fly_glide", "Ghost Fly Glide", "Use fly glide on eligible mid-range Ghost-Step legs")
+    Theme.bindDependency(hub, ghostDep, { { travelModeDd or "surv_travel_mode", "Ghost-Step (Safe)" } })
     Theme.addToggle(box, "surv_auto_guard_squad", "Auto-Guard Squadmate (Mission 2)", "Automatically guard a nearby squadmate to advance Guardian Mission 2")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
 
@@ -45920,13 +46224,15 @@ local function buildProximitySubTab(ctx, box)
                 Config.set(proxProf.prefix .. "action", tostring(val))
             end,
         })
-        Theme.addToggle(pDep, proxProf.prefix .. "allow_friends", "Allow Friends Nearby", "Ignore Roblox friends inside radius")
-        Theme.addToggle(pDep, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
-        Theme.addToggle(pDep, proxProf.prefix .. "smart_only", "Smart Only (>=50% MaxHP or TP)", "Ignore players under 50% of your MaxHP or Total Power; always react to BlackList/Enemy/Revenge")
         if proxProf.prefix == "surv_prox_farm_" then
             Theme.addToggle(pDep, "surv_prox_farm_zone_sidestep", "Sidestep Occupied Zone (45s)", "Skip to another safe mob zone for 45s before hopping when non-hostile player enters radius")
         end
         Theme.bindDependency(hub, pDep, { { pTog or (proxProf.prefix .. "enabled"), true } })
+        local pExpertDep = hub:addDependencyBox(box)
+        Theme.addToggle(pExpertDep, proxProf.prefix .. "allow_friends", "Allow Friends Nearby", "Ignore Roblox friends inside radius")
+        Theme.addToggle(pExpertDep, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
+        Theme.addToggle(pExpertDep, proxProf.prefix .. "smart_only", "Smart Only (>=50% MaxHP or TP)", "Ignore players under 50% of your MaxHP or Total Power; always react to BlackList/Enemy/Revenge")
+        Theme.bindDependency(hub, pExpertDep, { { pTog or (proxProf.prefix .. "enabled"), true }, { "ui_expert_mode", true } })
     end
 end
 
@@ -46434,6 +46740,11 @@ local function buildKillLogSquadSubTab(ctx, box)
         Text = KillLogService.getSummaryText(),
         DoesWrap = true,
     }))
+    ctx.survDefeatTable = hub:addMetricTable(box, { maxRows = 4, rowHeight = 24, showBars = false })
+    local okDef, defRows = pcall(Telemetry.getRecentDefeatRows, 4)
+    if okDef and type(defRows) == "table" then
+        pcall(ctx.survDefeatTable.setRows, ctx.survDefeatTable, defRows)
+    end
     Theme.addToggle(box, "squad_prevent_ally_dmg", "Prevent Damage to Ally Squads", "Keep game AllyFriendlyFire setting enabled")
     Theme.addToggle(box, "squad_hide_online", "Hide Squad Online", "Hide your online status from squad members (opt-in)", function(val)
         KillLogService.setSquadPrivacy("HideSquadOnline", val)
@@ -46547,6 +46858,58 @@ local function buildQuickTravelSubTab(ctx, box)
         return opts
     end
 
+    local function warpBestTrainingArea(statKey)
+        local areas = Registry.getTrainingAreas(statKey) or {}
+        local bestArea = nil
+        local bestGive = -1
+        for _, area in ipairs(areas) do
+            if type(area) == "table" and area.part then
+                local canUse = true
+                if type(Registry.canUseTrainingArea) == "function" then
+                    local okU, resU = pcall(Registry.canUseTrainingArea, area)
+                    canUse = okU and resU == true
+                end
+                local give = tonumber(area.give) or 0
+                if canUse and give >= bestGive then
+                    bestGive = give
+                    bestArea = area
+                end
+            end
+        end
+        if not bestArea then
+            hub:notify("Quick Travel", "No usable " .. statKey .. " area found", 2, "alert-triangle")
+            return
+        end
+        local cf, useSky = Registry.computeSafeStandCFrame(bestArea.part, statKey)
+        local okTp = cf and Movement.tpTo(cf, { skyPlatform = useSky }) ~= false
+        hub:notify("Quick Travel", okTp and ("Warped to Top " .. statKey) or ("Failed Top " .. statKey), 2, okTp and "compass" or "alert-triangle")
+    end
+
+    hub:addSectionHeader(box, "QUICK TRAVEL")
+    ctx.survTravelGrid = hub:addPresetGrid(box, {
+        { id = "safezone", label = "SafeZone", accent = "active", onClick = function()
+            local okTp = Movement.tpToSafeZone() ~= false
+            hub:notify("Quick Travel", okTp and "Warped to SafeZone" or "SafeZone warp failed", 2, okTp and "compass" or "alert-triangle")
+        end },
+        { id = "sky_perch", label = "Sky Perch", accent = "info", onClick = function()
+            local okTp = Movement.tpToSkyPerch() ~= false
+            hub:notify("Quick Travel", okTp and "Warped to Sky Perch" or "Sky Perch warp failed", 2, okTp and "compass" or "alert-triangle")
+        end },
+        { id = "outside_sz", label = "Outside SZ", accent = "gold", onClick = function()
+            local okTp = Movement.tpToOutsideSafeZone() ~= false
+            hub:notify("Quick Travel", okTp and "Warped Outside SafeZone" or "Outside SZ warp failed", 2, okTp and "compass" or "alert-triangle")
+        end },
+        { id = "top_fs", label = "Top FS", accent = "danger", onClick = function()
+            warpBestTrainingArea("FS")
+        end },
+        { id = "top_bt", label = "Top BT", accent = "gold", onClick = function()
+            warpBestTrainingArea("BT")
+        end },
+        { id = "top_pp", label = "Top PP", accent = "blitz", onClick = function()
+            warpBestTrainingArea("PP")
+        end },
+    }, { columns = 3 })
+
     local tpOpts = buildTpOptions()
     local selectedTp = tpOpts[1]
     local tpDd = box:AddDropdown("quick_tp_dd", {
@@ -46609,11 +46972,62 @@ local function buildQuickTravelSubTab(ctx, box)
     })
 end
 
+-- --- Defense Deck Helpers ---
+local function updateSurvivalChips(ctx)
+    if not ctx or not ctx.survStatusChips or type(ctx.survStatusChips.setChips) ~= "function" then
+        return
+    end
+    local hub = ctx.hub
+    local function makeChip(label, key, onCol)
+        local isOn = Config.get(key) == true
+        return {
+            label = label,
+            value = isOn and "ON" or "OFF",
+            color = isOn and (onCol or "active") or "muted",
+            onTap = function()
+                local nextVal = not (Config.get(key) == true)
+                Config.set(key, nextVal)
+                local tog = hub and hub.Toggles and hub.Toggles[key]
+                if tog and type(tog.SetValue) == "function" then
+                    pcall(tog.SetValue, tog, nextVal)
+                end
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Survival", label .. ": " .. (nextVal and "ON" or "OFF"), 2, "shield")
+                end
+            end,
+        }
+    end
+    pcall(ctx.survStatusChips.setChips, ctx.survStatusChips, {
+        makeChip("INVIS", "surv_auto_invis", "active"),
+        makeChip("AURA", "surv_auto_conceal_aura", "active"),
+        makeChip("UI-DODGE", "surv_ui_dodge", "blitz"),
+        makeChip("PROX-TR", "surv_prox_train_enabled", "gold"),
+        makeChip("PROX-FM", "surv_prox_farm_enabled", "gold"),
+        makeChip("ADMIN", "surv_admin_guard", "danger"),
+    })
+end
+
+local function buildDefenseDeck(ctx, tab)
+    local hub = ctx.hub
+    local deckBox = hub:addLeftGroupbox(tab, "Defense Telemetry Deck", "shield")
+    ctx.survKpiGrid = hub:addKpiGrid(deckBox, {})
+    local okKpi, cells = pcall(Telemetry.getSurvivalKpiCells)
+    if okKpi and type(cells) == "table" then
+        pcall(ctx.survKpiGrid.setCells, ctx.survKpiGrid, cells)
+    end
+    ctx.survStatusChips = hub:addStatusChips(deckBox, { maxChips = 6, columns = 3, chipHeight = 24 })
+    updateSurvivalChips(ctx)
+end
+
 -- --- Public API ---
 function TabSurvival.build(ctx)
     local hub = ctx.hub
     local tab = hub:addTab("Survival", "shield-alert")
     ctx.survivalTab = tab
+
+    Theme.safeSection(hub, Watcher, "Survival/DefenseDeck", function()
+        buildDefenseDeck(ctx, tab)
+    end)
 
     local leftTabbox = hub:addLeftTabbox(tab, "Protection")
     local stealthBox = (leftTabbox and leftTabbox:AddTab("Stealth")) or hub:addLeftGroupbox(tab, "Stealth", "shield")
@@ -46654,6 +47068,19 @@ end
 function TabSurvival.refresh(ctx, now, lastRefreshAt)
     if (now - (lastRefreshAt["survTier2"] or 0)) >= 2.0 then
         lastRefreshAt["survTier2"] = now
+        if ctx.survKpiGrid and type(ctx.survKpiGrid.setCells) == "function" then
+            local okKpi, cells = pcall(Telemetry.getSurvivalKpiCells)
+            if okKpi and type(cells) == "table" then
+                pcall(ctx.survKpiGrid.setCells, ctx.survKpiGrid, cells)
+            end
+        end
+        updateSurvivalChips(ctx)
+        if ctx.survDefeatTable and type(ctx.survDefeatTable.setRows) == "function" then
+            local okDef, defRows = pcall(Telemetry.getRecentDefeatRows, 4)
+            if okDef and type(defRows) == "table" then
+                pcall(ctx.survDefeatTable.setRows, ctx.survDefeatTable, defRows)
+            end
+        end
         if ctx.selectedRadarPlayer and not ctx.selectedRadarPlayer.Parent and type(ctx.refreshRadarPlayers) == "function" then
             pcall(ctx.refreshRadarPlayers, false, false)
         elseif ctx.radarHeroCard
@@ -46712,13 +47139,14 @@ local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local VerifyV135 = require("verify_v135")
 local Theme = require("ui/theme")
+local Telemetry = require("ui/telemetry")
 local okBi, BuildInfo = pcall(require, "build_info")
 
 -- --- Module ---
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.3.0"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.3.1"
 end
 
 function TabSystem.formatHealthRichText()
@@ -46769,10 +47197,99 @@ function TabSystem.formatSystemRichText()
     )
 end
 
+-- --- Console Helpers ---
+local function updateWatchdogCard(ctx)
+    if not ctx or not ctx.sysWatchdogCard then
+        return
+    end
+    local h = Watcher.getRateHealth() or {}
+    local errTotal, errBuckets = Watcher.getRuntimeErrorTotal()
+    local status = tostring(h.status or "OK")
+    local stState, accent = "active", "active"
+    if status == "STALLED" then
+        stState, accent = "danger", "danger"
+    elseif status == "DEGRADED" then
+        stState, accent = "gold", "gold"
+    end
+    local metrics = string.format(
+        "Stat: %s %.1f%% (%ds) | Errors: %d (%d bkt)\nReason: %s",
+        Theme.escapeRichText(tostring(h.stat or "-")),
+        tonumber(h.ratioPct) or 0,
+        tonumber(h.stalledSec) or 0,
+        tonumber(errTotal) or 0,
+        tonumber(errBuckets) or 0,
+        Theme.escapeRichText(tostring(h.reason or "Healthy"))
+    )
+    pcall(function()
+        ctx.sysWatchdogCard:setTitle("Watchdog Monitor")
+        ctx.sysWatchdogCard:setStatus(status, stState)
+        ctx.sysWatchdogCard:setAccent(accent)
+        ctx.sysWatchdogCard:setMetrics(metrics)
+    end)
+end
+
+local function updateSysPerfChart(ctx)
+    if not ctx or not ctx.sysPerfChart then
+        return
+    end
+    local metricId = (ctx.sysPerfTabs and type(ctx.sysPerfTabs.getActive) == "function" and ctx.sysPerfTabs:getActive())
+        or ctx.sysPerfTabId
+        or "FPS"
+    local ok, sample = pcall(Telemetry.getSystemPerfSeries, metricId)
+    if not ok or type(sample) ~= "table" then
+        return
+    end
+    pcall(ctx.sysPerfChart.setColor, ctx.sysPerfChart, sample.color or "active")
+    if type(ctx.sysPerfChart.setTitle) == "function" and sample.title then
+        pcall(ctx.sysPerfChart.setTitle, ctx.sysPerfChart, sample.title)
+    end
+    pcall(ctx.sysPerfChart.setSeries, ctx.sysPerfChart, sample.series or { sample.value or 0 }, sample.readout or "0")
+end
+
 -- --- Sub-Builders ---
+local function buildHealthConsoleBox(ctx, tab)
+    local hub = ctx.hub
+    local box = hub:addLeftGroupbox(tab, "System Health Console", "activity")
+    ctx.sysWatchdogCard = hub:addHeroCard(box, {
+        title = "Watchdog Monitor",
+        statusTag = "OK",
+        statusState = "active",
+        accent = "active",
+        metrics = "Stat: - | Errors: 0",
+    })
+    ctx.sysKpiGrid = hub:addKpiGrid(box, {})
+    local okKpi, cells = pcall(Telemetry.getSystemKpiCells)
+    if okKpi and type(cells) == "table" then
+        pcall(ctx.sysKpiGrid.setCells, ctx.sysKpiGrid, cells)
+    end
+    ctx.sysPerfTabId = "FPS"
+    ctx.sysPerfTabs = hub:addSegmentedTabs(box, {
+        { id = "FPS", label = "FPS" },
+        { id = "RAM", label = "RAM" },
+        { id = "FX", label = "FX" },
+    }, {
+        height = 24,
+        activeId = "FPS",
+        onSelect = function(segId)
+            ctx.sysPerfTabId = segId
+            updateSysPerfChart(ctx)
+        end,
+    })
+    ctx.sysPerfChart = hub:addSparkChart(box, {
+        title = "FPS History",
+        readout = "0 FPS",
+        bars = 14,
+        height = 42,
+        color = "active",
+    })
+    updateWatchdogCard(ctx)
+    updateSysPerfChart(ctx)
+end
+
 local function buildPerfAfkBox(ctx, tab)
     local hub = ctx.hub
     local perfBox = hub:addLeftGroupbox(tab, "Performance & AFK", "cpu")
+    hub:addSectionHeader(perfBox, "VFX & RENDER")
     Theme.addToggle(perfBox, "perf_vfx_nuke", "SPTS Effects Cleaner", "Clear Workspace.Effects visual beams on spawn", function(val)
         PerfService.applyVfxNuke(val)
     end)
@@ -46790,6 +47307,7 @@ local function buildPerfAfkBox(ctx, tab)
             hub:notify("Popups", "Failed to apply popup settings", 3, "alert-triangle")
         end
     end)
+    hub:addSectionHeader(perfBox, "AFK & PRIVACY")
     Theme.addToggle(perfBox, "perf_extreme_afk", "Extreme AFK Mode", "Combine effects cleaner, low lighting, and Hide Other Players", function(val)
         PerfService.applyExtremeAfk(val)
     end)
@@ -46822,6 +47340,16 @@ local function buildPerfAfkBox(ctx, tab)
     })
 end
 
+local function buildLatencyProfilerBox(ctx, tab)
+    local hub = ctx.hub
+    local box = hub:addRightGroupbox(tab, "Loop Latency Profiler", "bar-chart-2")
+    ctx.sysBucketTable = hub:addMetricTable(box, { maxRows = 6, rowHeight = 24, showBars = true })
+    local ok, rows = pcall(Telemetry.getLoopLatencyRows, 6)
+    if ok and type(rows) == "table" then
+        pcall(ctx.sysBucketTable.setRows, ctx.sysBucketTable, rows)
+    end
+end
+
 local function buildDiagnosticsSubTab(ctx, box)
     local hub = ctx.hub
     ctx.dashSystemLabel = Theme.enableRichText(box:AddLabel({
@@ -46829,14 +47357,17 @@ local function buildDiagnosticsSubTab(ctx, box)
         DoesWrap = true,
     }))
 
-    Theme.addToggle(box, "wh_auto_recover", "Self-Healing Stall Watchdog", "Auto Soft-Heal on 5m stall, then escalate to Low-Pop Server Hop if still stalled 3m later")
-    Theme.addSlider(box, "wh_stall_drop_pct", "Stall Drop Threshold", 10, 95, 0, "%", nil, "Rate ratio vs 10m peak below which the watchdog starts counting a stall")
-    Theme.addSlider(box, "wh_stall_min_sec", "Stall Min Duration", 60, 1200, 0, "s", nil, "Seconds of sustained drop before Soft-Heal triggers")
+    local whTog = Theme.addToggle(box, "wh_auto_recover", "Self-Healing Stall Watchdog", "Auto Soft-Heal on 5m stall, then escalate to Low-Pop Server Hop if still stalled 3m later")
+    local whExpertDep = hub:addDependencyBox(box)
+    Theme.addSlider(whExpertDep, "wh_stall_drop_pct", "Stall Drop Threshold", 10, 95, 0, "%", nil, "Rate ratio vs 10m peak below which the watchdog starts counting a stall")
+    Theme.addSlider(whExpertDep, "wh_stall_min_sec", "Stall Min Duration", 60, 1200, 0, "s", nil, "Seconds of sustained drop before Soft-Heal triggers")
+    Theme.bindDependency(hub, whExpertDep, { { whTog or "wh_auto_recover", true }, { "ui_expert_mode", true } })
     ctx.sysHealthLabel = Theme.enableRichText(box:AddLabel({
         Text = TabSystem.formatHealthRichText(),
         DoesWrap = true,
     }))
 
+    hub:addSectionHeader(box, "DIAGNOSTIC ACTIONS")
     hub:addPairedButtons(box, {
         Text = "Self-Test",
         Tooltip = "Run live SPTS diagnostics self-test",
@@ -46902,11 +47433,11 @@ local function buildDiagnosticsSubTab(ctx, box)
         end,
     })
 
-    box:AddButton({
-        Text = "Verify v8.3.0",
-        Tooltip = "Run automated non-destructive v8.3.0 verification probe (~8s)",
+    hub:addPairedButtons(box, {
+        Text = "Verify v8.3.1",
+        Tooltip = "Run automated non-destructive v8.3.1 verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.3.0", "Running automated v8.3.0 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.3.1", "Running automated v8.3.1 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -46929,15 +47460,13 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.3.0", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.3.1", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.3.0", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.3.1", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
-    })
-
-    box:AddButton({
+    }, {
         Text = "Full Audit Probe",
         Tooltip = "Run read-only live audit probe (~3.5s) and save GenesisHub/diagnostics/spts_audit_probe.json",
         Func = function()
@@ -46974,11 +47503,17 @@ function TabSystem.build(ctx)
     local tab = hub:addTab("System", "cpu")
     ctx.systemTab = tab
 
+    Theme.safeSection(hub, Watcher, "System/HealthConsole", function()
+        buildHealthConsoleBox(ctx, tab)
+    end)
     Theme.safeSection(hub, Watcher, "System/PerfAfk", function()
         buildPerfAfkBox(ctx, tab)
     end)
+    Theme.safeSection(hub, Watcher, "System/LatencyProfiler", function()
+        buildLatencyProfilerBox(ctx, tab)
+    end)
 
-    local diagBox = hub:addRightGroupbox(tab, "Diagnostics & Memory", "terminal")
+    local diagBox = hub:addRightGroupbox(tab, "Diagnostics & Watchdog", "terminal")
 
     Theme.safeSection(hub, Watcher, "System/Debug", function()
         buildDiagnosticsSubTab(ctx, diagBox)
@@ -46988,6 +47523,20 @@ end
 function TabSystem.refresh(ctx, now, lastRefreshAt)
     if (now - (lastRefreshAt["sysTier2"] or 0)) >= 2.0 then
         lastRefreshAt["sysTier2"] = now
+        updateWatchdogCard(ctx)
+        if ctx.sysKpiGrid and type(ctx.sysKpiGrid.setCells) == "function" then
+            local okKpi, cells = pcall(Telemetry.getSystemKpiCells)
+            if okKpi and type(cells) == "table" then
+                pcall(ctx.sysKpiGrid.setCells, ctx.sysKpiGrid, cells)
+            end
+        end
+        updateSysPerfChart(ctx)
+        if ctx.sysBucketTable and type(ctx.sysBucketTable.setRows) == "function" then
+            local okB, rows = pcall(Telemetry.getLoopLatencyRows, 6)
+            if okB and type(rows) == "table" then
+                pcall(ctx.sysBucketTable.setRows, ctx.sysBucketTable, rows)
+            end
+        end
         if ctx.dashSystemLabel and Theme.isLabelVisible(ctx.dashSystemLabel) then
             local ok, txt = pcall(TabSystem.formatSystemRichText)
             if ok and type(txt) == "string" then
@@ -47016,6 +47565,7 @@ local Watcher = require("watcher")
 local QuestService = require("services/quest_service")
 local TrainService = require("services/train_service")
 local Theme = require("ui/theme")
+local Telemetry = require("ui/telemetry")
 
 -- --- Module ---
 local TabTraining = {}
@@ -47424,11 +47974,190 @@ local function buildWeightsChainsSubTab(ctx, box)
     end
 end
 
+-- --- Flight Deck Helpers ---
+local function syncToggleKey(hub, key, val)
+    local flag = val == true
+    Config.set(key, flag)
+    local tog = hub and hub.Toggles and hub.Toggles[key]
+    if tog and type(tog.SetValue) == "function" then
+        pcall(tog.SetValue, tog, flag)
+    end
+end
+
+local function updateTrainingHero(ctx)
+    if not ctx or not ctx.trainHeroCard then
+        return
+    end
+    local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+    local shortZone = Telemetry.shortenZoneLabel(State.currentZone)
+    local liveSec = tonumber(State.getRollingRatePerSec(stat)) or 0
+    local rateHr = (Theme.isFiniteNum(liveSec) and liveSec > 0) and (liveSec * 3600) or 0
+    local rawHp = tonumber(State.getHpPercent())
+    local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+    local hpCol = hpPct >= 60 and Theme.GREEN or (hpPct >= 30 and Theme.GOLD or Theme.RED)
+
+    local tag, stState, accent = "IDLE", "idle", "muted"
+    if State.isDumbbellMobSync == true then
+        tag, stState, accent = "SYNC", "blitz", "blitz"
+    elseif Config.get("tr_enabled") == true then
+        local btMode = tostring(Config.get("tr_bt_mode") or "")
+        if stat == "BT" and string.find(btMode, "Death", 1, true) then
+            tag, stState, accent = "DEATH-TRAIN", "gold", "gold"
+        else
+            tag, stState, accent = "ACTIVE", "active", "active"
+        end
+    end
+    local metrics = string.format(
+        "Zone: %s | Rate: +%s/hr\n<font color=\"%s\">HP %d%%</font> | Mode: %s",
+        Theme.escapeRichText(shortZone),
+        State.formatNumber(rateHr),
+        hpCol,
+        hpPct,
+        Theme.escapeRichText(tostring(Config.get("tr_mode") or "Quest Priority Auto"))
+    )
+    pcall(function()
+        ctx.trainHeroCard:setTitle("Training " .. stat)
+        ctx.trainHeroCard:setStatus(tag, stState)
+        ctx.trainHeroCard:setAccent(accent)
+        ctx.trainHeroCard:setMetrics(metrics)
+    end)
+end
+
+local function updateTrainingGoalBar(ctx)
+    if not ctx or not ctx.trainGoalBar then
+        return
+    end
+    local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+    local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
+    local okEta, eta = false, nil
+    if okZp and type(zpEta) == "table" then
+        okEta, eta = true, zpEta
+    else
+        okEta, eta = pcall(QuestService.getActiveTrainingEta, stat)
+    end
+    if okEta and type(eta) == "table" and (tonumber(eta.req) or 0) > 0 then
+        local pct = math.clamp(((tonumber(eta.current) or 0) / tonumber(eta.req)) * 100, 0, 100)
+        local lbl = tostring(eta.questLabel or ("Goal " .. stat))
+        local valTxt = string.format("%.1f%% | ETA %s", pct, tostring(eta.etaShortText or eta.etaText or "?"))
+        pcall(ctx.trainGoalBar.setProgress, ctx.trainGoalBar, pct, lbl, valTxt, "gold")
+        return
+    end
+    local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
+    if okBp and type(bp) == "table" and (tonumber(bp.req) or 0) > 0 then
+        local pct = math.clamp(tonumber(bp.progressPct) or 0, 0, 100)
+        local liveSec = tonumber(State.getRollingRatePerSec(stat)) or 0
+        local rem = math.max(0, (tonumber(bp.req) or 0) - (tonumber(bp.current) or 0))
+        local etaTxt = (Theme.isFiniteNum(liveSec) and liveSec > 0) and State.formatDuration(rem / liveSec) or ("Need " .. State.formatNumber(rem))
+        pcall(ctx.trainGoalBar.setProgress, ctx.trainGoalBar, pct, "Next BP: " .. tostring(bp.label or stat), string.format("%.1f%% | %s", pct, etaTxt), "blitz")
+    else
+        pcall(ctx.trainGoalBar.setProgress, ctx.trainGoalBar, 100, "Training " .. stat, "Max Tier", "active")
+    end
+end
+
+local function updateTrainingChips(ctx)
+    if not ctx or not ctx.trainStatusChips or type(ctx.trainStatusChips.setChips) ~= "function" then
+        return
+    end
+    local hub = ctx.hub
+    local function makeChip(label, key, onText, offText, onCol, extraKey)
+        local isOn = Config.get(key) == true
+        return {
+            label = label,
+            value = isOn and onText or offText,
+            color = isOn and (onCol or "active") or "muted",
+            onTap = function()
+                local nextVal = not (Config.get(key) == true)
+                syncToggleKey(hub, key, nextVal)
+                if extraKey then
+                    local extTog = hub and hub.Toggles and hub.Toggles[extraKey]
+                    if extTog and type(extTog.SetValue) == "function" then
+                        pcall(extTog.SetValue, extTog, nextVal)
+                    end
+                end
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Training", label .. ": " .. (nextVal and onText or offText), 2, "zap")
+                end
+            end,
+        }
+    end
+    pcall(ctx.trainStatusChips.setChips, ctx.trainStatusChips, {
+        makeChip("TRAIN", "tr_enabled", "ON", "OFF", "active", "dash_tr_enabled"),
+        makeChip("DB+MOB", "tr_dumbbell_farm_mobs", "ON", "OFF", "blitz"),
+        makeChip("CHAIN", "tr_auto_chain", "ON", "OFF", "gold"),
+        makeChip("WEIGHT", "tr_auto_weight", "ON", "OFF", "info"),
+        makeChip("BT-RET", "tr_bt_hp_retreat", "ON", "OFF", "active"),
+        makeChip("X2-PIV", "tr_weekend_x2_pivot", "ON", "OFF", "gold"),
+    })
+end
+
+local function updateTrainingBreakpointTable(ctx)
+    if not ctx or not ctx.trainBpTable or type(ctx.trainBpTable.setRows) ~= "function" then
+        return
+    end
+    local hub = ctx.hub
+    local ok, rows = pcall(Telemetry.getBreakpointLadderRows, State.activeTrainStat)
+    if not ok or type(rows) ~= "table" then
+        return
+    end
+    for _, r in ipairs(rows) do
+        local statCode = tostring(r.code or r.left or "")
+        if statCode == "FS" or statCode == "BT" or statCode == "PP" then
+            r.onTap = function()
+                Config.set("tr_stat", statCode)
+                local dd = hub and hub.Options and hub.Options.tr_stat
+                if dd and type(dd.SetValue) == "function" then
+                    pcall(dd.SetValue, dd, statCode)
+                end
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Training", "Training Target: " .. statCode .. " (used in Single Stat mode)", 2, "zap")
+                end
+            end
+        end
+    end
+    pcall(ctx.trainBpTable.setRows, ctx.trainBpTable, rows)
+end
+
+local function buildTrainingDecks(ctx, tab)
+    local hub = ctx.hub
+    local deckLeft = hub:addLeftGroupbox(tab, "Training Flight Deck", "activity")
+    ctx.trainHeroCard = hub:addHeroCard(deckLeft, {
+        title = "Training",
+        statusTag = "IDLE",
+        statusState = "idle",
+        accent = "muted",
+        metrics = "Zone: None | Rate: +0/hr",
+    })
+    ctx.trainGoalBar = hub:addProgressBar(deckLeft, {
+        label = "Active Goal",
+        valueText = "0%",
+        progress = 0,
+        state = "gold",
+    })
+    ctx.trainStatusChips = hub:addStatusChips(deckLeft, { maxChips = 6, columns = 3, chipHeight = 24 })
+    updateTrainingHero(ctx)
+    updateTrainingGoalBar(ctx)
+    updateTrainingChips(ctx)
+
+    local deckRight = hub:addRightGroupbox(tab, "Breakpoint & Ladder Deck", "trending-up")
+    ctx.trainKpiGrid = hub:addKpiGrid(deckRight, {})
+    local okKpi, cells = pcall(Telemetry.getTrainingKpiCells)
+    if okKpi and type(cells) == "table" then
+        pcall(ctx.trainKpiGrid.setCells, ctx.trainKpiGrid, cells)
+    end
+    hub:addSectionHeader(deckRight, "NEXT BREAKPOINTS (TAP STAT)")
+    ctx.trainBpTable = hub:addMetricTable(deckRight, { maxRows = 3, rowHeight = 28, showBars = true })
+    updateTrainingBreakpointTable(ctx)
+end
+
 -- --- Public API ---
 function TabTraining.build(ctx)
     local hub = ctx.hub
     local tab = hub:addTab("Training", "zap")
     ctx.trainingTab = tab
+
+    Theme.safeSection(hub, Watcher, "Training/FlightDeck", function()
+        buildTrainingDecks(ctx, tab)
+    end)
 
     local leftTabbox = hub:addLeftTabbox(tab, "Training")
     local pilotBox = (leftTabbox and leftTabbox:AddTab("Pilot")) or hub:addLeftGroupbox(tab, "Pilot", "zap")
@@ -47463,6 +48192,17 @@ function TabTraining.refresh(ctx, now, lastRefreshAt)
     end
     lastRefreshAt["trainTier2"] = now
 
+    updateTrainingHero(ctx)
+    updateTrainingGoalBar(ctx)
+    updateTrainingChips(ctx)
+    if ctx.trainKpiGrid and type(ctx.trainKpiGrid.setCells) == "function" then
+        local okKpi, cells = pcall(Telemetry.getTrainingKpiCells)
+        if okKpi and type(cells) == "table" then
+            pcall(ctx.trainKpiGrid.setCells, ctx.trainKpiGrid, cells)
+        end
+    end
+    updateTrainingBreakpointTable(ctx)
+
     if ctx.trainEtaLabel and Theme.isLabelVisible(ctx.trainEtaLabel) then
         local ok, txt = pcall(TabTraining.formatQuestEtaLine)
         if ok and type(txt) == "string" then
@@ -47496,12 +48236,19 @@ end
 
 -- ================= MODULE: ui/telemetry =================
 __modules["ui/telemetry"] = function(require)
+-- --- Services ---
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+
 -- --- Modules ---
 local Config = require("config")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
+local CombatService = require("services/combat_service")
 local GearService = require("services/gear_service")
+local KillLogService = require("services/killlog_service")
+local PerfService = require("services/perf_service")
 local QuestService = require("services/quest_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
@@ -48024,6 +48771,762 @@ function Telemetry.resolveAlertBanner(snap)
         title = "",
         text = "",
     }
+end
+
+-- --- Training Tab Telemetry ---
+function Telemetry.getTrainingKpiCells()
+    local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+    local liveSec = tonumber(State.getRollingRatePerSec(stat)) or 0
+    local rateHr = (Theme.isFiniteNum(liveSec) and liveSec > 0) and (liveSec * 3600) or 0
+    local statCol = STAT_COLORS[stat] or "active"
+
+    local okBt, btTel = pcall(TrainService.getBtLadderTelemetry)
+    local btState = "SAFE"
+    local btRatio = 0
+    if okBt and type(btTel) == "table" then
+        btState = tostring(btTel.overclockState or btTel.btMode or "SAFE")
+        btRatio = tonumber(btTel.hpBtRatio) or 0
+    end
+    local btCol = (btState == "OFF") and "muted"
+        or ((btState == "SAFE" or btState == "ACTIVE") and "active" or "gold")
+
+    local okCd, cdText = pcall(TrainService.getChainDumbbellStatus)
+    local dbNum = "0"
+    local chNum = "0"
+    if okCd and type(cdText) == "string" then
+        dbNum = string.match(cdText, "Dumbbell:%s*#(%d+)") or "0"
+        chNum = string.match(cdText, "Live Chain:%s*#(%d+)") or "0"
+    end
+    local eqW, ws, jp = 0, 16, 50
+    local okMv, wVal, wsVal, jpVal = pcall(State.getServerMovementStats)
+    if okMv then
+        eqW = math.floor(tonumber(wVal) or 0)
+        ws = math.floor(tonumber(wsVal) or 16)
+        jp = math.floor(tonumber(jpVal) or 50)
+    end
+
+    local okZp, zp = pcall(TrainService.getActiveZonePushInfo)
+    local zpVal = "Standby"
+    local zpSub = (Config.get("tr_auto_push_next_zone") == true) and "Armed" or "OFF"
+    local zpCol = "muted"
+    if okZp and type(zp) == "table" and zp.stat then
+        zpVal = string.format("Z%s %d%%", tostring(zp.zoneId or "?"), tonumber(zp.pct) or 0)
+        zpSub = "Push " .. tostring(zp.stat)
+        zpCol = "blitz"
+    end
+
+    return {
+        {
+            label = "ACTIVE STAT",
+            value = stat,
+            sub = rateHr > 0 and ("+" .. State.formatNumber(rateHr) .. "/hr") or "Idle",
+            color = statCol,
+        },
+        {
+            label = "BT LADDER",
+            value = btState,
+            sub = string.format("HP/BT %.2fx", btRatio),
+            color = btCol,
+        },
+        {
+            label = "LOADOUT",
+            value = string.format("DB#%s / C#%s / W#%d", dbNum, chNum, eqW),
+            sub = string.format("WS %d | JP %d", ws, jp),
+            color = "info",
+        },
+        {
+            label = "ZONE PUSH",
+            value = zpVal,
+            sub = zpSub,
+            color = zpCol,
+        },
+    }
+end
+
+function Telemetry.getBreakpointLadderRows(activeStat)
+    local act = tostring(activeStat or State.activeTrainStat or "")
+    local rows = {}
+    for _, stat in ipairs({ "FS", "BT", "PP" }) do
+        local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
+        local isAct = (stat == act)
+        if okBp and type(bp) == "table" and (tonumber(bp.req) or 0) > 0 then
+            local cur = tonumber(bp.current) or 0
+            local req = tonumber(bp.req) or 0
+            local pct = math.clamp(tonumber(bp.progressPct) or 0, 0, 100)
+            local jumpMult = tonumber(bp.jumpMult) or 1
+            local rem = math.max(0, req - cur)
+            local liveSec = tonumber(State.getRollingRatePerSec(stat)) or 0
+            local rightTxt
+            if Theme.isFiniteNum(liveSec) and liveSec > 0 then
+                rightTxt = string.format("x%s | %s", State.formatNumber(jumpMult), State.formatDuration(rem / liveSec))
+            else
+                rightTxt = string.format("x%s | Need %s", State.formatNumber(jumpMult), State.formatNumber(rem))
+            end
+            table.insert(rows, {
+                code = stat,
+                left = stat,
+                mid = tostring(bp.label or "Next Tier"),
+                right = rightTxt,
+                sub = string.format("%s / %s", State.formatNumber(cur), State.formatNumber(req)),
+                pct = pct,
+                active = isAct,
+                color = isAct and "gold" or (STAT_COLORS[stat] or "muted"),
+            })
+        else
+            table.insert(rows, {
+                code = stat,
+                left = stat,
+                mid = "Max Tier",
+                right = "MAX",
+                sub = "All unlocked",
+                pct = 100,
+                active = isAct,
+                color = "active",
+            })
+        end
+    end
+    return rows
+end
+
+-- --- Combat Tab Telemetry ---
+function Telemetry.getCombatKpiCells()
+    local gains = State.getSessionGains() or {}
+    local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
+    local killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
+    local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
+    local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
+    local shortZone = Telemetry.shortenZoneLabel(State.currentZone)
+
+    local okSnip, ss = pcall(CombatService.getSniperStats)
+    local pairVal = "None"
+    local perchSub = "PRI | Pre:0"
+    local perchCol = "muted"
+    if okSnip and type(ss) == "table" then
+        if ss.dualPerchPair and tostring(ss.dualPerchPair) ~= "" then
+            pairVal = tostring(ss.dualPerchPair)
+            perchCol = "blitz"
+        end
+        perchSub = string.format(
+            "%s | Pre:%d",
+            (ss.dualPerchMidpoint == true) and "MID" or "PRI",
+            tonumber(ss.preWarpCount) or 0
+        )
+    end
+
+    local okSafe, readyTxt = pcall(CombatService.getNextLockedZoneReadiness)
+    local safeVal = "SYNC"
+    local safeSub = "Loading"
+    local safeCol = "muted"
+    if okSafe and type(readyTxt) == "string" then
+        if string.find(readyTxt, "All Monster Zones Safe", 1, true) then
+            safeVal = "ALL SAFE"
+            safeSub = "All Tankable"
+            safeCol = "active"
+        elseif string.find(readyTxt, "Loading", 1, true) then
+            safeVal = "SYNC"
+            safeSub = "Loading zones"
+            safeCol = "muted"
+        else
+            local zid = string.match(readyTxt, "Zone (%d+)") or "?"
+            local tPct = tonumber(string.match(readyTxt, "Tank (%d+)%%")) or 0
+            local dPct = tonumber(string.match(readyTxt, "DPS (%d+)%%")) or 0
+            safeVal = "Z" .. zid .. " LOCK"
+            safeSub = string.format("T:%d%% D:%d%%", tPct, dPct)
+            safeCol = (math.min(tPct, dPct) >= 85) and "gold" or "danger"
+        end
+    end
+
+    return {
+        {
+            label = "KILL RATE",
+            value = State.formatNumber(killHr) .. "/hr",
+            sub = string.format("%d total", tonumber(State.mobKills) or 0),
+            color = "blitz",
+        },
+        {
+            label = "SHARD YIELD",
+            value = "+" .. State.formatNumber(shardHr) .. "/hr",
+            sub = shortZone,
+            color = "gold",
+        },
+        {
+            label = "DUAL PERCH",
+            value = pairVal,
+            sub = perchSub,
+            color = perchCol,
+        },
+        {
+            label = "ZONE SAFETY",
+            value = safeVal,
+            sub = safeSub,
+            color = safeCol,
+        },
+    }
+end
+
+function Telemetry.getBlitzYieldRows(maxRows)
+    local limit = tonumber(maxRows) or 6
+    local okSum, summary = pcall(CombatService.getBlitzYieldSummary)
+    local okZones, zones = pcall(Registry.getMonsterZones)
+    local zoneMap = {}
+    if okZones and type(zones) == "table" then
+        for _, z in ipairs(zones) do
+            if type(z) == "table" and z.id ~= nil then
+                zoneMap[z.id] = z
+            end
+        end
+    end
+    local items = {}
+    if okSum and type(summary) == "table" then
+        for _, entry in ipairs(summary) do
+            if type(entry) == "table" then
+                table.insert(items, entry)
+            end
+        end
+    end
+    if #items == 0 then
+        return {
+            {
+                left = "NO SAMPLES",
+                mid = "Run Shard Blitz",
+                right = "--/h",
+                sub = "0 samples",
+                pct = 0,
+                color = "muted",
+            },
+        }
+    end
+    table.sort(items, function(a, b)
+        return (tonumber(a.shardsPerHr) or 0) > (tonumber(b.shardsPerHr) or 0)
+    end)
+    local topYield = math.max(1, tonumber(items[1].shardsPerHr) or 1)
+    local rows = {}
+    for i = 1, math.min(limit, #items) do
+        local e = items[i]
+        local z = zoneMap[e.zoneId]
+        local rawName = z and tostring(z.monsterName or z.name or "") or ""
+        local shortName = Telemetry.shortenZoneLabel(rawName)
+        if shortName == "None" then
+            shortName = "Zone " .. tostring(e.zoneId)
+        end
+        if #shortName > 12 then
+            shortName = string.sub(shortName, 1, 12)
+        end
+        local yield = tonumber(e.shardsPerHr) or 0
+        local waveTxt = e.waveRespawnSec and string.format("%.1fs wave", tonumber(e.waveRespawnSec)) or "-- wave"
+        table.insert(rows, {
+            left = "Z" .. tostring(e.zoneId) .. " " .. shortName,
+            mid = waveTxt,
+            right = State.formatNumber(yield) .. "/h",
+            sub = string.format("%d samples", tonumber(e.samples) or 0),
+            pct = math.clamp((yield / topYield) * 100, 0, 100),
+            color = (i <= 2 and "blitz") or (yield > 0 and "gold") or "muted",
+        })
+    end
+    return rows
+end
+
+function Telemetry.getZoneSafetyRows(maxRows)
+    local limit = tonumber(maxRows) or 6
+    local okZones, zones = pcall(Registry.getMonsterZones)
+    if not okZones or type(zones) ~= "table" or #zones == 0 then
+        return {
+            {
+                left = "ZONES",
+                mid = "Loading...",
+                right = "SYNC",
+                pct = 0,
+                color = "muted",
+            },
+        }
+    end
+    local bt = math.max(1, tonumber(State.getStat("BT")) or 0)
+    local fs = math.max(1, tonumber(State.getStat("FS")) or 0)
+    local pp = math.max(1, tonumber(State.getStat("PP")) or 0)
+
+    local prioritized = {}
+    local others = {}
+    for _, z in ipairs(zones) do
+        if type(z) == "table" and z.id ~= nil then
+            local zid = tonumber(z.id) or 0
+            if (zid >= 6 and zid <= 10) or zid >= 100 or z.isEventZone == true then
+                table.insert(prioritized, z)
+            else
+                table.insert(others, z)
+            end
+        end
+    end
+    table.sort(prioritized, function(a, b)
+        return (tonumber(a.id) or 0) > (tonumber(b.id) or 0)
+    end)
+    table.sort(others, function(a, b)
+        return (tonumber(a.id) or 0) > (tonumber(b.id) or 0)
+    end)
+    local picked = {}
+    for _, z in ipairs(prioritized) do
+        if #picked < limit then
+            table.insert(picked, z)
+        end
+    end
+    for _, z in ipairs(others) do
+        if #picked < limit then
+            table.insert(picked, z)
+        end
+    end
+
+    local rows = {}
+    for _, z in ipairs(picked) do
+        local okSafe, isSafe = pcall(CombatService.isZoneSafe, z)
+        local safeFlag = okSafe and isSafe == true
+        local zoneFs = tonumber(z.fs) or 0
+        local zoneBt = (tonumber(z.bt) or 0) > 0 and tonumber(z.bt) or (tonumber(z.tp) or 0)
+        local zonePp = tonumber(z.pp) or 0
+        local btRatio = (zoneFs > 0) and (bt / zoneFs) or ((zoneBt > 0) and (bt / zoneBt) or 10)
+        local ppRatio = (zonePp > 0) and (pp / zonePp) or ((zoneBt > 0) and (fs / zoneBt) or 10)
+        local shortName = Telemetry.shortenZoneLabel(tostring(z.monsterName or z.name or ("Zone " .. tostring(z.id))))
+        if #shortName > 11 then
+            shortName = string.sub(shortName, 1, 11)
+        end
+        local rightTxt = "LOCKED"
+        local col = "danger"
+        local pct = math.clamp(math.floor(math.min(btRatio, ppRatio) * 100), 5, 95)
+        if safeFlag then
+            rightTxt = "SAFE"
+            col = "active"
+            pct = 100
+        elseif ppRatio >= 1.0 or (zoneBt > 0 and fs > zoneBt) then
+            rightTxt = "SNIPER"
+            col = "gold"
+            pct = math.clamp(math.floor(math.min(95, (btRatio / 10) * 55 + 35)), 25, 95)
+        end
+        table.insert(rows, {
+            left = "Z" .. tostring(z.id) .. " " .. shortName,
+            mid = string.format("BT %sx | PP %sx", State.formatNumber(btRatio), State.formatNumber(ppRatio)),
+            right = rightTxt,
+            pct = pct,
+            color = col,
+        })
+    end
+    return rows
+end
+
+-- --- Survival Tab Telemetry ---
+function Telemetry.getSurvivalKpiCells()
+    local dk = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or {}
+    local dkState = tostring(dk.state or "UNTRACKED")
+    local dkCol = "muted"
+    if dk.locked == true then
+        dkCol = "danger"
+    elseif dkState == "WARNING" then
+        dkCol = "gold"
+    elseif dkState == "ARMED" then
+        dkCol = "active"
+    end
+
+    local pDodge = tonumber(State.proxDodgeCount) or 0
+    local uDodge = tonumber(State.uiDodgeCount) or 0
+    local mDodge = tonumber(State.mobDodgeCount) or 0
+    local totDodge = pDodge + uDodge + mDodge
+
+    local deaths = tonumber(State.deaths) or 0
+    local grief = tonumber(State.griefDeaths) or 0
+
+    local plrCount = 0
+    pcall(function()
+        plrCount = #Players:GetPlayers()
+    end)
+    local okPs, psInfo = pcall(TrainService.getPrivateServerInfo, false)
+    local isPriv = okPs and type(psInfo) == "table" and psInfo.isReserved == true
+    local srvType = isPriv and "Private" or "Public"
+
+    return {
+        {
+            label = "DELTA KEY",
+            value = tostring(dk.shortText or "Untracked"),
+            sub = "[" .. dkState .. "]",
+            color = dkCol,
+        },
+        {
+            label = "DODGES",
+            value = tostring(totDodge),
+            sub = string.format("P:%d / U:%d / M:%d", pDodge, uDodge, mDodge),
+            color = totDodge > 0 and "blitz" or "muted",
+        },
+        {
+            label = "DEATHS",
+            value = tostring(deaths),
+            sub = tostring(grief) .. " grief",
+            color = deaths > 0 and "danger" or "active",
+        },
+        {
+            label = "SERVER",
+            value = tostring(plrCount) .. " plrs",
+            sub = srvType,
+            color = isPriv and "active" or "info",
+        },
+    }
+end
+
+function Telemetry.getRecentDefeatRows(maxRows)
+    local limit = tonumber(maxRows) or 4
+    local ok, list = pcall(KillLogService.getRecentDefeats, limit)
+    if not ok or type(list) ~= "table" or #list == 0 then
+        return {
+            {
+                left = "No recent defeats",
+                mid = "Clean",
+                right = "0m",
+                color = "active",
+            },
+        }
+    end
+    local rows = {}
+    for _, r in ipairs(list) do
+        if type(r) == "table" then
+            local lost = tonumber(r.aliveLostMin) or 0
+            local lostTxt = (lost >= 1000) and ("-" .. State.formatNumber(lost) .. "m") or string.format("-%.0fm", lost)
+            local isAfk = r.isAfk == true
+            table.insert(rows, {
+                left = tostring(r.name or r.cause or "Unknown"),
+                mid = string.format("x%d %s", tonumber(r.count) or 0, isAfk and "AFK" or "Live"),
+                right = lostTxt,
+                color = isAfk and "gold" or "danger",
+            })
+        end
+    end
+    if #rows == 0 then
+        return {
+            {
+                left = "No recent defeats",
+                mid = "Clean",
+                right = "0m",
+                color = "active",
+            },
+        }
+    end
+    return rows
+end
+
+-- --- Progression Tab Telemetry ---
+function Telemetry.getProgressionKpiCells()
+    local curNo = tonumber(State.getStat("MainQuestNo")) or 0
+    local okMq, mqTargets = pcall(QuestService.getMainQuestTargets)
+    local mqVal = "#" .. tostring(curNo)
+    local mqSub = "Syncing"
+    local mqCol = "muted"
+    if okMq and type(mqTargets) == "table" and #mqTargets > 0 then
+        local sumPct = 0
+        for _, t in ipairs(mqTargets) do
+            local req = math.max(1, tonumber(t.req) or 1)
+            sumPct = sumPct + math.clamp(((tonumber(t.current) or 0) / req) * 100, 0, 100)
+        end
+        local avgPct = sumPct / #mqTargets
+        mqVal = string.format("#%d", curNo + 1)
+        mqSub = string.format("%.0f%% ready", avgPct)
+        mqCol = avgPct >= 100 and "active" or "gold"
+    else
+        local okQds, qds = pcall(Registry.getQuestDataStatus)
+        if okQds and type(qds) == "table" and qds.questInfoLoaded == true and curNo > 0 then
+            mqVal = string.format("#%d Done", curNo)
+            mqSub = "All Complete"
+            mqCol = "active"
+        end
+    end
+
+    local okSum, pSum = pcall(QuestService.getPeriodicFilterSummary)
+    local promo = "Fallback"
+    local dSkip = 0
+    local wSkip = 0
+    if okSum and type(pSum) == "table" then
+        if type(pSum.promotedDailyKey) == "string" and #pSum.promotedDailyKey > 0 then
+            promo = pSum.promotedDailyKey
+        end
+        dSkip = tonumber(pSum.dailySkipped) or 0
+        wSkip = tonumber(pSum.weeklySkipped) or 0
+    end
+
+    local tokens = tonumber(State.getStat("Tokens")) or 0
+    local tokMin = (type(State.getRankTokenPerMin) == "function" and tonumber(State.getRankTokenPerMin())) or 0
+
+    local tc = (type(State.getTimeCoinInfo) == "function" and State.getTimeCoinInfo()) or {}
+    local coins = tonumber(tc.coins) or 0
+    local x2 = type(tc.x2SkillSpeed) == "table" and tc.x2SkillSpeed or {}
+    local targetPrice = ((tonumber(x2.price) or 0) > 0) and tonumber(x2.price) or 799
+    local tcVal = (x2.owned == true) and "x2 OWNED" or string.format("%s/%s", State.formatNumber(coins), State.formatNumber(targetPrice))
+    local tcCol = (x2.owned == true) and "active" or ((coins >= targetPrice) and "blitz" or "info")
+
+    return {
+        {
+            label = "MAIN QUEST",
+            value = mqVal,
+            sub = mqSub,
+            color = mqCol,
+        },
+        {
+            label = "PERIODIC",
+            value = promo,
+            sub = string.format("D:%d W:%d skip", dSkip, wSkip),
+            color = (promo ~= "Fallback") and "active" or "gold",
+        },
+        {
+            label = "TOKENS",
+            value = State.formatNumber(tokens),
+            sub = tokMin > 0 and ("+" .. State.formatNumber(tokMin) .. "/m") or "Measuring",
+            color = "gold",
+        },
+        {
+            label = "TIME COINS",
+            value = tcVal,
+            sub = string.format("+%d TC/hr", tonumber(tc.coinsPerHour) or 0),
+            color = tcCol,
+        },
+    }
+end
+
+function Telemetry.getPeriodicQuestRows(maxRows)
+    local limit = tonumber(maxRows) or 6
+    local okSum, pSum = pcall(QuestService.getPeriodicFilterSummary)
+    local promotedKey = (okSum and type(pSum) == "table" and type(pSum.promotedDailyKey) == "string") and pSum.promotedDailyKey or ""
+    local okD, daily = pcall(QuestService.getDailyQuestTargets)
+    local okW, weekly = pcall(QuestService.getWeeklyQuestTargets)
+    local merged = {}
+
+    local function pushList(list, prefix, isDaily)
+        if type(list) ~= "table" then
+            return
+        end
+        for _, q in ipairs(list) do
+            if type(q) == "table" then
+                local qKey = tostring(q.questKey or q.name or "?")
+                local status = "SKIP"
+                local col = "muted"
+                local rank = 4
+                if q.kind == "alive" or q.rateSource == "alive_timer" then
+                    status = "ALIVE"
+                    col = "gold"
+                    rank = 3
+                elseif isDaily and promotedKey ~= "" and qKey == promotedKey then
+                    status = "PROMO"
+                    col = "active"
+                    rank = 1
+                elseif q.met == true then
+                    status = "DONE"
+                    col = "active"
+                    rank = 5
+                elseif q.eligible == true then
+                    status = "ELIG"
+                    col = "active"
+                    rank = 2
+                end
+                local etaSec = tonumber(q.etaSec) or math.huge
+                local rightTxt = (etaSec >= 0 and etaSec < math.huge and Theme.isFiniteNum(etaSec))
+                    and State.formatDuration(etaSec)
+                    or "Inf"
+                local cur = tonumber(q.current) or 0
+                local req = tonumber(q.req) or 0
+                table.insert(merged, {
+                    _rank = rank,
+                    left = prefix .. qKey,
+                    mid = status,
+                    right = rightTxt,
+                    sub = string.format("%s / %s", State.formatNumber(cur), State.formatNumber(req)),
+                    pct = math.clamp(tonumber(q.readinessPct) or 0, 0, 100),
+                    color = col,
+                })
+            end
+        end
+    end
+
+    if okD then
+        pushList(daily, "[D] ", true)
+    end
+    if okW then
+        pushList(weekly, "[W] ", false)
+    end
+    if #merged == 0 then
+        return {
+            {
+                left = "NO QUESTS",
+                mid = "SYNC",
+                right = "--",
+                sub = "Waiting for periodic data",
+                pct = 0,
+                color = "muted",
+            },
+        }
+    end
+    table.sort(merged, function(a, b)
+        if a._rank ~= b._rank then
+            return a._rank < b._rank
+        end
+        return a.pct > b.pct
+    end)
+    local out = {}
+    for i = 1, math.min(limit, #merged) do
+        out[i] = merged[i]
+    end
+    return out
+end
+
+function Telemetry.getMultiplierMatrixRows()
+    local tokens = tonumber(State.getStat("Tokens")) or 0
+    local rows = {}
+    for _, code in ipairs(STAT_CODES) do
+        local okUp, price, nextMulti = pcall(UpgradeService.getUpgradeInfo, code)
+        local p = (okUp and tonumber(price)) or 0
+        local nm = (okUp and tonumber(nextMulti)) or 0
+        local curMulti = tonumber(State.getMultiplier(code)) or 1
+        local affordable = (p > 0 and tokens >= p)
+        local pct = (p > 0) and math.clamp((tokens / p) * 100, 0, 100) or 100
+        table.insert(rows, {
+            code = code,
+            left = code,
+            mid = (p > 0) and string.format("x%s -> x%s", State.formatNumber(curMulti), State.formatNumber(nm)) or string.format("x%s", State.formatNumber(curMulti)),
+            right = (p > 0) and State.formatNumber(p) or "MAX",
+            sub = (p <= 0 and "Max Tier") or (affordable and "READY (Tap to Buy)" or string.format("%.0f%% funded", pct)),
+            pct = pct,
+            color = (p <= 0 or affordable) and "active" or "gold",
+        })
+    end
+    return rows
+end
+
+-- --- System Tab Telemetry ---
+function Telemetry.getSystemKpiCells()
+    local perf = Watcher.getPerfSnapshot() or {}
+    local fps = math.floor(tonumber(perf.fps) or 0)
+    local ram = math.floor(tonumber(perf.ramMB) or 0)
+    local ws = math.floor(tonumber(perf.workspaceChildren) or 0)
+    local elapsedMin = math.max(1 / 60, (os.clock() - (State.startedAt or os.clock())) / 60)
+    local remRate = math.floor((tonumber(State.remoteCount) or 0) / elapsedMin)
+    local hookOk = (State.rejoinHookActive == true)
+    local pStats = PerfService.getStats() or {}
+
+    return {
+        {
+            label = "LIVE FPS",
+            value = tostring(fps) .. " FPS",
+            sub = (fps >= 45 and "Healthy") or (fps >= 25 and "Moderate") or "Low FPS",
+            color = (fps >= 45 and "active") or (fps >= 25 and "gold") or "danger",
+        },
+        {
+            label = "MEMORY",
+            value = tostring(ram) .. " MB",
+            sub = tostring(ws) .. " ws",
+            color = (ram < 1500 and "active") or (ram < 2200 and "gold") or "danger",
+        },
+        {
+            label = "REMOTES",
+            value = tostring(remRate) .. "/m",
+            sub = hookOk and "Hook: OK" or "Hook: FB",
+            color = hookOk and "info" or "gold",
+        },
+        {
+            label = "VFX PURGED",
+            value = tostring(tonumber(pStats.nukedCount) or 0),
+            sub = tostring(tonumber(pStats.staleEffectsPurged) or 0) .. " stale",
+            color = "blitz",
+        },
+    }
+end
+
+function Telemetry.getSystemPerfSeries(metricId)
+    local id = string.upper(tostring(metricId or "FPS"))
+    local perf = Watcher.getPerfSnapshot() or {}
+    local okHist, hist = pcall(Watcher.getTrendHistory)
+    local entries = (okHist and type(hist) == "table") and hist or {}
+    local startIdx = math.max(1, #entries - 13)
+    local series = {}
+
+    if id == "RAM" then
+        local ram = math.floor(tonumber(perf.ramMB) or 0)
+        for i = startIdx, #entries do
+            table.insert(series, math.max(0, tonumber(entries[i].ramMB) or 0))
+        end
+        table.insert(series, ram)
+        return {
+            value = ram,
+            readout = tostring(ram) .. " MB",
+            color = (ram < 1500 and "info") or (ram < 2200 and "gold") or "danger",
+            title = "Memory (MB)",
+            series = series,
+        }
+    end
+    if id == "FX" then
+        local fxCount = 0
+        pcall(function()
+            local fx = Workspace:FindFirstChild("Effects")
+            if fx then
+                fxCount = #fx:GetChildren()
+            end
+        end)
+        for i = startIdx, #entries do
+            table.insert(series, math.max(0, tonumber(entries[i].effectsCount) or 0))
+        end
+        table.insert(series, fxCount)
+        return {
+            value = fxCount,
+            readout = tostring(fxCount) .. " fx",
+            color = (fxCount < 40 and "active") or (fxCount < 120 and "gold") or "danger",
+            title = "Effects Count",
+            series = series,
+        }
+    end
+
+    local fps = math.floor(tonumber(perf.fps) or 0)
+    for i = startIdx, #entries do
+        table.insert(series, math.max(0, tonumber(entries[i].fps) or 0))
+    end
+    table.insert(series, fps)
+    return {
+        value = fps,
+        readout = tostring(fps) .. " FPS",
+        color = (fps >= 45 and "active") or (fps >= 25 and "gold") or "danger",
+        title = "FPS History",
+        series = series,
+    }
+end
+
+function Telemetry.getLoopLatencyRows(maxRows)
+    local limit = tonumber(maxRows) or 6
+    local perf = Watcher.getPerfSnapshot() or {}
+    local buckets = type(perf.buckets) == "table" and perf.buckets or {}
+    local items = {}
+    for name, b in pairs(buckets) do
+        if type(b) == "table" then
+            table.insert(items, {
+                name = tostring(name),
+                avgMs = tonumber(b.avgMs) or 0,
+                maxMs = tonumber(b.maxMs) or 0,
+            })
+        end
+    end
+    if #items == 0 then
+        return {
+            {
+                left = "profiler",
+                mid = "0.00ms avg",
+                right = "0.0ms max",
+                pct = 2,
+                color = "muted",
+            },
+        }
+    end
+    table.sort(items, function(a, b)
+        return a.avgMs > b.avgMs
+    end)
+    local rows = {}
+    for i = 1, math.min(limit, #items) do
+        local it = items[i]
+        table.insert(rows, {
+            left = it.name,
+            mid = string.format("%.2fms avg", it.avgMs),
+            right = string.format("%.1fms max", it.maxMs),
+            pct = math.clamp((it.avgMs / 16.6) * 100, 2, 100),
+            color = (it.avgMs < 2.0 and "active") or (it.avgMs < 8.0 and "gold") or "danger",
+        })
+    end
+    return rows
 end
 
 return Telemetry
@@ -50064,7 +51567,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.0"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.1"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -51314,7 +52817,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.1",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -51365,7 +52868,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.3.0 already running", nil
+        return false, "Verify v8.3.1 already running", nil
     end
     verifyState.running = true
 
@@ -51385,7 +52888,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.1",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -51630,7 +53133,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.3.0: %d/%d passed (%d failed)%s",
+            "Verify v8.3.1: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -51642,7 +53145,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.3.0 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.3.1 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
@@ -52580,7 +54083,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.1",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -53072,7 +54575,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.1",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
