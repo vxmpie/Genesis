@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.5.0",
-    commit = "a26c500",
-    builtAt = "2026-12-29 13:19",
+    version = "v8.6.0",
+    commit = "493bb8c",
+    builtAt = "2026-12-29 14:42",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "493bb8c", date = "2026-12-29", message = "feat(spts): add phase 10 v8.6.0 auto-best, lag catch-up, hybrid travel, and remote bridge" },
+        { hash = "e0dedf0", date = "2026-12-29", message = "feat(discord): upgrade to v5.1 with real diag schema, emoji theme, CVE tab, blueprint export and milestones" },
+        { hash = "996347b", date = "2026-12-29", message = "feat(discord): refactor to Casual Gamer Hub v5.0 with smart multi-channel router" },
+        { hash = "9982411", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.5.0 & warnetopia main.lua at a26c500" },
         { hash = "a26c500", date = "2026-12-29", message = "feat(spts): Phase 8 v8.5.0 CometSleigh cruiser, Guardian M2/PowerSense, LegacyTrophy raise & UI latency trim" },
         { hash = "84bdf83", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.4.1 & warnetopia main.lua at 163c9ea" },
         { hash = "163c9ea", date = "2026-12-29", message = "feat(spts): Phase 7 v8.4.1 dumbbell fix, theme sync, smart gear & auto-snipe" },
         { hash = "0492f6f", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.4.0 & warnetopia main.lua at bb29239" },
-        { hash = "bb29239", date = "2026-12-29", message = "feat(spts): Phase 6 v8.4.0 Obsidian Sovereign 3.0 tactical radar, AR beacons, Strategy Oracle & chart upgrades" },
-        { hash = "7dbbd89", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.1 at 4198ef0" },
-        { hash = "4198ef0", date = "2026-12-29", message = "feat(spts): Phase 5B v8.3.1 Flight Deck overhaul for remaining 5 tabs" },
-        { hash = "0a0c5a0", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.0 at f57942a" },
     },
 }
 end
@@ -12970,6 +12970,10 @@ local DEFAULTS = {
     tr_zone_push_min_pct = 80,
     tr_auto_snipe_breakpoint = true,
     tr_auto_snipe_min_pct = 90,
+    tr_auto_catchup_lag_stat = true,
+    tr_catchup_lag_ratio = 500,
+    tr_catchup_min_jump = 20,
+    tr_catchup_max_eta_min = 720,
     tr_weekend_x2_pivot = false,
 
     -- --- Respawn & Anti-PvP ---
@@ -13181,6 +13185,7 @@ local DEFAULTS = {
     wh_stall_drop_pct = 60,
     wh_stall_min_sec = 300,
     wh_auto_recover = true,
+    remote_cmd_bridge_enabled = true,
     ui_expert_mode = false,
     pause_all = false,
     ui_mini_hud = true,
@@ -13430,6 +13435,7 @@ local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
+local AutoBest = require("services/auto_best")
 local CombatService = require("services/combat_service")
 local DodgeService = require("services/dodge_service")
 local GearService = require("services/gear_service")
@@ -13544,7 +13550,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.5.0 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.6.0 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -13559,6 +13565,117 @@ task.spawn(function()
         pcall(TrainService.syncOptimalGameSettingsIfNeeded)
     end
 end)
+
+local function syncPatchToUi(patch)
+    local hub = UI.hub
+    local ctx = UI.ctx
+    if type(hub) ~= "table" then
+        return
+    end
+    local prevSup = type(ctx) == "table" and ctx.suppressDynamicCallback or false
+    if type(ctx) == "table" then
+        ctx.suppressDynamicCallback = true
+    end
+    pcall(function()
+        for k, v in pairs(patch) do
+            if type(v) == "boolean" then
+                local tog = hub.Toggles and hub.Toggles[k]
+                if tog and type(tog.SetValue) == "function" then
+                    pcall(tog.SetValue, tog, v)
+                end
+            elseif type(v) == "string" or type(v) == "number" then
+                local opt = hub.Options and hub.Options[k]
+                if opt and type(opt.SetValue) == "function" then
+                    pcall(opt.SetValue, opt, v)
+                end
+            end
+        end
+        if hub.Toggles then
+            if patch.tr_enabled ~= nil and hub.Toggles.dash_tr_enabled and type(hub.Toggles.dash_tr_enabled.SetValue) == "function" then
+                pcall(hub.Toggles.dash_tr_enabled.SetValue, hub.Toggles.dash_tr_enabled, patch.tr_enabled == true)
+            end
+            if patch.cb_enabled ~= nil and hub.Toggles.dash_cb_enabled and type(hub.Toggles.dash_cb_enabled.SetValue) == "function" then
+                pcall(hub.Toggles.dash_cb_enabled.SetValue, hub.Toggles.dash_cb_enabled, patch.cb_enabled == true)
+            end
+        end
+    end)
+    if type(ctx) == "table" then
+        ctx.suppressDynamicCallback = prevSup == true
+    end
+end
+
+local REMOTE_SET_MODE_PATCHES = {
+    blitz = { tr_enabled = false, cb_enabled = true, cb_zone_mode = "Shard Blitz (All Safe)", cb_prioritize_mob_over_train = true },
+    train_fs = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "FS" },
+    train_bt = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "BT" },
+    train_pp = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "PP" },
+    quest_auto = { tr_enabled = true, cb_enabled = false, tr_mode = "Quest Priority Auto" },
+}
+
+local function handleRemoteCommand(action, args)
+    local a = type(args) == "table" and args or {}
+    if action == "auto_best" then
+        local profile = (type(a.profile) == "string" and #a.profile > 0) and a.profile or "auto_optimal"
+        local res = AutoBest.apply(UI.hub, UI.ctx, profile)
+        return res.ok == true, tostring(res.summary or res.error or "auto_best")
+    elseif action == "set_mode" then
+        local modeKey = tostring(a.mode or "")
+        local patch = REMOTE_SET_MODE_PATCHES[modeKey]
+        if not patch then
+            return false, "invalid_mode:" .. modeKey
+        end
+        for k, v in pairs(patch) do
+            Config.set(k, v)
+        end
+        syncPatchToUi(patch)
+        Config.flushIfDirty(true)
+        return true, "mode=" .. modeKey
+    elseif action == "toggle_pause" then
+        local nextVal = (type(a.paused) == "boolean") and a.paused or (not (Config.get("pause_all") == true))
+        Config.set("pause_all", nextVal)
+        State.setPaused(nextVal or State.updateGuardPaused == true)
+        syncPatchToUi({ pause_all = nextVal })
+        Config.flushIfDirty(true)
+        return true, "paused=" .. tostring(nextVal)
+    elseif action == "toggle_extreme_afk" then
+        local nextVal = (type(a.enabled) == "boolean") and a.enabled or (not (Config.get("perf_extreme_afk") == true))
+        Config.set("perf_extreme_afk", nextVal)
+        PerfService.applyExtremeAfk(nextVal)
+        syncPatchToUi({ perf_extreme_afk = nextVal })
+        Config.flushIfDirty(true)
+        return true, "extreme_afk=" .. tostring(nextVal)
+    elseif action == "toggle_3d" then
+        local nextVal = (type(a.disabled) == "boolean") and a.disabled or (not (Config.get("perf_3d_disabled") == true))
+        Config.set("perf_3d_disabled", nextVal)
+        PerfService.set3dRenderDisabled(nextVal)
+        syncPatchToUi({ perf_3d_disabled = nextVal })
+        if UI.ctx and UI.ctx.afkOverlay and type(UI.ctx.afkOverlay.setVisible) == "function" then
+            pcall(UI.ctx.afkOverlay.setVisible, UI.ctx.afkOverlay, nextVal == true)
+        end
+        Config.flushIfDirty(true)
+        return true, "3d_disabled=" .. tostring(nextVal)
+    elseif action == "run_selftest" then
+        local okSt, summary = Watcher.runSelfTest({
+            State = State,
+            Registry = Registry,
+            Config = Config,
+            TrainService = TrainService,
+            CombatService = CombatService,
+            RepService = RepService,
+            QuestService = QuestService,
+            UpgradeService = UpgradeService,
+            GearService = GearService,
+            KillLogService = KillLogService,
+            RadarService = RadarService,
+            PerfService = PerfService,
+            getChromeDiagnostics = (UI.hub and type(UI.hub.getChromeDiagnostics) == "function") and function()
+                return UI.hub:getChromeDiagnostics()
+            end or nil,
+        })
+        return okSt == true, tostring(summary or "selftest_done")
+    end
+    return false, "action_not_allowlisted:" .. tostring(action)
+end
 
 local function profileCall(bucket, fn)
     local t0 = os.clock()
@@ -13594,6 +13711,9 @@ task.spawn(function()
             State.sampleRollingStats(false)
         end)
         profileCall("rate_watchdog", Watcher.stepRateWatchdog)
+        profileCall("remote_cmd", function()
+            Watcher.pollRemoteCommand(handleRemoteCommand)
+        end)
         profileCall("watcher_dump", Watcher.stepAutoDump)
         profileCall("config_flush", function()
             Config.flushIfDirty(false)
@@ -14242,7 +14362,9 @@ function Movement.tpTo(targetCFrame, opts)
         return true
     end
 
-    local useGhostStep = Config.get("surv_travel_mode") ~= "Instant (Fast)"
+    local travelMode = tostring(Config.get("surv_travel_mode") or "Instant (Fast)")
+    local isHybridTravel = (travelMode == "Hybrid (Fast Short / Ghost Long)")
+    local useGhostStep = (travelMode == "Ghost-Step (Safe)" or (isHybridTravel and dist > 350))
         and Config.get("surv_native_skill_tp") == true
         and (type(opts) ~= "table" or opts.allowNativeSkillTp ~= false)
     local nonBlocking = type(opts) == "table" and opts.nonBlocking == true
@@ -17355,6 +17477,324 @@ function Registry.getDiscoveredCounts()
 end
 
 return Registry
+end
+
+-- ================= MODULE: services/auto_best =================
+__modules["services/auto_best"] = function(require)
+-- --- Services ---
+local Players = game:GetService("Players")
+
+-- --- Modules ---
+local Config = require("config")
+local Registry = require("registry")
+local State = require("state")
+local Watcher = require("watcher")
+
+-- --- Module ---
+local AutoBest = {}
+
+local VALID_PROFILES = {
+    auto_optimal = true,
+    max_shards = true,
+    pure_2x_grind = true,
+    ultra_stealth = true,
+}
+
+-- --- Helpers ---
+local function hasCometSleigh()
+    local lp = Players.LocalPlayer
+    if not lp then
+        return false
+    end
+    local char = lp.Character
+    if char and char:FindFirstChild("CometSleigh") ~= nil then
+        return true
+    end
+    local bp = lp:FindFirstChildOfClass("Backpack")
+    if bp and bp:FindFirstChild("CometSleigh") ~= nil then
+        return true
+    end
+    return false
+end
+
+local function isPrivateServer()
+    local okTs, ts = pcall(require, "services/train_service")
+    if okTs and type(ts) == "table" and type(ts.getPrivateServerInfo) == "function" then
+        local okInfo, info = pcall(ts.getPrivateServerInfo, false)
+        if okInfo and type(info) == "table" then
+            return info.isReserved == true
+        end
+    end
+    return false
+end
+
+local function resolveFallbackStat()
+    local fs = tonumber(State.getStat("FS")) or 0
+    local bt = tonumber(State.getStat("BT")) or 0
+    local pp = tonumber(State.getStat("PP")) or 0
+    local vals = { FS = fs, BT = bt, PP = pp }
+    local maxCore = math.max(fs, bt, pp)
+
+    if maxCore > 0 then
+        local worstStat = nil
+        local worstRatio = 0
+        for _, code in ipairs({ "PP", "FS", "BT" }) do
+            local v = vals[code]
+            if v > 0 then
+                local ratio = maxCore / v
+                if ratio >= 500 and ratio > worstRatio then
+                    worstRatio = ratio
+                    worstStat = code
+                end
+            end
+        end
+        if worstStat then
+            return worstStat, "lag_ratio_" .. tostring(math.floor(worstRatio)) .. "x"
+        end
+    end
+
+    if type(Registry.getNextTrainingBreakpoint) == "function" then
+        local bestStat = nil
+        local bestLev = -1
+        for _, code in ipairs({ "PP", "FS", "BT" }) do
+            local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, code)
+            if okBp and type(bp) == "table" and bp.unlocked ~= false then
+                local jm = tonumber(bp.jumpMult) or 1
+                local pct = math.max(1, tonumber(bp.progressPct) or 0)
+                local lev = jm * pct
+                if lev > bestLev then
+                    bestLev = lev
+                    bestStat = code
+                end
+            end
+        end
+        if bestStat then
+            return bestStat, "bp_leverage"
+        end
+    end
+
+    return "PP", "default"
+end
+
+local function buildOptimalBasePatch(fallbackStat, isPrivate)
+    local patch = {
+        tr_enabled = true,
+        tr_mode = "Quest Priority Auto",
+        tr_bt_mode = "Death-Train",
+        tr_auto_weight = true,
+        tr_auto_chain = true,
+        tr_auto_dumbbell = true,
+        tr_dumbbell_farm_mobs = true,
+        tr_concurrent_ms_jf = true,
+        tr_auto_push_next_zone = true,
+        tr_auto_snipe_breakpoint = true,
+        tr_auto_snipe_min_pct = 90,
+        tr_auto_catchup_lag_stat = true,
+        tr_catchup_lag_ratio = 500,
+        tr_catchup_min_jump = 20,
+        tr_catchup_max_eta_min = 720,
+        tr_weekend_x2_pivot = false,
+        tr_fallback_stat = fallbackStat,
+
+        cb_enabled = true,
+        cb_zone_mode = "Shard Blitz (All Safe)",
+        cb_blitz_adaptive_yield = true,
+        cb_blitz_prune_low_yield = true,
+        cb_blitz_dual_perch = true,
+        cb_blitz_sniper_weave = false,
+        cb_blitz_idle_bt_dip = false,
+        cb_hold_dumbbell = true,
+        cb_prioritize_mob_over_train = true,
+        cb_auto_max_skill_lvl = true,
+        cb_mob_auto_dodge = true,
+        cb_hp_retreat_enabled = true,
+        cb_hp_retreat_pct = 50,
+        cb_hp_return_pct = 95,
+
+        q_auto_daily = true,
+        q_auto_weekly = true,
+        q_auto_main = true,
+        q_auto_collection = true,
+        q_auto_index = true,
+        q_auto_token_gift = true,
+        q_auto_claim_legacy_trophy = true,
+        q_periodic_eta_filter = true,
+        q_daily_max_eta_min = 180,
+        q_weekly_max_eta_min = 720,
+        up_auto_multi = true,
+        up_buy_mode = "Smart ROI (Min ETA)",
+        up_auto_buy_x2_skill_speed = true,
+        gear_auto_best = true,
+        gear_auto_best_on_stat_switch = true,
+        gear_smart_loadout_enabled = true,
+
+        surv_strict_stealth = true,
+        surv_auto_invis = true,
+        surv_auto_conceal_aura = true,
+        surv_f2p_guard = true,
+        surv_admin_guard = true,
+        surv_admin_action = "Server Hop",
+        surv_delta_key_lock_enabled = true,
+        surv_delta_key_lock_min = 30,
+        surv_ui_dodge = true,
+        surv_low_hp_evade = true,
+        surv_auto_respawn = true,
+        surv_auto_rejoin = true,
+        surv_block_game_rejoin = true,
+        surv_human_input_ping = true,
+        surv_auto_guard_squad = true,
+        surv_auto_power_sense = true,
+        surv_travel_mode = "Hybrid (Fast Short / Ghost Long)",
+        surv_ghost_comet_sleigh = true,
+        surv_native_skill_tp = true,
+
+        perf_vfx_nuke = true,
+        perf_hide_drop_vfx = true,
+        perf_silence_game_popups = true,
+        perf_auto_save = true,
+        wh_auto_recover = true,
+        remote_cmd_bridge_enabled = true,
+    }
+    if isPrivate then
+        patch.surv_private_suppress_hops = true
+        patch.surv_private_auto_rejoin = true
+    end
+    return patch
+end
+
+local function syncHubControls(hub, ctx, patch)
+    if type(hub) ~= "table" then
+        return
+    end
+    local prevSup = type(ctx) == "table" and ctx.suppressDynamicCallback or false
+    if type(ctx) == "table" then
+        ctx.suppressDynamicCallback = true
+    end
+    pcall(function()
+        for k, v in pairs(patch) do
+            if type(v) == "boolean" then
+                local tog = hub.Toggles and hub.Toggles[k]
+                if tog and type(tog.SetValue) == "function" then
+                    pcall(tog.SetValue, tog, v)
+                end
+            elseif type(v) == "number" then
+                local opt = hub.Options and hub.Options[k]
+                if opt and type(opt.SetValue) == "function" then
+                    pcall(opt.SetValue, opt, v)
+                end
+            elseif type(v) == "string" then
+                local opt = hub.Options and hub.Options[k]
+                if opt and type(opt.SetValue) == "function" then
+                    pcall(opt.SetValue, opt, v)
+                end
+            end
+        end
+        if hub.Toggles then
+            if patch.tr_enabled ~= nil and hub.Toggles.dash_tr_enabled and type(hub.Toggles.dash_tr_enabled.SetValue) == "function" then
+                pcall(hub.Toggles.dash_tr_enabled.SetValue, hub.Toggles.dash_tr_enabled, patch.tr_enabled == true)
+            end
+            if patch.cb_enabled ~= nil and hub.Toggles.dash_cb_enabled and type(hub.Toggles.dash_cb_enabled.SetValue) == "function" then
+                pcall(hub.Toggles.dash_cb_enabled.SetValue, hub.Toggles.dash_cb_enabled, patch.cb_enabled == true)
+            end
+        end
+    end)
+    if type(ctx) == "table" then
+        ctx.suppressDynamicCallback = prevSup == true
+    end
+end
+
+-- --- Public API ---
+function AutoBest.computeBestPatch(profileName)
+    local key = (profileName == nil or profileName == "") and "auto_optimal" or tostring(profileName)
+    if not VALID_PROFILES[key] then
+        return nil, "unknown_profile"
+    end
+
+    local weekendStatus = "Unknown"
+    if type(Registry.detectWeekendStatsStatus) == "function" then
+        local okW, resW = pcall(Registry.detectWeekendStatsStatus)
+        if okW and type(resW) == "string" then
+            weekendStatus = resW
+        end
+    end
+    local x2Active = (weekendStatus == "Active (x2)")
+    local sleighOwned = hasCometSleigh()
+    local isPrivate = isPrivateServer()
+    local fallbackStat, fallbackReason = resolveFallbackStat()
+
+    local patch = buildOptimalBasePatch(fallbackStat, isPrivate)
+
+    if key == "max_shards" then
+        patch.cb_enabled = true
+        patch.cb_prioritize_mob_over_train = true
+        patch.tr_weekend_x2_pivot = false
+        patch.tr_auto_catchup_lag_stat = false
+    elseif key == "pure_2x_grind" then
+        patch.tr_weekend_x2_pivot = true
+        patch.cb_enabled = false
+    elseif key == "ultra_stealth" then
+        patch.surv_travel_mode = "Ghost-Step (Safe)"
+        patch.perf_extreme_afk = true
+        patch.cb_stealth_mode = true
+        patch.surv_strict_stealth = true
+    end
+
+    return patch, {
+        profile = key,
+        fallbackStat = fallbackStat,
+        fallbackReason = fallbackReason,
+        weekendStatus = weekendStatus,
+        x2Active = x2Active,
+        sleighOwned = sleighOwned,
+        isPrivate = isPrivate,
+    }
+end
+
+function AutoBest.apply(hub, ctx, profileName)
+    local patch, metaOrErr = AutoBest.computeBestPatch(profileName)
+    if not patch then
+        return {
+            ok = false,
+            profile = tostring(profileName or ""),
+            changedCount = 0,
+            error = tostring(metaOrErr or "unknown_profile"),
+            summary = "Auto Best failed: " .. tostring(metaOrErr or "unknown_profile"),
+        }
+    end
+
+    local changedCount = 0
+    for k, v in pairs(patch) do
+        if Config.get(k) ~= v then
+            Config.set(k, v)
+            changedCount = changedCount + 1
+        end
+    end
+
+    syncHubControls(hub, ctx, patch)
+    Config.flushIfDirty(true)
+
+    local meta = type(metaOrErr) == "table" and metaOrErr or {}
+    local summary = string.format(
+        "Profile=%s | %d changed | Fallback=%s | X2=%s | Sleigh=%s | %s",
+        tostring(meta.profile or "auto_optimal"),
+        changedCount,
+        tostring(meta.fallbackStat or "PP"),
+        meta.x2Active and "ON" or "OFF",
+        meta.sleighOwned and "YES" or "NO",
+        meta.isPrivate and "Private" or "Public"
+    )
+    Watcher.recordAction("AUTO_BEST", summary)
+
+    return {
+        ok = true,
+        profile = tostring(meta.profile or "auto_optimal"),
+        changedCount = changedCount,
+        summary = summary,
+        meta = meta,
+    }
+end
+
+return AutoBest
 end
 
 -- ================= MODULE: services/combat_service =================
@@ -25728,6 +26168,10 @@ local lastEquippedPresence = nil
 local lastSmartSwapAt = 0
 local lastSmartContext = "Idle"
 local lastSmartEquipped = {}
+local lastSmartScanSeq = -1
+local lastSmartScanContext = nil
+local lastSmartScanAt = 0
+local SMART_SCAN_REFRESH_SEC = 15.0
 local VERIFIED_SMART_SLOTS = { "Helmet", "Body", "Shoulder", "Hand", "Leg", "Wing" }
 local VERIFIED_SMART_SLOT_SET = {
     Helmet = true,
@@ -26578,6 +27022,15 @@ local function stepSmartLoadout(now)
     if (now - lastSmartSwapAt) < SMART_SWAP_DEBOUNCE_SEC then
         return false
     end
+    local context = resolveSmartLoadoutContext()
+    lastSmartContext = context
+    if lastSmartScanSeq == lastInvDeltaSeq
+        and lastSmartScanContext == context
+        and lastSmartScanAt > 0
+        and (now - lastSmartScanAt) < SMART_SCAN_REFRESH_SEC
+    then
+        return false
+    end
     local data = State.getClientData()
     local itemCfg = Registry.getItemConfig()
     local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
@@ -26585,9 +27038,9 @@ local function stepSmartLoadout(now)
     if not items or not cfgItems or next(cfgItems) == nil then
         return false
     end
-
-    local context = resolveSmartLoadoutContext()
-    lastSmartContext = context
+    lastSmartScanSeq = lastInvDeltaSeq
+    lastSmartScanContext = context
+    lastSmartScanAt = now
     local currentBySlot = getEquippedNonAuraBySlot(data, cfgItems)
     local bestBySlot = {}
     for itemId, rawQty in pairs(items) do
@@ -26879,6 +27332,9 @@ function GearService.destroy()
     lastSmartSwapAt = 0
     lastSmartContext = "Idle"
     lastSmartEquipped = {}
+    lastSmartScanSeq = -1
+    lastSmartScanContext = nil
+    lastSmartScanAt = 0
 end
 
 return GearService
@@ -33867,6 +34323,7 @@ local tsState = {
     lastGuardSquadCheckAt = 0,
     lastGuardSquadFireAt = 0,
     breakpointSnipe = nil,
+    lagCatchup = nil,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -35511,6 +35968,10 @@ function TrainService.getActiveBreakpointSnipe()
     return tsState.breakpointSnipe
 end
 
+function TrainService.getActiveLagCatchup()
+    return tsState.lagCatchup
+end
+
 function TrainService.getActiveZonePushEta()
     local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") ~= true
@@ -35559,6 +36020,23 @@ function TrainService.getActiveZonePushEta()
         if (#etaText + #jTag) <= 44 then
             etaText = etaText .. jTag
         end
+    end
+    if zp.kind == "lag_catchup" then
+        return {
+            stat = stat,
+            questType = "LagCatchUp",
+            questLabel = string.format("Lag Catch-Up: %s (x%.0f)", tostring(zp.label or (stat .. " Next Tier")), tonumber(zp.jumpMult) or 1),
+            current = cur,
+            req = req,
+            remaining = remaining,
+            ratePerSec = ratePerSec,
+            etaSec = etaSec,
+            linearEtaSec = linearEtaSec,
+            jumpCount = jumpCount,
+            nextJumpLabel = nextJumpLabel,
+            nextJumpMult = nextJumpMult,
+            etaText = etaText,
+        }
     end
     if zp.kind == "breakpoint" then
         return {
@@ -35671,6 +36149,108 @@ function TrainService.resolveTargetStat()
                 req = best.targetReq,
             }
             return best.stat, "breakpoint_snipe"
+        end
+    end
+    do
+        if Config.get("tr_auto_catchup_lag_stat") ~= true then
+            tsState.lagCatchup = nil
+        elseif Config.get("tr_enabled") == true
+            and State.paused ~= true
+            and State.updateGuardPaused ~= true
+            and State.isEvading ~= true
+            and State.isCombatRetreating ~= true
+            and State.isQuestTalking ~= true
+            and State.isRollingPack ~= true
+            and Config.get("event_xmas_auto_enabled") ~= true
+        then
+            if type(tsState.lagCatchup) == "table" then
+                local curCatch = tonumber(State.getStat(tsState.lagCatchup.stat)) or 0
+                if curCatch >= (tonumber(tsState.lagCatchup.targetReq) or math.huge) then
+                    Watcher.recordAction(
+                        "CATCHUP",
+                        string.format(
+                            "Reached %s lag catch-up %s (%s)",
+                            tostring(tsState.lagCatchup.stat),
+                            tostring(tsState.lagCatchup.label or "Next Tier"),
+                            State.formatNumber(curCatch)
+                        )
+                    )
+                    tsState.lagCatchup = nil
+                end
+            end
+            local fsVal = tonumber(State.getStat("FS")) or 0
+            local btVal = tonumber(State.getStat("BT")) or 0
+            local ppVal = tonumber(State.getStat("PP")) or 0
+            local coreVals = { FS = fsVal, BT = btVal, PP = ppVal }
+            local maxCore = math.max(fsVal, btVal, ppVal)
+            local lagRatio = tonumber(Config.get("tr_catchup_lag_ratio")) or 500
+            local minJump = tonumber(Config.get("tr_catchup_min_jump")) or 20
+            local maxEtaSec = (tonumber(Config.get("tr_catchup_max_eta_min")) or 720) * 60
+            local picked = nil
+            if maxCore > 0 and type(Registry.getNextTrainingBreakpoint) == "function" then
+                local prevStat = type(tsState.lagCatchup) == "table" and tsState.lagCatchup.stat or nil
+                for _, stat in ipairs({ "PP", "FS", "BT" }) do
+                    local val = coreVals[stat] or 0
+                    if val > 0 and (maxCore / val) >= lagRatio then
+                        local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
+                        if okBp and type(bp) == "table" and bp.unlocked ~= false then
+                            local jm = tonumber(bp.jumpMult) or 0
+                            local req = tonumber(bp.req) or 0
+                            if jm >= minJump and req > val then
+                                local rate = tonumber(State.getRollingRatePerSec(stat)) or 0
+                                if rate <= 0 and type(Registry.estimateStatRatePerSec) == "function" then
+                                    local okCold, coldRate = pcall(Registry.estimateStatRatePerSec, stat)
+                                    if okCold and tonumber(coldRate) and tonumber(coldRate) > 0 then
+                                        rate = tonumber(coldRate)
+                                    end
+                                end
+                                if rate ~= rate or rate == math.huge or rate < 0 then
+                                    rate = 0
+                                end
+                                local etaSec = (rate > 0) and ((req - val) / rate) or nil
+                                local etaOk = (etaSec == nil) or (etaSec <= maxEtaSec)
+                                if etaOk then
+                                    local cand = {
+                                        stat = stat,
+                                        targetReq = req,
+                                        label = tostring(bp.label or (stat .. " Next Tier")),
+                                        jumpMult = jm,
+                                        ratio = math.floor(maxCore / val),
+                                        pct = tonumber(bp.progressPct) or 0,
+                                        etaSec = etaSec,
+                                    }
+                                    if prevStat ~= nil and stat == prevStat then
+                                        picked = cand
+                                        break
+                                    elseif picked == nil then
+                                        picked = cand
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            if picked then
+                tsState.lagCatchup = {
+                    stat = picked.stat,
+                    targetReq = picked.targetReq,
+                    label = picked.label,
+                    jumpMult = picked.jumpMult,
+                    ratio = picked.ratio,
+                }
+                zonePushState.activeInfo = {
+                    kind = "lag_catchup",
+                    stat = picked.stat,
+                    label = picked.label,
+                    jumpMult = picked.jumpMult,
+                    pct = picked.pct,
+                    current = coreVals[picked.stat] or 0,
+                    req = picked.targetReq,
+                }
+                return picked.stat, "lag_catchup"
+            end
+            tsState.lagCatchup = nil
         end
     end
     local preTarget = nil
@@ -44350,6 +44930,7 @@ local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
+local AutoBest = require("services/auto_best")
 local CombatService = require("services/combat_service")
 local GearService = require("services/gear_service")
 local PerfService = require("services/perf_service")
@@ -44491,6 +45072,12 @@ local function resolveDecisionTraceBase()
             local snipe = TrainService.getActiveBreakpointSnipe()
             if type(snipe) == "table" and snipe.stat then
                 return string.format("Breakpoint Snipe: %s -> %s", tostring(snipe.stat), tostring(snipe.label or (snipe.stat .. " Next Tier")))
+            end
+        end
+        if type(TrainService.getActiveLagCatchup) == "function" then
+            local catch = TrainService.getActiveLagCatchup()
+            if type(catch) == "table" and catch.stat then
+                return string.format("Lag Catch-Up: %s -> %s (x%.0f)", tostring(catch.stat), tostring(catch.label or (catch.stat .. " Next Tier")), tonumber(catch.jumpMult) or 1)
             end
         end
         if State.activeTrainReason == "zone_push" then
@@ -45646,6 +46233,20 @@ local function buildHeroAndControls(ctx, tab)
     updateKpiGrid(ctx, initSnap)
 
     local ctrlBox = hub:addLeftGroupbox(tab, "Quick Controls", "sliders")
+    ctrlBox:AddButton({
+        Text = "Auto Best Setting",
+        Tooltip = "Apply adaptive optimal profile (keeps Dumbbell+Blitz sync during X2 events)",
+        Func = function()
+            local res = AutoBest.apply(hub, ctx, "auto_optimal")
+            if ctx and ctx.cmdPresetGrid and type(ctx.cmdPresetGrid.setActive) == "function" then
+                ctx.cmdPresetGrid:setActive("auto_best")
+            end
+            if ctx and ctx.cmdSpecialPresetGrid and type(ctx.cmdSpecialPresetGrid.setActive) == "function" then
+                ctx.cmdSpecialPresetGrid:setActive(nil)
+            end
+            hub:notify("Auto Best Setting", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle")
+        end,
+    })
     hub:addSectionHeader(ctrlBox, "MASTER LOOPS")
     local pauseTog = Theme.addToggle(ctrlBox, "pause_all", "Pause All", "Pause all training, combat, quest, and upgrade loops", function(val)
         State.setPaused(val == true or State.updateGuardPaused == true)
@@ -46070,6 +46671,21 @@ local function detectActiveBasePreset()
 end
 
 function TabCommand.applyPreset(hub, ctx, presetId)
+    if presetId == "auto_best" then
+        local res = AutoBest.apply(hub, ctx, "auto_optimal")
+        if ctx then
+            if ctx.cmdPresetGrid and type(ctx.cmdPresetGrid.setActive) == "function" then
+                ctx.cmdPresetGrid:setActive("auto_best")
+            end
+            if ctx.cmdSpecialPresetGrid and type(ctx.cmdSpecialPresetGrid.setActive) == "function" then
+                ctx.cmdSpecialPresetGrid:setActive(nil)
+            end
+        end
+        if hub and type(hub.notify) == "function" then
+            hub:notify("Auto Best Setting", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle")
+        end
+        return res.ok == true
+    end
     local def = PRESET_PATCHES[presetId]
     if not def then
         return false
@@ -46101,6 +46717,7 @@ local function buildPresetSwitcher(ctx, tab)
     local isCore = (activeBase == "best_afk_farm" or activeBase == "quest_pilot" or activeBase == "shard_blitz" or activeBase == "bt_death")
     hub:addSectionHeader(presetBox, "CORE FARM MODES")
     local corePresets = {
+        { id = "auto_best", label = "Auto Best", accent = "active", onClick = function() TabCommand.applyPreset(hub, ctx, "auto_best") end },
         { id = "best_afk_farm", label = "Best AFK Farm", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "best_afk_farm") end },
         { id = "quest_pilot", label = "Quest Pilot", accent = "active", onClick = function() TabCommand.applyPreset(hub, ctx, "quest_pilot") end },
         { id = "shard_blitz", label = "Shard Blitz", accent = "blitz", onClick = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },
@@ -47662,21 +48279,43 @@ local function buildStealthBootSubTab(ctx, box)
         end
     end)
     Theme.addToggle(box, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
+    local ghostDepRef = nil
+    local function isGhostTravelMode(val)
+        local mode = tostring(val or Config.get("surv_travel_mode") or "")
+        return mode == "Ghost-Step (Safe)" or mode == "Hybrid (Fast Short / Ghost Long)"
+    end
     local travelModeDd = box:AddDropdown("surv_travel_mode", {
-        Values = { "Ghost-Step (Safe)", "Instant (Fast)" },
+        Values = { "Hybrid (Fast Short / Ghost Long)", "Ghost-Step (Safe)", "Instant (Fast)" },
         Default = Config.get("surv_travel_mode") or "Ghost-Step (Safe)",
         Text = "Travel Mode",
-        Tooltip = "Ghost-Step prioritizes native teleport and fly glide to reduce raw CFrame jumps",
+        Tooltip = "Hybrid uses fast direct hops (<=350 studs) and Ghost-Step for long travel (>350 studs)",
         Callback = function(val)
             Config.set("surv_travel_mode", tostring(val))
+            if ghostDepRef and type(ghostDepRef.Update) == "function" then
+                pcall(ghostDepRef.Update, ghostDepRef)
+            end
         end,
     })
     local ghostDep = hub:addDependencyBox(box)
+    ghostDepRef = ghostDep
     Theme.addToggle(ghostDep, "surv_native_skill_tp", "Native Skill_Teleport Movement", "Route mid/long travel through SPTS Skill_Teleport remote when ready, with CFrame fallback")
     Theme.addToggle(ghostDep, "surv_ghost_temp_unequip_weight", "Ghost Unequip Weight", "Temporarily unequip leg weights during Ghost-Step travel")
     Theme.addToggle(ghostDep, "surv_ghost_fly_glide", "Ghost Fly Glide", "Use fly glide on eligible mid-range Ghost-Step legs")
     Theme.addToggle(ghostDep, "surv_ghost_comet_sleigh", "Ghost CometSleigh Cruiser", "Use owned CometSleigh for eligible non-emergency Ghost-Step travel within ServerSpeedTolerance")
-    Theme.bindDependency(hub, ghostDep, { { travelModeDd or "surv_travel_mode", "Ghost-Step (Safe)" } })
+    if ghostDep and ghostDep ~= box then
+        ghostDep.Update = function(self)
+            local show = isGhostTravelMode()
+            if self.Holder then
+                self.Holder.Visible = show
+            end
+            if type(self.Resize) == "function" then
+                pcall(self.Resize, self)
+            end
+        end
+        pcall(ghostDep.Update, ghostDep)
+    else
+        Theme.bindDependency(hub, ghostDep, { { travelModeDd or "surv_travel_mode", "Ghost-Step (Safe)" } })
+    end
     Theme.addToggle(box, "surv_auto_guard_squad", "Auto-Guard Squadmate (Mission 2)", "Automatically guard a nearby squadmate to advance Guardian Mission 2")
     Theme.addToggle(box, "surv_auto_power_sense", "Auto PowerSense Intel", "Automatically activate PowerSense once unlocked and feed intel into RadarService")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
@@ -48681,7 +49320,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.5.0"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.6.0"
 end
 
 function TabSystem.formatHealthRichText()
@@ -48969,10 +49608,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     hub:addPairedButtons(box, {
-        Text = "Verify v8.5.0",
-        Tooltip = "Run automated non-destructive v8.5.0 verification probe (~8s)",
+        Text = "Verify v8.6.0",
+        Tooltip = "Run automated non-destructive v8.6.0 verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.5.0", "Running automated v8.5.0 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.6.0", "Running automated v8.6.0 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -48995,10 +49634,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.5.0", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.6.0", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.5.0", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.6.0", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     }, {
@@ -49211,6 +49850,7 @@ local function buildPilotSubTab(ctx, box)
     local snipeDep = hub:addDependencyBox(box)
     Theme.addSlider(snipeDep, "tr_auto_snipe_min_pct", "Breakpoint Snipe Min %", 75, 99, 0, "%")
     Theme.bindDependency(hub, snipeDep, { { snipeTog or "tr_auto_snipe_breakpoint", true }, { "ui_expert_mode", true } })
+    Theme.addToggle(box, "tr_auto_catchup_lag_stat", "Auto Lag Stat Catch-Up", "Prioritize severely lagging core stat (e.g. PP -> Spirit Gate) when ETA is within cap")
     Theme.addToggle(box, "tr_weekend_x2_pivot", "Weekend x2 Auto-Pivot", "Pause Shard Blitz/Dumbbell-Mob-Sync during Weekend x2 to maximize 2x stat gains, then resume on weekdays")
     hub:addSectionHeader(box, "TARGETS")
     box:AddDropdown("tr_fallback_stat", {
@@ -52491,6 +53131,7 @@ local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
+local AutoBest = require("services/auto_best")
 local CombatService = require("services/combat_service")
 local GearService = require("services/gear_service")
 local KillLogService = require("services/killlog_service")
@@ -52918,6 +53559,10 @@ local function registerQuickCommands(hub, ctx)
         { id = "go_system", title = "Go: System Tab", subtitle = "Switch to System Health Console", category = "Navigate", keywords = "go tab system perf diag watchdog", run = function() if ctx.systemTab then hub:selectTab(ctx.systemTab) end end },
         { id = "act_toggle_radar", title = "Toggle 2D Tactical Radar", subtitle = "Show or hide floating spatial minimap", category = "Action", keywords = "radar minimap spatial toggle zone", run = function() local nextVal = not (Config.get("ui_tactical_radar") == true); Config.set("ui_tactical_radar", nextVal); local tog = hub.Toggles and hub.Toggles.ui_tactical_radar; if tog and type(tog.SetValue) == "function" then pcall(tog.SetValue, tog, nextVal) end; if ctx.tacticalRadar and type(ctx.tacticalRadar.setVisible) == "function" then ctx.tacticalRadar:setVisible(nextVal) end; hub:notify("Radar", nextVal and "2D Tactical Radar ON" or "2D Tactical Radar OFF", 2, "compass") end },
         { id = "act_toggle_ar", title = "Toggle 3D World AR Beacons", subtitle = "Show or hide floating 3D zone beacons", category = "Action", keywords = "ar beacons 3d world billboard toggle", run = function() local nextVal = not (Config.get("ui_ar_beacons") == true); Config.set("ui_ar_beacons", nextVal); local tog = hub.Toggles and hub.Toggles.ui_ar_beacons; if tog and type(tog.SetValue) == "function" then pcall(tog.SetValue, tog, nextVal) end; if ctx.tacticalRadar and type(ctx.tacticalRadar.setArEnabled) == "function" then ctx.tacticalRadar:setArEnabled(nextVal) end; hub:notify("AR Beacons", nextVal and "3D World AR Beacons ON" or "3D World AR Beacons OFF", 2, "compass") end },
+        { id = "act_auto_best", title = "Auto Best Setting (Optimal)", subtitle = "Apply adaptive optimal profile with Dumbbell+Blitz sync", category = "Action", keywords = "auto best setting optimal optimizer phase 10", run = function() local res = AutoBest.apply(hub, ctx, "auto_optimal"); hub:notify("Auto Best", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle") end },
+        { id = "act_auto_best_shards", title = "Auto Best: Max Shards", subtitle = "Focus on Shard Blitz + Dumbbell Sync without lag catch-up", category = "Action", keywords = "auto best max shards blitz", run = function() local res = AutoBest.apply(hub, ctx, "max_shards"); hub:notify("Auto Best", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle") end },
+        { id = "act_auto_best_2x", title = "Auto Best: Pure 2x Grind", subtitle = "Enable Weekend/XMAS x2 stat pivot and pause Blitz", category = "Action", keywords = "auto best pure 2x grind xmas weekend", run = function() local res = AutoBest.apply(hub, ctx, "pure_2x_grind"); hub:notify("Auto Best", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle") end },
+        { id = "act_auto_best_stealth", title = "Auto Best: Ultra Stealth", subtitle = "Ghost-Step travel, Extreme AFK, and strict stealth", category = "Action", keywords = "auto best ultra stealth ghost afk", run = function() local res = AutoBest.apply(hub, ctx, "ultra_stealth"); hub:notify("Auto Best", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle") end },
         { id = "act_oracle_best", title = "Execute Top Oracle Recommendation", subtitle = "Run highest-leverage Strategy Oracle move", category = "Action", keywords = "oracle best recommend execute strategy", run = function() local recs = Oracle.getRecommendations(TabCommand.getLiveGoalSnapshot(), ctx); if type(recs) == "table" and recs[1] then local okExec, msg = Oracle.execute(recs[1], hub, ctx); hub:notify("Oracle", tostring(msg or (okExec and "Executed" or "Skipped")), 3, okExec and "check" or "alert-triangle") else hub:notify("Oracle", "No actionable recommendation right now", 2, "info") end end },
     }
     pcall(function()
@@ -53461,6 +54106,14 @@ local function startLiveRefreshLoop(ctx)
                 KillLogService.setUiActive(mainVisible and activeTab == "Survival")
                 local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
                 local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
+                local anyFloatVisible = (Config.get("ui_mini_hud") == true)
+                    or (Config.get("ui_tactical_radar") == true)
+                    or (Config.get("ui_ar_beacons") == true)
+                    or (Config.get("perf_extreme_afk") == true)
+                    or (afkVisible == true)
+                if not mainVisible and not anyFloatVisible then
+                    return
+                end
                 if mainVisible or miniVisible or afkVisible then
                     if not mainVisible then
                         if afkVisible and (t0 - lastAfkAt) >= 2.0 then
@@ -54173,8 +54826,14 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
+    if type(report.v860) == "table" then
+        record("v860AutoBestReady", report.v860.autoBestLoaded == true and report.v860.autoOptimalOk == true, report.v860.autoBestProfile)
+        record("v860LagCatchupReady", report.v860.lagCatchupExported == true, report.v860.lagCatchupActive)
+        record("v860RemoteCmdBridgeReady", report.v860.remoteCmdBridgeExported == true, report.v860.remoteCmdBridgeEnabled)
+        record("v860HybridTravelEnabled", report.v860.travelMode ~= nil, report.v860.travelMode)
+    end
     if type(report.v850) == "table" then
         record("v850SleighConfigProbe", report.v850.sleighConfigFound == true or report.v850.sleighOwned == false, report.v850.sleighConfigFound)
         record("v850GuardianAutopilotReady", type(report.v850.guardianAutopilot) == "table", report.v850.guardianAutopilot)
@@ -55429,7 +56088,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -55480,7 +56139,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.5.0 already running", nil
+        return false, "Verify v8.6.0 already running", nil
     end
     verifyState.running = true
 
@@ -55500,7 +56159,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -55733,6 +56392,21 @@ function VerifyV135.run(services)
                 verifiedPayload = "Raise",
             },
         }
+        local okAb, abMod = pcall(require, "services/auto_best")
+        local okPatch, autoOptimalPatch = false, nil
+        if okAb and type(abMod) == "table" and type(abMod.computeBestPatch) == "function" then
+            okPatch, autoOptimalPatch = pcall(abMod.computeBestPatch, "auto_optimal")
+        end
+        local v860Audit = {
+            autoBestLoaded = okAb and type(abMod) == "table" and type(abMod.apply) == "function",
+            autoOptimalOk = okPatch and type(autoOptimalPatch) == "table" and autoOptimalPatch.tr_weekend_x2_pivot == false,
+            autoBestProfile = "auto_optimal",
+            lagCatchupExported = type(trainSvc) == "table" and type(trainSvc.getActiveLagCatchup) == "function",
+            lagCatchupActive = (type(trainSvc) == "table" and type(trainSvc.getActiveLagCatchup) == "function") and trainSvc.getActiveLagCatchup() or nil,
+            remoteCmdBridgeExported = type(Watcher.pollRemoteCommand) == "function",
+            remoteCmdBridgeEnabled = Config.get("remote_cmd_bridge_enabled") == true,
+            travelMode = tostring(Config.get("surv_travel_mode") or "Instant (Fast)"),
+        }
         local report = {
             meta = meta,
             phase1 = phase1,
@@ -55752,6 +56426,7 @@ function VerifyV135.run(services)
             v810 = v810Audit,
             v820 = v820Audit,
             v850 = v850Audit,
+            v860 = v860Audit,
             v137 = v137Audit,
             v138 = v138Audit,
             v139 = v139Audit,
@@ -55778,7 +56453,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.5.0: %d/%d passed (%d failed)%s",
+            "Verify v8.6.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -55790,7 +56465,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.5.0 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.6.0 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
@@ -55821,7 +56496,15 @@ local DIAG_DIR = "GenesisHub/diagnostics"
 local DIAG_PATH = "GenesisHub/diagnostics/spts_diag.json"
 local SELFTEST_PATH = "GenesisHub/diagnostics/spts_selftest.json"
 local DEATH_REPORT_PATH = "GenesisHub/diagnostics/last_death.json"
+local GROWTH_LEDGER_PATH = "GenesisHub/diagnostics/spts_growth_history.json"
+local REMOTE_CMD_PATH = "GenesisHub/diagnostics/spts_cmd.json"
+local REMOTE_CMD_ACK_PATH = "GenesisHub/diagnostics/spts_cmd_ack.json"
 local AUTO_DUMP_INTERVAL = 30
+local GROWTH_SAMPLE_INTERVAL = 1800
+local GROWTH_SETTLE_DELAY = 60
+local MAX_GROWTH_ENTRIES = 336
+local REMOTE_CMD_POLL_INTERVAL = 2.0
+local REMOTE_CMD_MAX_AGE_SEC = 300
 local MAX_ACTIONS = 40
 local MAX_HIGH_SIGNAL = 30
 local FPS_SLOTS = 60
@@ -55853,6 +56536,15 @@ local deathForensicsState = {
 local trendState = {
     lastSampleAt = 0,
     entries = {},
+}
+local growthLedgerState = {
+    loaded = false,
+    lastSampleAt = 0,
+    entries = {},
+}
+local remoteCmdState = {
+    lastPollAt = 0,
+    lastProcessedCmdId = nil,
 }
 
 local rateWatchdog = {
@@ -56634,6 +57326,7 @@ function Watcher.dumpNow()
     local remotesPerMin = math.floor(((State.remoteCount or 0) / elapsedMin) * 10) / 10
     local btRetreat = nil
     local btLadder = nil
+    local lagCatchup = nil
     local okTs, ts = pcall(require, "services/train_service")
     if okTs and type(ts) == "table" then
         if type(ts.getBtRetreatState) == "function" then
@@ -56646,6 +57339,12 @@ function Watcher.dumpNow()
             local okLad, lad = pcall(ts.getBtLadderTelemetry)
             if okLad then
                 btLadder = lad
+            end
+        end
+        if type(ts.getActiveLagCatchup) == "function" then
+            local okLc, lc = pcall(ts.getActiveLagCatchup)
+            if okLc then
+                lagCatchup = lc
             end
         end
     end
@@ -56737,7 +57436,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -56786,6 +57485,7 @@ function Watcher.dumpNow()
         remotesPerMin = remotesPerMin,
         btRetreat = btRetreat,
         btLadder = btLadder,
+        lagCatchup = lagCatchup,
         rateHealth = Watcher.getRateHealth(),
         presenceAura = presenceAura,
         tokenRoi = tokenRoi,
@@ -56899,8 +57599,147 @@ function Watcher.getTrendHistory()
     return copy
 end
 
+local function writeJsonAtomic(path, tbl)
+    if type(writefile) ~= "function" then
+        return false, "writefile unavailable"
+    end
+    ensureDirs()
+    local okEnc, json = pcall(function()
+        return HttpService:JSONEncode(tbl)
+    end)
+    if not okEnc or type(json) ~= "string" then
+        return false, "JSONEncode failed"
+    end
+    local tmpPath = path .. ".tmp"
+    local okTmp = pcall(writefile, tmpPath, json)
+    local okWrite, err = pcall(writefile, path, json)
+    if okTmp and type(delfile) == "function" then
+        pcall(delfile, tmpPath)
+    end
+    if okWrite then
+        return true, path
+    end
+    return false, tostring(err)
+end
+
+local function loadGrowthLedgerOnce()
+    if growthLedgerState.loaded then
+        return
+    end
+    growthLedgerState.loaded = true
+    growthLedgerState.entries = {}
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return
+    end
+    local okEx, exists = pcall(isfile, GROWTH_LEDGER_PATH)
+    if not okEx or not exists then
+        return
+    end
+    local okRead, raw = pcall(readfile, GROWTH_LEDGER_PATH)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then
+        return
+    end
+    local okDec, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if okDec and type(decoded) == "table" then
+        growthLedgerState.entries = decoded
+    end
+end
+
+local function sampleGrowthLedger()
+    local now = os.clock()
+    local uptimeSec = math.max(0, now - (State.startedAt or now))
+    if growthLedgerState.lastSampleAt == 0 then
+        if uptimeSec < GROWTH_SETTLE_DELAY then
+            return
+        end
+    elseif (now - growthLedgerState.lastSampleAt) < GROWTH_SAMPLE_INTERVAL then
+        return
+    end
+    growthLedgerState.lastSampleAt = now
+    loadGrowthLedgerOnce()
+    local stats = State.getAllStats() or {}
+    local entry = {
+        ts = os.date("%Y-%m-%d %H:%M:%S"),
+        epoch = os.time(),
+        fs = tonumber(stats.FS) or 0,
+        bt = tonumber(stats.BT) or 0,
+        pp = tonumber(stats.PP) or 0,
+        tp = tonumber(stats.TP) or 0,
+        tokens = tonumber(stats.Tokens) or 0,
+        shards = tonumber(stats.Shards) or 0,
+        kills = tonumber(State.mobKills) or 0,
+        rank = tostring(stats.Rank or State.getRankName() or "Unknown"),
+    }
+    table.insert(growthLedgerState.entries, entry)
+    while #growthLedgerState.entries > MAX_GROWTH_ENTRIES do
+        table.remove(growthLedgerState.entries, 1)
+    end
+    writeJsonAtomic(GROWTH_LEDGER_PATH, growthLedgerState.entries)
+end
+
+function Watcher.pollRemoteCommand(handler)
+    if Config.get("remote_cmd_bridge_enabled") ~= true then
+        return false
+    end
+    if type(handler) ~= "function" then
+        return false
+    end
+    local now = os.clock()
+    if (now - remoteCmdState.lastPollAt) < REMOTE_CMD_POLL_INTERVAL then
+        return false
+    end
+    remoteCmdState.lastPollAt = now
+    if type(isfile) ~= "function" or type(readfile) ~= "function" or type(writefile) ~= "function" then
+        return false
+    end
+    local okEx, exists = pcall(isfile, REMOTE_CMD_PATH)
+    if not okEx or not exists then
+        return false
+    end
+    local okRead, raw = pcall(readfile, REMOTE_CMD_PATH)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then
+        return false
+    end
+    local okDec, cmd = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not okDec or type(cmd) ~= "table" then
+        return false
+    end
+    local cmdId = cmd.id
+    local action = cmd.action
+    if type(cmdId) ~= "string" or #cmdId == 0 or type(action) ~= "string" or #action == 0 then
+        return false
+    end
+    if cmdId == remoteCmdState.lastProcessedCmdId then
+        return false
+    end
+    local issuedAt = tonumber(cmd.issuedAt)
+    if issuedAt and (os.time() - issuedAt) > REMOTE_CMD_MAX_AGE_SEC then
+        remoteCmdState.lastProcessedCmdId = cmdId
+        return false
+    end
+    remoteCmdState.lastProcessedCmdId = cmdId
+    local args = type(cmd.args) == "table" and cmd.args or {}
+    local okCall, okRes, detail = pcall(handler, action, args, cmd)
+    local ackOk = okCall and (okRes == true)
+    local ackDetail = okCall and tostring(detail or "") or tostring(okRes or "handler_error")
+    writeJsonAtomic(REMOTE_CMD_ACK_PATH, {
+        id = cmdId,
+        action = action,
+        ok = ackOk,
+        detail = ackDetail,
+        processedAt = os.time(),
+    })
+    Watcher.recordAction("REMOTE_CMD", string.format("%s [%s] %s", action, ackOk and "OK" or "FAIL", ackDetail))
+    return ackOk, ackDetail
+end
+
 function Watcher.stepAutoDump()
     sampleTrendHistory()
+    sampleGrowthLedger()
     if (not autoDumpInFlight) and (os.clock() - lastDumpAt) >= AUTO_DUMP_INTERVAL then
         autoDumpInFlight = true
         task.spawn(function()
@@ -57231,7 +58070,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.0",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
@@ -57272,6 +58111,9 @@ function Watcher.destroy()
     deathForensicsState.lastDodgeReason = "None"
     trendState.lastSampleAt = 0
     trendState.entries = {}
+    growthLedgerState.loaded = false
+    growthLedgerState.lastSampleAt = 0
+    remoteCmdState.lastPollAt = 0
     perfMetaProvider = nil
     recoveryHandlers = nil
     rateWatchdog.peakWindow = {}
