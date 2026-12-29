@@ -186,9 +186,28 @@ function Registry.ensurePopulated()
     end
     local hasQuestInfo = (type(cds) == "table" and type(cds.Quest_INFO) == "table")
         or (type(rc) == "table" and type(rc.Quest_INFO) == "table")
-    if not hasQuestInfo then
+    local hasPeriodicInfo = (type(cds) == "table" and type(cds.DailyandWeekliQuest_INFO) == "table")
+    if not hasPeriodicInfo and cds and cds.FS_Training then
+        State.fireRemote({ "RequestTrainingData" })
+    end
+    if not hasQuestInfo or not hasPeriodicInfo then
         State.fireRemote({ "RequestQuestInfo" })
     end
+end
+
+function Registry.getQuestDataStatus()
+    local cds = Registry.getCDS()
+    local rc = Registry.getRemoteController()
+    local questInfoLoaded = (type(cds) == "table" and type(cds.Quest_INFO) == "table" and next(cds.Quest_INFO) ~= nil)
+        or (type(rc) == "table" and type(rc.Quest_INFO) == "table" and next(rc.Quest_INFO) ~= nil)
+    local periodicInfoLoaded = (type(cds) == "table" and type(cds.DailyandWeekliQuest_INFO) == "table" and next(cds.DailyandWeekliQuest_INFO) ~= nil)
+    local data = State.getClientData()
+    local clientDataLoaded = (type(data) == "table" and type(data.QuestData) == "table")
+    return {
+        questInfoLoaded = questInfoLoaded == true,
+        periodicInfoLoaded = periodicInfoLoaded == true,
+        clientDataLoaded = clientDataLoaded == true,
+    }
 end
 
 function Registry.refresh()

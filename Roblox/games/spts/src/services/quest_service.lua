@@ -92,7 +92,9 @@ local function isMainQuestReady(q)
     local qd = type(data) == "table" and data.QuestData or nil
     local mq = type(qd) == "table" and qd.MainQuest or nil
     if type(mq) == "table" then
-        return mq.No == 0 or mq.Done == true
+        if tonumber(mq.No) == 0 or mq.Done == true then
+            return true
+        end
     end
     local reqs = Registry.parseMainQuestReqs(q)
     if #reqs == 0 then
@@ -852,13 +854,33 @@ end
 
 local function collectPeriodicTargets(questType, dataKey)
     local out = {}
+    local meta = {
+        metadataLoading = false,
+        alivePending = 0,
+        disabledMobPending = 0,
+    }
     local data = State.getClientData()
     local qd = type(data) == "table" and data.QuestData or nil
-    local bag = type(qd) == "table" and qd[dataKey] or nil
+    if type(qd) ~= "table" then
+        meta.metadataLoading = true
+        return out, meta
+    end
+    local bag = qd[dataKey]
     if type(bag) ~= "table" then
-        return out
+        return out, meta
     end
     local info = Registry.getDailyWeeklyInfo()
+    local infoMissing = (type(info) ~= "table" or next(info) == nil)
+    local hasUnclaimed = false
+    for _, entry in pairs(bag) do
+        if type(entry) == "table" and entry.Claim ~= true then
+            hasUnclaimed = true
+            break
+        end
+    end
+    if infoMissing and hasUnclaimed then
+        meta.metadataLoading = true
+    end
     local etaFilter = Config.get("q_periodic_eta_filter") ~= false
     local maxEtaMin = (questType == "Weekly")
         and (tonumber(Config.get("q_weekly_max_eta_min")) or 720)
@@ -867,15 +889,49 @@ local function collectPeriodicTargets(questType, dataKey)
     for qKey, entry in pairs(bag) do
         if type(entry) == "table" and entry.Claim ~= true then
             local keyStr = tostring(qKey)
-            local isMobQuest = string.sub(keyStr, 1, 2) == "MK"
-            local statCode = isMobQuest and nil or extractPeriodicStatCode(qKey)
-            if isMobQuest and allowMob then
+            local isAliveQuest = string.match(keyStr, "^AL%d*$") ~= nil
+            local isMobQuest = (not isAliveQuest) and string.sub(keyStr, 1, 2) == "MK"
+            local statCode = (isMobQuest or isAliveQuest) and nil or extractPeriodicStatCode(qKey)
+            if isAliveQuest then
                 local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
                 local req = tonumber(entry.req or entry.Req or entry.Max or entry.Goal) or 0
                 if req <= 0 then
                     req = findPeriodicReq(info, dataKey, qKey)
                 end
                 if req > 0 then
+                    local met = prog >= req
+                    local remaining = math.max(0, req - prog)
+                    local pct = math.min(100, math.floor((prog / req) * 1000) / 10)
+                    if not met then
+                        meta.alivePending = meta.alivePending + 1
+                    end
+                    table.insert(out, {
+                        questType = questType,
+                        kind = "alive",
+                        questKey = keyStr,
+                        name = string.format("%s (%s)", questType, keyStr),
+                        statCode = nil,
+                        current = prog,
+                        req = req,
+                        remaining = remaining,
+                        etaSec = remaining * 60,
+                        met = met,
+                        inProgress = not met,
+                        eligible = false,
+                        infeasible = false,
+                        rateSource = "alive_timer",
+                        readinessPct = pct,
+                    })
+                elseif infoMissing then
+                    meta.metadataLoading = true
+                end
+            elseif isMobQuest then
+                local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
+                local req = tonumber(entry.req or entry.Req or entry.Max or entry.Goal) or 0
+                if req <= 0 then
+                    req = findPeriodicReq(info, dataKey, qKey)
+                end
+                if allowMob and req > 0 then
                     local met = prog >= req
                     local remaining = math.max(0, req - prog)
                     local estSec = remaining * 2.5
@@ -896,6 +952,10 @@ local function collectPeriodicTargets(questType, dataKey)
                         rateSource = "mob_est",
                         readinessPct = pct,
                     })
+                elseif (not allowMob) and req > 0 and prog < req then
+                    meta.disabledMobPending = meta.disabledMobPending + 1
+                elseif infoMissing and req <= 0 then
+                    meta.metadataLoading = true
                 end
             elseif statCode then
                 local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
@@ -942,6 +1002,8 @@ local function collectPeriodicTargets(questType, dataKey)
                         rateSource = rateSrc,
                         readinessPct = pct,
                     })
+                elseif infoMissing then
+                    meta.metadataLoading = true
                 end
             end
         end
@@ -963,20 +1025,22 @@ local function collectPeriodicTargets(questType, dataKey)
         end
         return a.name < b.name
     end)
-    return out
+    return out, meta
 end
 
 function QuestService.getDailyQuestTargets()
-    return collectPeriodicTargets("Daily", "DailyQuest")
+    local out = collectPeriodicTargets("Daily", "DailyQuest")
+    return out
 end
 
 function QuestService.getWeeklyQuestTargets()
-    return collectPeriodicTargets("Weekly", "WeeklyQuest")
+    local out = collectPeriodicTargets("Weekly", "WeeklyQuest")
+    return out
 end
 
 function QuestService.getPeriodicFilterSummary()
-    local daily = collectPeriodicTargets("Daily", "DailyQuest")
-    local weekly = collectPeriodicTargets("Weekly", "WeeklyQuest")
+    local daily, dailyMeta = collectPeriodicTargets("Daily", "DailyQuest")
+    local weekly, weeklyMeta = collectPeriodicTargets("Weekly", "WeeklyQuest")
     local dailyEligible, dailySkipped = 0, 0
     local weeklyEligible, weeklySkipped = 0, 0
     for _, row in ipairs(daily) do
@@ -997,12 +1061,18 @@ function QuestService.getPeriodicFilterSummary()
             end
         end
     end
+    local alivePending = ((dailyMeta and dailyMeta.alivePending) or 0) + ((weeklyMeta and weeklyMeta.alivePending) or 0)
+    local disabledMobPending = ((dailyMeta and dailyMeta.disabledMobPending) or 0) + ((weeklyMeta and weeklyMeta.disabledMobPending) or 0)
+    local metadataLoading = ((dailyMeta and dailyMeta.metadataLoading) == true) or ((weeklyMeta and weeklyMeta.metadataLoading) == true)
     return {
         dailyEligible = dailyEligible,
         dailySkipped = dailySkipped,
         weeklyEligible = weeklyEligible,
         weeklySkipped = weeklySkipped,
         totalSkipped = dailySkipped + weeklySkipped,
+        alivePending = alivePending,
+        disabledMobPending = disabledMobPending,
+        metadataLoading = metadataLoading,
     }
 end
 
@@ -1118,6 +1188,8 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         tostring(Config.get("q_priority_3") or "Weekly"),
         tostring(Config.get("q_priority_4") or "Special"),
     }
+    local qds = (type(Registry.getQuestDataStatus) == "function") and Registry.getQuestDataStatus() or nil
+    local metadataLoading = type(qds) == "table" and (qds.periodicInfoLoaded ~= true or qds.questInfoLoaded ~= true or qds.clientDataLoaded ~= true)
     local cacheKey = table.concat({
         tostring(filterStat or "*"),
         tostring(skipConcurrentRemoteMsJf == true),
@@ -1127,6 +1199,11 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         tostring(Config.get("tr_fallback_stat") or "PP"),
         tostring(Config.get("event_auto_farm_enabled") == true),
         tostring(Config.get("q_auto_periodic_mob") == true),
+        tostring(Config.get("q_periodic_eta_filter") ~= false),
+        tostring(tonumber(Config.get("q_daily_max_eta_min")) or 120),
+        tostring(tonumber(Config.get("q_weekly_max_eta_min")) or 720),
+        tostring(tonumber(Config.get("event_min_readiness_pct")) or 1),
+        tostring(metadataLoading),
         tostring(State.getStat("MainQuestNo")),
     }, "|")
     if prioritizedCache.key == cacheKey and prioritizedCache.at > 0 and (now - prioritizedCache.at) < 1.0 then
@@ -1196,33 +1273,10 @@ function QuestService.getNextPrioritizedTarget()
     return findPrioritizedTarget(nil, true)
 end
 
-function QuestService.getActiveTrainingEta(activeStat)
-    local target = nil
-    if activeStat ~= nil then
-        target = findPrioritizedTarget(activeStat)
-    end
-    if not target then
-        target = QuestService.getNextPrioritizedTarget()
-    end
-    if not target then
-        return nil
-    end
-    local statCode = target.statCode
-    if not statCode then
-        return {
-            stat = nil,
-            questType = target.questType,
-            questLabel = target.name,
-            current = target.current or 0,
-            req = target.req or 0,
-            remaining = target.remaining or 0,
-            ratePerSec = 0,
-            etaSec = nil,
-            etaShortText = "Mob Kills",
-            etaText = "Mob Kills",
-        }
-    end
-    local remaining = math.max(0, (tonumber(target.req) or 0) - (tonumber(target.current) or 0))
+local function buildStatEtaPayload(statCode, questType, questLabel, current, req, isAbsoluteGoal)
+    local curNum = tonumber(current) or 0
+    local reqNum = tonumber(req) or 0
+    local remaining = math.max(0, reqNum - curNum)
     local ratePerSec = tonumber(State.getRollingRatePerSec(statCode)) or 0
     local rawEstRate = (type(Registry.estimateStatRatePerSec) == "function")
         and Registry.estimateStatRatePerSec(statCode)
@@ -1232,9 +1286,7 @@ function QuestService.getActiveTrainingEta(activeStat)
         ratePerSec = math.max(ratePerSec, estRate)
     end
     local curStatVal = tonumber(State.getStat(statCode)) or 0
-    local isAbsoluteGoal = (target.questType == "Main")
-        or (target.questType == "Special" and target.fromStart ~= true)
-    local absTargetVal = isAbsoluteGoal and (tonumber(target.req) or 0) or (curStatVal + remaining)
+    local absTargetVal = isAbsoluteGoal and reqNum or (curStatVal + remaining)
     local linearEtaSec = (ratePerSec > 0) and (remaining / ratePerSec) or nil
     local etaSec = linearEtaSec
     local jumpCount = 0
@@ -1269,10 +1321,10 @@ function QuestService.getActiveTrainingEta(activeStat)
     end
     return {
         stat = statCode,
-        questType = target.questType,
-        questLabel = target.name,
-        current = target.current or 0,
-        req = target.req or 0,
+        questType = questType,
+        questLabel = questLabel,
+        current = curNum,
+        req = reqNum,
         remaining = remaining,
         absTargetVal = absTargetVal,
         ratePerSec = ratePerSec,
@@ -1284,7 +1336,99 @@ function QuestService.getActiveTrainingEta(activeStat)
         nextJumpReq = nextJumpReq,
         etaShortText = etaShortText,
         etaText = etaText,
+        metadataLoading = false,
     }
+end
+
+local function buildFallbackEta(activeStat)
+    local trMode = tostring(Config.get("tr_mode") or "")
+    if trMode == "Target Queue" then
+        local queue = {
+            { stat = "FS", key = "tr_target_fs" },
+            { stat = "BT", key = "tr_target_bt" },
+            { stat = "PP", key = "tr_target_pp" },
+            { stat = "MS", key = "tr_target_ms" },
+            { stat = "JF", key = "tr_target_jf" },
+        }
+        for _, item in ipairs(queue) do
+            local targetVal = State.parseShorthand(Config.get(item.key))
+            local curVal = tonumber(State.getStat(item.stat)) or 0
+            if targetVal > 0 and curVal < targetVal then
+                return buildStatEtaPayload(item.stat, "TargetQueue", "Target Queue (" .. item.stat .. ")", curVal, targetVal, true)
+            end
+        end
+    end
+    local fallbackStat = activeStat or tostring(Config.get("tr_fallback_stat") or "PP")
+    if fallbackStat and type(Registry.getNextTrainingBreakpoint) == "function" then
+        local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, fallbackStat)
+        if okBp and type(bp) == "table" and (tonumber(bp.req) or 0) > 0 then
+            local bpLabel = (type(bp.label) == "string" and #bp.label > 0) and bp.label or ("Next " .. tostring(fallbackStat) .. " Breakpoint")
+            return buildStatEtaPayload(fallbackStat, "Breakpoint", "Breakpoint: " .. bpLabel, tonumber(bp.current) or State.getStat(fallbackStat), tonumber(bp.req) or 0, true)
+        end
+    end
+    return nil
+end
+
+function QuestService.getActiveTrainingEta(activeStat)
+    local target = nil
+    if activeStat ~= nil then
+        target = findPrioritizedTarget(activeStat, true)
+    end
+    if not target then
+        target = QuestService.getNextPrioritizedTarget()
+    end
+    if not target then
+        local pSum = QuestService.getPeriodicFilterSummary()
+        local qds = (type(Registry.getQuestDataStatus) == "function") and Registry.getQuestDataStatus() or nil
+        local isMetaLoading = (type(pSum) == "table" and pSum.metadataLoading == true)
+            or (type(qds) == "table" and (qds.periodicInfoLoaded ~= true or qds.questInfoLoaded ~= true))
+        if tostring(Config.get("tr_mode") or "") == "Target Queue" then
+            local tqEta = buildFallbackEta(activeStat)
+            if tqEta then
+                return tqEta
+            end
+        end
+        if isMetaLoading then
+            return {
+                stat = nil,
+                questType = "Loading",
+                questLabel = "Loading Quest Data",
+                current = 0,
+                req = 0,
+                remaining = 0,
+                ratePerSec = 0,
+                etaSec = nil,
+                etaShortText = "Loading...",
+                etaText = "Loading Quest Data...",
+                metadataLoading = true,
+            }
+        end
+        local fbEta = buildFallbackEta(activeStat)
+        if fbEta then
+            fbEta.periodicFilter = pSum
+            return fbEta
+        end
+        return nil
+    end
+    local statCode = target.statCode
+    if not statCode then
+        return {
+            stat = nil,
+            questType = target.questType,
+            questLabel = target.name,
+            current = target.current or 0,
+            req = target.req or 0,
+            remaining = target.remaining or 0,
+            ratePerSec = 0,
+            etaSec = (target.kind == "alive") and target.etaSec or nil,
+            etaShortText = (target.kind == "alive" and target.etaSec) and State.formatDuration(target.etaSec) or "Mob Kills",
+            etaText = (target.kind == "alive" and target.etaSec) and ("Alive " .. State.formatDuration(target.etaSec)) or "Mob Kills",
+            metadataLoading = false,
+        }
+    end
+    local isAbsoluteGoal = (target.questType == "Main")
+        or (target.questType == "Special" and target.fromStart ~= true)
+    return buildStatEtaPayload(statCode, target.questType, target.name, target.current, target.req, isAbsoluteGoal)
 end
 
 -- --- Special NPC Interaction ---

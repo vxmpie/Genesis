@@ -1378,7 +1378,7 @@ def test_phase3_1_contracts() -> None:
         and "lastSpecialNpcTalkAt = 0" in destroy_src
         and "lastSpecialClaimAt = 0" in destroy_src
         and claim_special_src.index("lastSpecialClaimAt = now") < claim_special_src.index("Registry.getLiveEventsSnapshot()")
-        and "findPrioritizedTarget(activeStat)" in quest_src
+        and "findPrioritizedTarget(activeStat, true)" in quest_src
         and "Registry.getLiveEventsSnapshot()" in special_txt_src,
     )
 
@@ -3552,9 +3552,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src,
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -4198,10 +4198,10 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
         and "runtimeErrors = {}" in destroy_block
         and "runtimeErrorLastLogAt = {}" in destroy_block
-        and '"v8.2.0"' in build_src
-        and "v8.2.0" in init_src
-        and '"v8.2.0"' in watcher_src
-        and "v8.2.0" in tab_sys_src,
+        and '"v8.2.1"' in build_src
+        and "v8.2.1" in init_src
+        and '"v8.2.1"' in watcher_src
+        and "v8.2.1" in tab_sys_src,
     )
 
 
@@ -4228,7 +4228,7 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
         "v7.0 Wave 1: QuestTalkStartHackCheck & MainQuest strictness (quest_service + gear_service)",
         "local firedOk = false" in fire_sig_block
         and "if (not firedOk) and type(conn.Function)" in fire_sig_block
-        and "return mq.No == 0 or mq.Done == true" in mq_ready_block
+        and "if tonumber(mq.No) == 0 or mq.Done == true then" in mq_ready_block
         and '"EquipWeight_Request", 0' in walk_sath_block
         and "liveFrame.Visible = false" in claim_main_block
         and "hum.WalkSpeed = 16" in claim_main_block
@@ -4610,10 +4610,10 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and "Watcher.getRateHealth()" in sy_ui_src
         and "wh_stall_drop_pct" in sy_ui_src
         and "wh_stall_min_sec" in sy_ui_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in sy_ui_src,
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in sy_ui_src,
     )
 
 
@@ -4683,10 +4683,10 @@ def test_v7_0_1_audit_hotfixes() -> None:
 
     check(
         "v7.0.5 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in sy_ui_src,
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in sy_ui_src,
     )
 
 
@@ -4766,10 +4766,10 @@ def test_v7_0_2_anti_explosion_defense() -> None:
 
     check(
         "v7.0.2 #6: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in sy_ui_src,
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in sy_ui_src,
     )
 
 
@@ -4840,10 +4840,10 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
 
     check(
         "v7.0.3 #5: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in sy_ui_src,
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in sy_ui_src,
     )
 
 
@@ -4955,10 +4955,10 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
 
     check(
         "v7.0.4 #8: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in sy_ui_src,
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in sy_ui_src,
     )
 
 
@@ -5046,10 +5046,10 @@ def test_v7_0_5_parallel_blitz_and_bbgui_fix() -> None:
 
     check(
         "v7.0.5 #4: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in sy_ui_src,
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in sy_ui_src,
     )
 
 
@@ -5385,10 +5385,10 @@ def test_phase5_v1_35_predictive_and_sniper() -> None:
         and "35% Relative Yield Floor + Marginal-Yield Optimizer (>2% net cycle shards/s gain)" in cb_ui_src
         and "combatPhase5 = combatPhase5" in watcher_src
         and "perfStats = perfStats" in watcher_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in sy_ui_src,
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in sy_ui_src,
     )
 
 
@@ -5428,7 +5428,7 @@ def test_verify_v135_harness() -> None:
     check(
         "Verify v1.35: tab_system.lua button runs async via task.spawn",
         'local VerifyV135 = require("verify_v135")' in sy_ui_src
-        and 'Text = "Verify v8.2.0"' in sy_ui_src
+        and 'Text = "Verify v8.2.1"' in sy_ui_src
         and "task.spawn(function()" in sy_ui_src
         and "pcall(VerifyV135.run" in sy_ui_src,
     )
@@ -5496,10 +5496,10 @@ def test_v7_1_1_hotfix_regressions() -> None:
     )
     check(
         "v7.1.1: version bump across build.py, init.lua, watcher.lua, tab_system.lua",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in sy_ui_src,
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in sy_ui_src,
     )
 
 
@@ -5648,7 +5648,7 @@ def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
 
     check(
         "v7.2.0 Phase 3: Verify v7.5.0 button, v720/v730/v740/v750 audit buckets & v7.5.0 version parity",
-        'Text = "Verify v8.2.0"' in tab_sys_src
+        'Text = "Verify v8.2.1"' in tab_sys_src
         and "v720 = collectV720Audit(" in verify_src
         and "v730 = collectV730Audit(" in verify_src
         and "v740 = collectV740Audit(" in verify_src
@@ -5656,11 +5656,11 @@ def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
         and "head9StealthNoFalsePositive" in verify_src
         and "piecewiseEtaValid" in verify_src
         and "clampToWorldBoundsAvailable" in verify_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src,
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src,
     )
 
 
@@ -5706,7 +5706,7 @@ def test_v7_3_0_phase1_power_leaderboard_and_compounding_eta() -> None:
     )
 
     special_targets_block = quest_src.split("function QuestService.getSpecialQuestTargets()", 1)[1].split("local function findPrioritizedTarget(", 1)[0]
-    eta_block = quest_src.split("function QuestService.getActiveTrainingEta(", 1)[1].split("-- --- Special NPC Interaction ---", 1)[0]
+    eta_block = quest_src.split("local function buildStatEtaPayload(", 1)[1].split("-- --- Special NPC Interaction ---", 1)[0]
     check(
         "v7.3.0 Phase 1 QuestService: piecewise ETA handles absolute (Main/Special) & delta (Daily/Weekly/fromStart) goals",
         "fromStart = (g.fromStart == true)" in special_targets_block
@@ -5786,7 +5786,7 @@ def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
 
     check(
         "v7.5.0: Verify v7.5.0, v730/v740/v750 buckets, powerIntelSource fix & version parity",
-        'Text = "Verify v8.2.0"' in tab_sys_src
+        'Text = "Verify v8.2.1"' in tab_sys_src
         and "local function collectV730Audit(" in verify_src
         and "v730 = collectV730Audit(" in verify_src
         and "local function collectV740Audit(" in verify_src
@@ -5794,11 +5794,11 @@ def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
         and "local pwrIntelOk = (pwrSource ~= \"none\") or (lbCacheCount > 0) or (anyOtherPlayerDecoded == true)" in verify_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src,
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src,
     )
 
 
@@ -5878,12 +5878,12 @@ def test_v7_4_0_hyper_cycle_and_ratio_fixes() -> None:
         and "v740 = collectV740Audit(" in verify_src
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src,
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src,
     )
 
 
@@ -5968,7 +5968,7 @@ def test_v7_5_0_proximity_wake_dual_perch_and_hide_armor_intel() -> None:
     # 5. Verify v7.5.0 & version parity
     check(
         "v7.5.0 Release: Verify v7.5.0 button, v750 bucket & version parity",
-        'Text = "Verify v8.2.0"' in tab_sys_src
+        'Text = "Verify v8.2.1"' in tab_sys_src
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
         and "visitedZoneCount" in verify_src
@@ -5976,11 +5976,11 @@ def test_v7_5_0_proximity_wake_dual_perch_and_hide_armor_intel() -> None:
         and "dualPerchUnsupported" in verify_src
         and "leaderboardBoardCounts" in verify_src
         and "VERIFY_V820" in verify_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src,
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src,
     )
 
 
@@ -6065,7 +6065,7 @@ def test_v7_6_0_immortal_zone9_shield_and_tight_blitz() -> None:
     # 5. Verify v7.6.0, v760 audit bucket & version parity
     check(
         "v7.6.0 Release: Verify v7.6.0 button, v760 bucket, immortalShieldZeroDeaths & version parity",
-        'Text = "Verify v8.2.0"' in tab_sys_src
+        'Text = "Verify v8.2.1"' in tab_sys_src
         and "local function collectV760Audit(" in verify_src
         and "v760 = collectV760Audit(" in verify_src
         and "immortalShieldZeroDeaths" in verify_src
@@ -6073,11 +6073,11 @@ def test_v7_6_0_immortal_zone9_shield_and_tight_blitz() -> None:
         and "tightBlitz" in verify_src
         and "armorCalibration" in verify_src
         and "VERIFY_V820" in verify_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src,
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src,
     )
 
 
@@ -6125,18 +6125,18 @@ def test_v7_7_0_apex_zero_death_and_unthrottled_prewarp() -> None:
     # 3. Verify v7.8.0 button, v770 audit bucket & version parity
     check(
         "v7.7.0 Release: Verify v7.8.0 button, v770 bucket & version parity",
-        'Text = "Verify v8.2.0"' in tab_sys_src
+        'Text = "Verify v8.2.1"' in tab_sys_src
         and "local function collectV770Audit(" in verify_src
         and "v770 = collectV770Audit(" in verify_src
         and "zeroDeathShield" in verify_src
         and "hyperBlitz" in verify_src
         and "frostWraithReadiness" in verify_src
         and "VERIFY_V820" in verify_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src,
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src,
     )
 
 
@@ -6191,17 +6191,17 @@ def test_v7_8_0_quad_farm_godmode_and_beam_dodge() -> None:
     # 4. Verify v7.8.0 button, sniperCatalog.zones fix, v780 bucket & version parity
     check(
         "v7.8.0 Release: Verify v7.8.0, sniperCatalog.zones fix, v780 bucket & version parity",
-        'Text = "Verify v8.2.0"' in tab_sys_src
+        'Text = "Verify v8.2.1"' in tab_sys_src
         and 'sniperCatalogCount = (type(catalog) == "table" and type(catalog.zones) == "table") and #catalog.zones or 0' in verify_src
         and "v780 = collectV780Audit(" in verify_src
         and "godmodeShield = {" in verify_src
         and "quadFarm = {" in verify_src
         and "VERIFY_V820" in verify_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src,
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src,
     )
 
 
@@ -6257,7 +6257,7 @@ def test_v7_9_0_sovereign_apex_and_v1590_compat() -> None:
     # 4. Verify v7.9.2 button, v790 audit bucket & version parity
     check(
         "v7.9.2 Release: Verify v7.9.2 button, v790 audit bucket & version parity",
-        'Text = "Verify v8.2.0"' in tab_sys_src
+        'Text = "Verify v8.2.1"' in tab_sys_src
         and "v790 = collectV790Audit(" in verify_src
         and "sovereignShield = {" in verify_src
         and "blitzCycle = {" in verify_src
@@ -6265,11 +6265,11 @@ def test_v7_9_0_sovereign_apex_and_v1590_compat() -> None:
         and "uiDodgeCount =" in verify_src
         and "idleBtDipEnabled =" in verify_src
         and "VERIFY_V820" in verify_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src,
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src,
     )
 
 
@@ -6755,13 +6755,13 @@ def test_v7_9_1_hotfix_contracts() -> None:
         "v7.9.2 Release: zeroDamageMobs safeMult aligned & version parity across all entry files",
         "local safeMult = math.max(10, rh * 2.0)" in verify_src
         and "if zoneFs > 0 and liveBt > (zoneFs * safeMult) then" in verify_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
         and "VERIFY_V820" in verify_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src,
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src,
     )
 
 
@@ -6821,12 +6821,12 @@ def test_v7_9_2_apex_polish_and_xp_split() -> None:
     # 4. Version parity v7.9.5
     check(
         "v7.9.5 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src,
     )
 
@@ -6891,12 +6891,12 @@ def test_v7_9_3_atomic_wake_sidestep_and_softdead() -> None:
     # 5. Version parity v7.9.5
     check(
         "v7.9.5 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src,
     )
@@ -6983,12 +6983,12 @@ def test_v7_9_4_smart_roi_active_tier_and_ui_clipping() -> None:
         "v7.9.5 Release: upgradeAllowed/longTermStat audit & version parity",
         "upgradeAllowed = upgradeSvc and safeCall(upgradeSvc.getAllowedStats) or nil" in verify_src
         and "longTermStat = questSvc and safeCall(questSvc.getUnderlyingLongTermStat) or nil" in verify_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src,
     )
@@ -7035,12 +7035,12 @@ def test_v7_9_5_special_npc_truthy_zero_fix() -> None:
     # 3. Version parity v7.9.5 across all 5 release files
     check(
         "v7.9.5 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src,
     )
@@ -7119,12 +7119,12 @@ def test_v7_9_6_zero_safezone_traps_and_instant_hop() -> None:
     # 5. Version parity v7.9.6 & zeroSafeZoneTraps verify telemetry
     check(
         "v7.9.6 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src
         and "zeroSafeZoneTraps" in verify_src,
@@ -7232,12 +7232,12 @@ def test_v7_9_7_update_137_and_xmas_event() -> None:
     # 7. Version parity v7.9.7 & v137 verify bucket
     check(
         "v7.9.7 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src
         and "v137 = v137Audit" in verify_src,
@@ -7331,12 +7331,12 @@ def test_v7_9_8_delta_key_lock_fortress() -> None:
 
     check(
         "v7.9.8 Release: version parity & verify_v135 sovereignShield.deltaKey audit",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src
         and "deltaKey = safeCall(State.getDeltaKeyStatus, true)" in verify_src,
@@ -7402,12 +7402,12 @@ def test_v7_9_9_safe_dual_perch_and_upgrade_anchor() -> None:
 
     check(
         "v8.0.0 Release: version parity across build/init/watcher/tab_system/verify",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src,
     )
@@ -7970,16 +7970,16 @@ def test_v8_0_0_wave4_sovereign_ui_and_release() -> None:
         and "UpgradeService.buyEventNpcWithTimeCoins" in prog_ui_src
         and "UpgradeService.buyTimeCoinOffer" in prog_ui_src
         and "Rejoin Hook:" in sys_ui_src
-        and 'Text = "Verify v8.2.0"' in sys_ui_src,
+        and 'Text = "Verify v8.2.1"' in sys_ui_src,
     )
 
     check(
         "v8.0.0 W4 Release Parity: v8.0.0 & VERIFY_V800 across all 6 release files",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in sys_ui_src
-        and 'or "v8.2.0"' in verify_src
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in sys_ui_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "v800 = v800Audit" in verify_src
         and "rejoinHookActive" in verify_src
@@ -8100,12 +8100,12 @@ def test_v8_0_1_update_138_adaptation() -> None:
         and "1,000/min" not in prog_src
         and "State.getRankTokenPerMin" in prog_src
         and "State.getReputationBonusInfo" in prog_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in sys_src
-        and 'Text = "Verify v8.2.0"' in sys_src
-        and 'or "v8.2.0"' in verify_src
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in sys_src
+        and 'Text = "Verify v8.2.1"' in sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "v138 = v138Audit" in verify_src,
     )
@@ -8170,12 +8170,12 @@ def test_v8_0_2_wave2_audit_fixes() -> None:
 
     check(
         "v8.0.2 Release Parity: version, Verify v8.0.2, and estimatedColdRates in v138Audit",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in sys_src
-        and 'Text = "Verify v8.2.0"' in sys_src
-        and 'or "v8.2.0"' in verify_src
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in sys_src
+        and 'Text = "Verify v8.2.1"' in sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src
         and "estimatedColdRates" in verify_src,
@@ -8362,12 +8362,12 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
     )
     check(
         "v8.1.0 W3 Release Parity: v8.1.0, VERIFY_V810, and v810Audit across release files",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in sys_src
-        and 'Text = "Verify v8.2.0"' in sys_src
-        and 'or "v8.2.0"' in verify_src
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in sys_src
+        and 'Text = "Verify v8.2.1"' in sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src
         and "v810 = v810Audit" in verify_src
@@ -8406,7 +8406,7 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
     train_funcs = dict(analyze_luau_function_locals(SPTS_SRC / "services" / "train_service.lua"))
     train_top_locals = train_funcs.get("<chunk>", -1)
     est_rate_block = reg_src.split("function Registry.estimateStatRatePerSec(", 1)[1].split("function Registry.estimatePiecewiseEta(", 1)[0]
-    eta_block = quest_src.split("function QuestService.getActiveTrainingEta(", 1)[1].split("function QuestService.getProgressText(", 1)[0]
+    eta_block = quest_src.split("local function buildStatEtaPayload(", 1)[1].split("function QuestService.getProgressText(", 1)[0]
     db_farm_block = train_src.split("function TrainService.shouldDumbbellFarmMobs()", 1)[1].split("function TrainService.shouldCombatDumbbellFallback()", 1)[0]
     skill_lvl_block = train_src.split("function TrainService.stepAutoMaxSkillLevel()", 1)[1].split("function TrainService.shouldDumbbellFarmMobs()", 1)[0]
     weekend_guard_block = combat_src.split("function CombatService.step()", 1)[1].split('if Config.get("cb_hunt_index_enabled") == true', 1)[0]
@@ -8585,12 +8585,12 @@ def test_v8_1_1_sovereign_combat_overhaul() -> None:
     )
     check(
         "v8.1.1 Release Parity: version, VERIFY_V820, safeOnlyBlitzVerified across release files",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src
         and "blitzSniperWeave =" in verify_src
@@ -8653,12 +8653,12 @@ def test_v8_1_2_final_polish() -> None:
     )
     check(
         "v8.1.2 Release Parity: version, VERIFY_V820, Verify v8.1.3 across release files",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src,
     )
@@ -8734,12 +8734,12 @@ def test_v8_1_3_upgrade_shortq_and_z9_hazard_guard() -> None:
     )
     check(
         "v8.1.3 Release Parity: version, VERIFY_V820, Verify v8.1.3 across release files",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src,
     )
@@ -8771,7 +8771,7 @@ def test_v8_1_4_quest_eta_rank_and_dumper_guard() -> None:
         f"hits={bad_tonumber_select}",
     )
 
-    q_eta_fn = quest_src.split("function QuestService.getActiveTrainingEta(", 1)[1].split("local function getSpecialNpcRemote()", 1)[0]
+    q_eta_fn = quest_src.split("local function buildStatEtaPayload(", 1)[1].split("local function getSpecialNpcRemote()", 1)[0]
     check(
         "v8.1.5 QuestService: safe estRate extraction & exports getPeriodicFilterSummary",
         "tonumber(select(" not in q_eta_fn
@@ -8825,10 +8825,10 @@ def test_v8_1_4_quest_eta_rank_and_dumper_guard() -> None:
         and "State.formatDuration(aliveMin * 60)" in prog_rank_fn
         and "getPeriodicFilterSummary" in prog_prio_fn
         and "if not okEta then" in prog_prio_fn
-        and "getPeriodicFilterSummary" in cmd_snap_fn
+        and "fetchPeriodicSummarySafe" in cmd_snap_fn
         and "elseif not okEta then" in cmd_snap_fn
         and "ETA Error" in cmd_snap_fn
-        and "getPeriodicFilterSummary" in cmd_eta_fn
+        and "fetchPeriodicSummarySafe" in cmd_eta_fn
         and "ETA Error:" in cmd_eta_fn
         and "BulletPunch (10), SpherePunch (21), and SoulAttack (20)" in tab_cb_src,
     )
@@ -8845,12 +8845,12 @@ def test_v8_1_4_quest_eta_rank_and_dumper_guard() -> None:
 
     check(
         "v8.1.5 Release Parity: version, VERIFY_V820, Verify v8.1.5 across release files",
-        '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src,
     )
@@ -8941,12 +8941,12 @@ def test_v8_1_5_update_139_native_armor() -> None:
         and "serverLbTagSummary" in verify_src
         and "monsterBeamGuardActive = true" in verify_src
         and "VERIFY_V820" in verify_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src,
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src,
         "v8.1.5 version parity or v139 verify bucket incomplete",
     )
 
@@ -9079,18 +9079,214 @@ def test_v8_2_0_peak_efficiency_overdrive() -> None:
         and "compactMiniHudReady = true" in verify_src
         and 'skillLvlCachePath = "GenesisHub/cache/skill_lvl_caps.json"' in verify_src
         and "VERIFY_V820" in verify_src
-        and 'Text = "Verify v8.2.0"' in tab_sys_src
-        and '"version": "v8.2.0"' in build_src
-        and "Genesis Hub SPTS v8.2.0 initialized" in init_src
-        and 'or "v8.2.0"' in watcher_src
-        and 'or "v8.2.0"' in tab_sys_src
-        and 'or "v8.2.0"' in verify_src,
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src,
         "v8.2.0 version parity or v820 verify bucket incomplete",
     )
 
 
+def test_v8_2_1_phase1_quest_eta_and_audit_probe() -> None:
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    tr_ui_src = (SPTS_SRC / "ui" / "tab_training.lua").read_text(encoding="utf-8")
+    prog_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+
+    ensure_fn = reg_src.split("function Registry.ensurePopulated()", 1)[1].split("function Registry.refresh()", 1)[0]
+    qds_fn = reg_src.split("function Registry.getQuestDataStatus()", 1)[1].split("function Registry.refresh()", 1)[0]
+    check(
+        "v8.2.1.RegistryQuestDataStatus",
+        "cds.DailyandWeekliQuest_INFO" in ensure_fn
+        and "hasPeriodicInfo" in ensure_fn
+        and '"RequestTrainingData"' in ensure_fn
+        and '"RequestQuestInfo"' in ensure_fn
+        and "questInfoLoaded = questInfoLoaded == true" in qds_fn
+        and "periodicInfoLoaded = periodicInfoLoaded == true" in qds_fn
+        and "clientDataLoaded = clientDataLoaded == true" in qds_fn,
+        "registry.lua missing DailyandWeekliQuest_INFO check or getQuestDataStatus fields",
+    )
+
+    collect_fn = quest_src.split("local function collectPeriodicTargets(", 1)[1].split("function QuestService.getDailyQuestTargets()", 1)[0]
+    sum_fn = quest_src.split("function QuestService.getPeriodicFilterSummary()", 1)[1].split("function QuestService.getMainQuestTargets()", 1)[0]
+    find_fn = quest_src.split("local function findPrioritizedTarget(", 1)[1].split("function QuestService.getNextPrioritizedTarget()", 1)[0]
+    fb_fn = quest_src.split("local function buildFallbackEta(", 1)[1].split("function QuestService.getActiveTrainingEta(", 1)[0]
+    eta_fn = quest_src.split("function QuestService.getActiveTrainingEta(", 1)[1].split("-- --- Special NPC Interaction ---", 1)[0]
+    mq_ready_fn = quest_src.split("local function isMainQuestReady(", 1)[1].split("function QuestService.isMainQuestReady()", 1)[0]
+
+    check(
+        "v8.2.1.QuestServiceAliveMobAndMetadataLoading",
+        'string.match(keyStr, "^AL%d*$")' in collect_fn
+        and 'kind = "alive"' in collect_fn
+        and "statCode = nil" in collect_fn
+        and "etaSec = remaining * 60" in collect_fn
+        and "eligible = false" in collect_fn
+        and "inProgress = not met" in collect_fn
+        and "meta.alivePending = meta.alivePending + 1" in collect_fn
+        and "meta.disabledMobPending = meta.disabledMobPending + 1" in collect_fn
+        and "if infoMissing and hasUnclaimed then" in collect_fn
+        and "meta.metadataLoading = true" in collect_fn
+        and "dailyEligible = dailyEligible" in sum_fn
+        and "dailySkipped = dailySkipped" in sum_fn
+        and "weeklyEligible = weeklyEligible" in sum_fn
+        and "weeklySkipped = weeklySkipped" in sum_fn
+        and "totalSkipped = dailySkipped + weeklySkipped" in sum_fn
+        and "alivePending = alivePending" in sum_fn
+        and "disabledMobPending = disabledMobPending" in sum_fn
+        and "metadataLoading = metadataLoading" in sum_fn,
+        "quest_service.lua missing AL, disabled MK, or metadataLoading semantics",
+    )
+
+    check(
+        "v8.2.1.QuestServiceCacheKeyFallbackEtaAndMainQuest",
+        '"q_periodic_eta_filter"' in find_fn
+        and '"q_daily_max_eta_min"' in find_fn
+        and '"q_weekly_max_eta_min"' in find_fn
+        and '"event_min_readiness_pct"' in find_fn
+        and "tostring(metadataLoading)" in find_fn
+        and "findPrioritizedTarget(activeStat, true)" in eta_fn
+        and '"TargetQueue"' in fb_fn
+        and '"Breakpoint"' in fb_fn
+        and "Registry.getNextTrainingBreakpoint" in fb_fn
+        and "metadataLoading = true" in eta_fn
+        and "if tonumber(mq.No) == 0 or mq.Done == true then" in mq_ready_fn
+        and "return mq.No == 0 or mq.Done == true" not in mq_ready_fn,
+        "quest_service.lua missing cache key entries, skipConcurrentRemoteMsJf=true, fallback ETA, or isMainQuestReady fallthrough",
+    )
+
+    def sim_periodic(bag: dict, info_loaded: bool, allow_mob: bool = False) -> dict:
+        has_unclaimed = any(isinstance(v, dict) and v.get("Claim") is not True for v in bag.values())
+        meta_loading = (not info_loaded) and has_unclaimed
+        alive_pending = 0
+        disabled_mob = 0
+        rows = []
+        for k, e in bag.items():
+            if not isinstance(e, dict) or e.get("Claim") is True:
+                continue
+            if re.match(r"^AL\d*$", k):
+                prog, req = e.get("Progress", 0), e.get("Req", 0)
+                if req > 0:
+                    met = prog >= req
+                    if not met:
+                        alive_pending += 1
+                    rows.append({"kind": "alive", "statCode": None, "etaSec": max(0, req - prog) * 60, "eligible": False, "inProgress": not met})
+            elif k.startswith("MK"):
+                prog, req = e.get("Progress", 0), e.get("Req", 0)
+                if not allow_mob and req > 0 and prog < req:
+                    disabled_mob += 1
+        return {"rows": rows, "alivePending": alive_pending, "disabledMobPending": disabled_mob, "metadataLoading": meta_loading}
+
+    unloaded_res = sim_periodic({"AL4": {"Claim": False, "Progress": 10, "Req": 0}}, info_loaded=False)
+    al4_res = sim_periodic(
+        {"AL4": {"Claim": False, "Progress": 15, "Req": 60}, "MK2": {"Claim": False, "Progress": 3, "Req": 25}},
+        info_loaded=True,
+        allow_mob=False,
+    )
+    check(
+        "v8.2.1.SyntheticPeriodicSimulation",
+        unloaded_res["metadataLoading"] is True
+        and al4_res["metadataLoading"] is False
+        and al4_res["alivePending"] == 1
+        and al4_res["disabledMobPending"] == 1
+        and al4_res["rows"][0]["kind"] == "alive"
+        and al4_res["rows"][0]["eligible"] is False
+        and al4_res["rows"][0]["etaSec"] == 45 * 60,
+        f"unloaded={unloaded_res}, al4={al4_res}",
+    )
+
+    cmd_snap_fn = cmd_src.split("function TabCommand.getLiveGoalSnapshot(opts)", 1)[1].split("local function resolveHeroState(", 1)[0]
+    cmd_combat_block = cmd_snap_fn.split("if snap.isCombat then", 1)[1].split("local roiStat = (not isCompact)", 1)[0]
+    cmd_eta_fn = cmd_src.split("function TabCommand.formatQuestEtaRichText(", 1)[1].split("local okReady, isReady = pcall(QuestService.isMainQuestReady)", 1)[0]
+    tr_eta_fn = tr_ui_src.split("local function formatPeriodicPendingSuffix(", 1)[1].split("local function buildPilotSubTab(", 1)[0]
+    prog_prio_fn = prog_src.split("function TabProgression.formatQuestPriorityRichText()", 1)[1].split("function TabProgression.formatLiveEventsRichText()", 1)[0]
+
+    check(
+        "v8.2.1.HudErrorLoadingAndPendingParity",
+        "snap.etaError = (not okRoiEta) and tostring(roiEta) or nil" in cmd_combat_block
+        and "eta.metadataLoading == true" in cmd_snap_fn
+        and "Loading Quest Data..." in cmd_snap_fn
+        and "Loading Quest Data..." in cmd_eta_fn
+        and "formatPendingPeriodicTags" in cmd_eta_fn
+        and "if not okEta then" in tr_eta_fn
+        and "ETA Error" in tr_eta_fn
+        and "Loading Quest Data..." in tr_eta_fn
+        and "ETA-Filtered" in tr_eta_fn
+        and "AL:%d pending" in tr_eta_fn
+        and "MK:%d off" in tr_eta_fn
+        and "Breakpoint" in tr_eta_fn
+        and "TargetQueue" in tr_eta_fn
+        and "Loading Quest Data..." in prog_prio_fn
+        and "AL:%d pending" in prog_prio_fn
+        and "MK:%d off" in prog_prio_fn,
+        "TabCommand/TabTraining/TabProgression missing Phase 1 loading, etaError, AL/MK, or fallback ETA handling",
+    )
+
+    dump_fn = watcher_src.split("function Watcher.dumpNow()", 1)[1].split("local function sampleTrendHistory()", 1)[0]
+    check(
+        "v8.2.1.WatcherDumpActiveStatAndQuestStatus",
+        "qs.getActiveTrainingEta, State.activeTrainStat" in dump_fn
+        and '"Quest_INFO Loading"' in dump_fn
+        and '"All Main Quests Complete (#%d)"' in dump_fn
+        and "function Watcher.getRecentActions(" in watcher_src,
+        "watcher.lua missing activeTrainStat arg, Quest_INFO Loading status, or getRecentActions",
+    )
+
+    probe_fn = verify_src.split("function VerifyV135.runFullAuditProbe(", 1)[1].split("function VerifyV135.run(", 1)[0]
+    probe_all = verify_src.split("-- --- Full Audit Probe (Non-Destructive Read-Only) ---", 1)[1].split("function VerifyV135.run(", 1)[0]
+    required_buckets = [
+        "questEtaAudit",
+        "skillRatioProbe",
+        "monsterBeamProbe",
+        "btChain3Probe",
+        "runtimeHealthProbe",
+        "pvpAndOpportunityProbe",
+    ]
+    forbidden_probe_calls = [
+        "Config.set(",
+        "Movement.tpTo",
+        "fireRemote(",
+        ":FireServer(",
+        ":InvokeServer(",
+    ]
+    check(
+        "v8.2.1.FullAuditProbeReadOnlySchemaAndButton",
+        'AUDIT_PROBE_PATH = "GenesisHub/diagnostics/spts_audit_probe.json"' in verify_src
+        and "verifyState.auditRunning" in probe_fn
+        and all(f"{b} = {b}" in probe_fn for b in required_buckets)
+        and all(call not in probe_all for call in forbidden_probe_calls)
+        and "rawBtWeight3" in probe_all
+        and "skillLooksSurvived" in probe_all
+        and "p95FrameMs" in probe_all
+        and "f2pGuardEnforcedCount" in probe_all
+        and "highlightedMissing" in probe_all
+        and '"Body10"' in probe_all
+        and 'Text = "Full Audit Probe"' in tab_sys_src
+        and "VerifyV135.runFullAuditProbe" in tab_sys_src,
+        "verify_v135.lua or tab_system.lua missing Full Audit Probe contract or contains destructive call",
+    )
+
+    check(
+        "v8.2.1.ReleaseParity",
+        '"version": "v8.2.1"' in build_src
+        and "Genesis Hub SPTS v8.2.1 initialized" in init_src
+        and 'or "v8.2.1"' in watcher_src
+        and 'or "v8.2.1"' in tab_sys_src
+        and 'Text = "Verify v8.2.1"' in tab_sys_src
+        and 'or "v8.2.1"' in verify_src,
+        "v8.2.1 version parity mismatch across release files",
+    )
+
+
 def main() -> int:
-    print("=== Genesis Hub SPTS v8.2.0 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v8.2.1 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -9197,6 +9393,7 @@ def main() -> int:
     test_v8_1_4_quest_eta_rank_and_dumper_guard()
     test_v8_1_5_update_139_native_armor()
     test_v8_2_0_peak_efficiency_overdrive()
+    test_v8_2_1_phase1_quest_eta_and_audit_probe()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

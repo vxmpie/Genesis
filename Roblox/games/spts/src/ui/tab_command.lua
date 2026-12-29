@@ -150,6 +150,37 @@ local function resolveAnchoredRoiStat(activeStat)
     return activeStat
 end
 
+local function formatPendingPeriodicTags(sum)
+    if type(sum) ~= "table" then
+        return ""
+    end
+    local parts = {}
+    local skipped = tonumber(sum.totalSkipped) or 0
+    if skipped > 0 then
+        table.insert(parts, string.format("D:%d / W:%d skipped", tonumber(sum.dailySkipped) or 0, tonumber(sum.weeklySkipped) or 0))
+    end
+    local alivePending = tonumber(sum.alivePending) or 0
+    if alivePending > 0 then
+        table.insert(parts, string.format("AL:%d pending", alivePending))
+    end
+    local mobPending = tonumber(sum.disabledMobPending) or 0
+    if mobPending > 0 then
+        table.insert(parts, string.format("MK:%d off", mobPending))
+    end
+    return table.concat(parts, " | ")
+end
+
+local function fetchPeriodicSummarySafe(eta)
+    if type(eta) == "table" and type(eta.periodicFilter) == "table" then
+        return eta.periodicFilter
+    end
+    local okSum, sum = pcall(QuestService.getPeriodicFilterSummary)
+    if okSum and type(sum) == "table" then
+        return sum
+    end
+    return nil
+end
+
 function TabCommand.getLiveGoalSnapshot(opts)
     local isCompact = type(opts) == "table" and opts.compact == true
     local mode = tostring(State.activeMode or "Idle")
@@ -264,7 +295,8 @@ function TabCommand.getLiveGoalSnapshot(opts)
         local roiStat = resolveAnchoredRoiStat(activeStat)
         snap.roiStat = roiStat
         local okRoiEta, roiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
-        snap.eta = okRoiEta and roiEta or nil
+        snap.eta = (okRoiEta and type(roiEta) == "table") and roiEta or nil
+        snap.etaError = (not okRoiEta) and tostring(roiEta) or nil
         local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, snap.eta)
         snap.roiInfo = (okRoi and type(roiInfo) == "table") and roiInfo or nil
         snap.roiLoaded = true
@@ -323,7 +355,20 @@ function TabCommand.getLiveGoalSnapshot(opts)
         snap.roiInfo = (okRoi and type(roiInfo) == "table") and roiInfo or nil
         snap.roiLoaded = true
     end
-    if okEta and type(eta) == "table" and eta.stat then
+    if okEta and type(eta) == "table" and eta.metadataLoading == true then
+        local statKey = tostring(activeStat or "FS")
+        local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
+        local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
+        snap.progressPct = 0
+        snap.goalLabel = "Loading Quest Data..."
+        snap.etaText = "Loading..."
+        snap.valText = "Loading Quest Data..."
+        snap.rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rateHr))
+        snap.sampleVal = rateHr
+        snap.readout = string.format("+%s/hr", State.formatNumber(rateHr))
+        snap.metricKey = "loading:" .. statKey
+        snap.barColor = "gold"
+    elseif okEta and type(eta) == "table" and eta.stat then
         local cur = tonumber(eta.current) or 0
         local req = tonumber(eta.req) or 0
         local pct = req > 0 and math.clamp((cur / req) * 100, 0, 100) or 100
@@ -377,15 +422,29 @@ function TabCommand.getLiveGoalSnapshot(opts)
         local statKey = tostring(activeStat or "FS")
         local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
         local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
-        local okSum, sum = pcall(QuestService.getPeriodicFilterSummary)
-        local skipped = (okSum and type(sum) == "table" and tonumber(sum.totalSkipped)) or 0
-        if skipped > 0 then
+        local sum = fetchPeriodicSummarySafe(nil)
+        local skipped = (sum and tonumber(sum.totalSkipped)) or 0
+        local alivePending = (sum and tonumber(sum.alivePending)) or 0
+        local mobPending = (sum and tonumber(sum.disabledMobPending)) or 0
+        local metaLoading = (sum and sum.metadataLoading == true)
+        if metaLoading then
+            snap.progressPct = 0
+            snap.goalLabel = "Loading Quest Data..."
+            snap.etaText = "Loading..."
+            snap.valText = "Loading Quest Data..."
+            snap.rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rateHr))
+            snap.sampleVal = rateHr
+            snap.readout = string.format("+%s/hr", State.formatNumber(rateHr))
+            snap.metricKey = "loading:" .. statKey
+            snap.barColor = "gold"
+        elseif skipped > 0 or alivePending > 0 or mobPending > 0 then
             local fallbackStat = tostring(Config.get("tr_fallback_stat") or statKey)
-            local dSkip = tonumber(sum.dailySkipped) or 0
-            local wSkip = tonumber(sum.weeklySkipped) or 0
+            local tagText = formatPendingPeriodicTags(sum)
             snap.progressPct = 100
-            snap.goalLabel = "ETA-Filtered -> " .. fallbackStat .. " Fallback"
-            snap.valText = string.format("Skipped D:%d / W:%d", dSkip, wSkip)
+            snap.goalLabel = (skipped > 0)
+                and ("ETA-Filtered -> " .. fallbackStat .. " Fallback")
+                or (fallbackStat .. " Fallback (Pending)")
+            snap.valText = tagText
             snap.rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rateHr))
             snap.sampleVal = rateHr
             snap.readout = string.format("+%s/hr", State.formatNumber(rateHr))
@@ -533,6 +592,7 @@ function TabCommand.resolveNextBestAction(snap)
     if type(s.goalLabel) == "string"
         and #s.goalLabel > 0
         and s.goalLabel ~= "Quest Goals Met"
+        and s.goalLabel ~= "Loading Quest Data..."
         and not string.find(s.goalLabel, "ETA-Filtered", 1, true)
         and s.goalLabel ~= "ETA Error"
     then
@@ -606,7 +666,9 @@ function TabCommand.formatQuestEtaRichText(sharedSnap)
         end
     end
     local lines = {}
-    if type(eta) == "table" then
+    if type(eta) == "table" and eta.metadataLoading == true then
+        table.insert(lines, '<font color="#F5B82E"><b>Loading Quest Data...</b></font>')
+    elseif type(eta) == "table" then
         local qLabel = Theme.escapeRichText(eta.questLabel or eta.questType or "Quest")
         local cur = tonumber(eta.current) or 0
         local req = tonumber(eta.req) or 0
@@ -645,6 +707,13 @@ function TabCommand.formatQuestEtaRichText(sharedSnap)
                     ))
                 end
             end
+            if eta.questType == "Breakpoint" or eta.questType == "TargetQueue" then
+                local pSum = fetchPeriodicSummarySafe(eta)
+                local pendingTxt = formatPendingPeriodicTags(pSum)
+                if #pendingTxt > 0 then
+                    table.insert(lines, string.format('<font color="#F5B82E">Periodic: %s</font>', Theme.escapeRichText(pendingTxt)))
+                end
+            end
         else
             table.insert(lines, string.format('<font color="#60A5FA"><b>%s</b></font>', qLabel))
             table.insert(lines, string.format('<font color="#F5B82E"><b>Goal: %s</b></font>', Theme.escapeRichText(eta.etaText or "Mob Kills")))
@@ -652,17 +721,19 @@ function TabCommand.formatQuestEtaRichText(sharedSnap)
     elseif etaErr then
         table.insert(lines, string.format('<font color="#F87171"><b>ETA Error: %s</b></font>', Theme.escapeRichText(etaErr)))
     else
-        local okSum, sum = pcall(QuestService.getPeriodicFilterSummary)
-        local skipped = (okSum and type(sum) == "table" and tonumber(sum.totalSkipped)) or 0
-        if skipped > 0 then
+        local sum = fetchPeriodicSummarySafe(nil)
+        local skipped = (sum and tonumber(sum.totalSkipped)) or 0
+        local alivePending = (sum and tonumber(sum.alivePending)) or 0
+        local mobPending = (sum and tonumber(sum.disabledMobPending)) or 0
+        if sum and sum.metadataLoading == true then
+            table.insert(lines, '<font color="#F5B82E"><b>Loading Quest Data...</b></font>')
+        elseif skipped > 0 or alivePending > 0 or mobPending > 0 then
             local fallbackStat = tostring(Config.get("tr_fallback_stat") or "PP")
-            local dSkip = tonumber(sum.dailySkipped) or 0
-            local wSkip = tonumber(sum.weeklySkipped) or 0
+            local pendingTxt = formatPendingPeriodicTags(sum)
             table.insert(lines, string.format(
-                '<font color="#F5B82E"><b>ETA-Filtered -&gt; %s Fallback (D:%d / W:%d skipped)</b></font>',
+                '<font color="#F5B82E"><b>ETA-Filtered -&gt; %s Fallback (%s)</b></font>',
                 Theme.escapeRichText(fallbackStat),
-                dSkip,
-                wSkip
+                Theme.escapeRichText(pendingTxt)
             ))
         else
             table.insert(lines, '<font color="#34D399"><b>All prioritized quest goals met</b></font>')

@@ -16,12 +16,14 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local HUB_DIR = "GenesisHub"
 local DIAG_DIR = "GenesisHub/diagnostics"
 local VERIFY_PATH = "GenesisHub/diagnostics/spts_verify_v135.json"
+local AUDIT_PROBE_PATH = "GenesisHub/diagnostics/spts_audit_probe.json"
 
 -- --- Module ---
 local VerifyV135 = {}
 
 local verifyState = {
     running = false,
+    auditRunning = false,
 }
 
 -- --- Helpers ---
@@ -468,7 +470,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.0"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.1"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -1127,10 +1129,649 @@ local function collectV760Audit(phase3, phase4, combatSvc, meta, health)
     }
 end
 
+-- --- Full Audit Probe (Non-Destructive Read-Only) ---
+local function serializeShallowValue(val)
+    local t = typeof(val)
+    if t == "nil" or t == "boolean" or t == "number" or t == "string" then
+        return val
+    end
+    if t == "Instance" then
+        local okFull, full = pcall(function()
+            return val:GetFullName()
+        end)
+        return okFull and full or tostring(val.Name)
+    end
+    if t == "table" then
+        local out = {}
+        local count = 0
+        for k, v in pairs(val) do
+            count = count + 1
+            if count > 24 then
+                out["__truncated"] = true
+                break
+            end
+            local vt = typeof(v)
+            if vt == "table" then
+                out[tostring(k)] = "[table]"
+            elseif vt == "Instance" then
+                out[tostring(k)] = tostring(v.Name)
+            elseif vt == "nil" or vt == "boolean" or vt == "number" or vt == "string" then
+                out[tostring(k)] = v
+            else
+                out[tostring(k)] = tostring(v)
+            end
+        end
+        return out
+    end
+    return tostring(val)
+end
+
+local function hasFalseCompleteText(txt)
+    if type(txt) ~= "string" then
+        return false
+    end
+    return string.find(txt, "All prioritized quest goals met", 1, true) ~= nil
+        or string.find(txt, "All active prioritized goals met", 1, true) ~= nil
+        or string.find(txt, "All eligible quests complete", 1, true) ~= nil
+        or string.find(txt, "Quest Goals Met", 1, true) ~= nil
+end
+
+local function collectQuestEtaAudit(svc, questSvc)
+    local qStatus = safeCall(Registry.getQuestDataStatus) or {}
+    local pSummary = questSvc and safeCall(questSvc.getPeriodicFilterSummary) or nil
+    local rawUnclaimed = { DailyQuest = {}, WeeklyQuest = {} }
+    local data = safeCall(State.getClientData)
+    local qd = type(data) == "table" and data.QuestData or nil
+    if type(qd) == "table" then
+        for _, bagKey in ipairs({ "DailyQuest", "WeeklyQuest" }) do
+            local bag = qd[bagKey]
+            if type(bag) == "table" then
+                for qKey, entry in pairs(bag) do
+                    if type(entry) == "table" and entry.Claim ~= true then
+                        table.insert(rawUnclaimed[bagKey], {
+                            key = tostring(qKey),
+                            prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0,
+                            req = tonumber(entry.req or entry.Req or entry.Max or entry.Goal) or 0,
+                            claim = entry.Claim,
+                        })
+                    end
+                end
+                table.sort(rawUnclaimed[bagKey], function(a, b)
+                    return a.key < b.key
+                end)
+            end
+        end
+    end
+
+    local nextTarget = questSvc and safeCall(questSvc.getNextPrioritizedTarget) or nil
+    local activeEta = questSvc and safeCall(questSvc.getActiveTrainingEta, State.activeTrainStat) or nil
+
+    local tabCmd = resolveService(svc, "TabCommand", "ui/tab_command")
+    local tabTrain = resolveService(svc, "TabTraining", "ui/tab_training")
+    local tabProg = resolveService(svc, "TabProgression", "ui/tab_progression")
+
+    local renderedCmd = tabCmd and safeCall(tabCmd.formatQuestEtaRichText) or nil
+    local renderedTrain = tabTrain and safeCall(tabTrain.formatQuestEtaLine) or nil
+    local renderedProg = tabProg and safeCall(tabProg.formatQuestPriorityRichText) or nil
+
+    local synLoadingOut = tabCmd and safeCall(tabCmd.formatQuestEtaRichText, {
+        roiLoaded = true,
+        activeStat = State.activeTrainStat,
+        eta = {
+            stat = nil,
+            questType = "Loading",
+            questLabel = "Loading Quest Data",
+            metadataLoading = true,
+        },
+        etaError = nil,
+    }) or nil
+
+    local synErrOut = tabCmd and safeCall(tabCmd.formatQuestEtaRichText, {
+        roiLoaded = true,
+        activeStat = State.activeTrainStat,
+        eta = nil,
+        etaError = "probe_synthetic_error",
+    }) or nil
+
+    local metadataUnloaded = (qStatus.periodicInfoLoaded ~= true)
+        or (qStatus.questInfoLoaded ~= true)
+        or (type(pSummary) == "table" and pSummary.metadataLoading == true)
+    local hasFilteredOrPending = type(pSummary) == "table" and (
+        (tonumber(pSummary.totalSkipped) or 0) > 0
+        or (tonumber(pSummary.alivePending) or 0) > 0
+        or (tonumber(pSummary.disabledMobPending) or 0) > 0
+    )
+
+    local unloadedGuardPass = (not metadataUnloaded) or (
+        not hasFalseCompleteText(renderedCmd)
+        and not hasFalseCompleteText(renderedTrain)
+        and not hasFalseCompleteText(renderedProg)
+    )
+    local filteredGuardPass = (not hasFilteredOrPending) or (
+        not hasFalseCompleteText(renderedCmd)
+        and not hasFalseCompleteText(renderedTrain)
+        and not hasFalseCompleteText(renderedProg)
+    )
+    local synLoadingPass = (type(synLoadingOut) == "string")
+        and (string.find(synLoadingOut, "Loading Quest Data", 1, true) ~= nil)
+        and (not hasFalseCompleteText(synLoadingOut))
+    local synErrPass = (type(synErrOut) == "string")
+        and (string.find(synErrOut, "ETA Error", 1, true) ~= nil)
+        and (not hasFalseCompleteText(synErrOut))
+
+    return {
+        questDataStatus = qStatus,
+        periodicFilterSummary = pSummary,
+        rawUnclaimedKeys = rawUnclaimed,
+        nextPrioritizedTarget = nextTarget,
+        activeTrainingEta = activeEta,
+        renderedHud = {
+            tabCommand = renderedCmd,
+            tabTraining = renderedTrain,
+            tabProgression = renderedProg,
+        },
+        syntheticAssertions = {
+            unloadedMetadataNoFalseComplete = unloadedGuardPass,
+            etaFilteredOrPendingNoFalseComplete = filteredGuardPass,
+            syntheticLoadingRendersLoading = synLoadingPass,
+            syntheticErrorRendersError = synErrPass,
+            syntheticLoadingOutput = synLoadingOut,
+            syntheticErrorOutput = synErrOut,
+        },
+    }
+end
+
+local function collectSkillRatioProbe()
+    local localPP = tonumber(safeCall(State.getStat, "PP")) or 0
+    local localFS = tonumber(safeCall(State.getStat, "FS")) or 0
+    local zones = safeCall(Registry.getMonsterZones) or {}
+    local spawns = Workspace:FindFirstChild("MonsterSpawns")
+    local rows = {}
+
+    for _, z in ipairs(zones) do
+        if type(z) == "table" then
+            local id = tonumber(z.id) or 0
+            local zPP = tonumber(z.pp) or 0
+            local zBT = tonumber(z.bt) or 0
+            local zFS = tonumber(z.fs) or 0
+            local signs = {}
+            if spawns then
+                local folder = z.folder or spawns:FindFirstChild(tostring(id))
+                if folder then
+                    pcall(function()
+                        for _, desc in ipairs(folder:GetDescendants()) do
+                            if desc:IsA("TextLabel") then
+                                local gui = desc:FindFirstAncestorWhichIsA("SurfaceGui")
+                                    or desc:FindFirstAncestorWhichIsA("BillboardGui")
+                                if gui then
+                                    local txt = tostring(desc.Text or "")
+                                    if #txt > 0 then
+                                        local low = string.lower(txt)
+                                        if string.find(low, "sword", 1, true)
+                                            or string.find(low, "array", 1, true)
+                                            or string.find(low, "diff", 1, true)
+                                            or string.find(low, "pp", 1, true)
+                                            or string.find(low, "bt", 1, true)
+                                            or string.find(low, "fs", 1, true)
+                                            or #signs < 4
+                                        then
+                                            table.insert(signs, string.sub(txt, 1, 120))
+                                            if #signs >= 12 then
+                                                break
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end)
+                end
+            end
+            table.insert(rows, {
+                id = id,
+                name = tostring(z.name or z.label or id),
+                isEventZone = (z.isEventZone == true) or (id >= 100),
+                localPP = localPP,
+                zonePP = zPP,
+                ppRatio = (zPP > 0) and (localPP / zPP) or nil,
+                localFS = localFS,
+                zoneBT = zBT,
+                fsBtRatio = (zBT > 0) and (localFS / zBT) or nil,
+                zoneFS = zFS,
+                fsFsRatio = (zFS > 0) and (localFS / zFS) or nil,
+                worldSigns = signs,
+            })
+        end
+    end
+
+    return {
+        localPP = localPP,
+        localFS = localFS,
+        zones = rows,
+    }
+end
+
+local function snapshotFxFolders()
+    local effects = Workspace:FindFirstChild("Effects")
+    local slWs = Workspace:FindFirstChild("SkillLooks")
+    local slFx = effects and effects:FindFirstChild("SkillLooks") or nil
+    local sl = slWs or slFx
+    local effectsCount = 0
+    local slCount = 0
+    if effects then
+        pcall(function()
+            effectsCount = #effects:GetChildren()
+        end)
+    end
+    if sl then
+        pcall(function()
+            slCount = #sl:GetChildren()
+        end)
+    end
+    return {
+        effectsExists = effects ~= nil,
+        effectsChildCount = effectsCount,
+        skillLooksExists = sl ~= nil,
+        skillLooksParent = sl and (sl.Parent and sl.Parent.Name or "Workspace") or nil,
+        skillLooksChildCount = slCount,
+    }
+end
+
+local function runTimedObservers()
+    local beamBefore = snapshotFxFolders()
+    local conns = {}
+    local tracked = {}
+    local observedCount = 0
+    local frameMs = {}
+    local fpsFrames = 0
+    local fpsElapsed = 0
+    local startAt = os.clock()
+    local FPS_WINDOW_SEC = 2.0
+    local BEAM_WINDOW_SEC = 3.5
+
+    local function isBeamOrLookName(name)
+        local low = string.lower(tostring(name or ""))
+        return string.find(low, "look", 1, true) ~= nil
+            or string.find(low, "monsterbeam", 1, true) ~= nil
+            or string.find(low, "beam", 1, true) ~= nil
+    end
+
+    local function trackPart(inst)
+        if not inst then
+            return
+        end
+        local parts = {}
+        if inst:IsA("BasePart") then
+            if isBeamOrLookName(inst.Name) or (inst.Parent and isBeamOrLookName(inst.Parent.Name)) then
+                table.insert(parts, inst)
+            end
+        elseif isBeamOrLookName(inst.Name) then
+            pcall(function()
+                for _, d in ipairs(inst:GetDescendants()) do
+                    if d:IsA("BasePart") then
+                        table.insert(parts, d)
+                        if #parts >= 4 then
+                            break
+                        end
+                    end
+                end
+            end)
+        end
+        for _, p in ipairs(parts) do
+            if not tracked[p] then
+                observedCount = observedCount + 1
+                if observedCount <= 20 then
+                    local okPath, pPath = pcall(function()
+                        return p:GetFullName()
+                    end)
+                    tracked[p] = {
+                        name = p.Name,
+                        path = okPath and pPath or p.Name,
+                        firstPos = p.Position,
+                        lastPos = p.Position,
+                        maxPosDelta = 0,
+                        maxSpeed = 0,
+                    }
+                end
+            end
+        end
+    end
+
+    local function attachChildAdded(container)
+        if not container then
+            return
+        end
+        local okConn, conn = pcall(function()
+            return container.ChildAdded:Connect(function(child)
+                pcall(trackPart, child)
+            end)
+        end)
+        if okConn and conn then
+            table.insert(conns, conn)
+        end
+    end
+
+    local okObs = pcall(function()
+        local fx = Workspace:FindFirstChild("Effects")
+        local slWs = Workspace:FindFirstChild("SkillLooks")
+        local slFx = fx and fx:FindFirstChild("SkillLooks") or nil
+        attachChildAdded(fx)
+        attachChildAdded(slWs)
+        if slFx and slFx ~= slWs then
+            attachChildAdded(slFx)
+        end
+        local wsConn = Workspace.ChildAdded:Connect(function(child)
+            if child and (child.Name == "SkillLooks" or child.Name == "Effects") then
+                attachChildAdded(child)
+            end
+        end)
+        table.insert(conns, wsConn)
+
+        local hbConn = RunService.Heartbeat:Connect(function(dt)
+            local stepDt = math.max(0.001, tonumber(dt) or 0.016)
+            for part, info in pairs(tracked) do
+                if part and part.Parent then
+                    local curPos = part.Position
+                    local dFirst = (curPos - info.firstPos).Magnitude
+                    if dFirst > info.maxPosDelta then
+                        info.maxPosDelta = dFirst
+                    end
+                    local dStep = (curPos - info.lastPos).Magnitude / stepDt
+                    local vel = 0
+                    pcall(function()
+                        vel = part.AssemblyLinearVelocity.Magnitude
+                    end)
+                    local speed = math.max(dStep, tonumber(vel) or 0)
+                    if speed > info.maxSpeed then
+                        info.maxSpeed = speed
+                    end
+                    info.lastPos = curPos
+                end
+            end
+        end)
+        table.insert(conns, hbConn)
+
+        local rsConn = RunService.RenderStepped:Connect(function(dt)
+            local elapsed = os.clock() - startAt
+            if elapsed <= FPS_WINDOW_SEC then
+                local d = tonumber(dt) or 0
+                if d > 0 then
+                    fpsFrames = fpsFrames + 1
+                    fpsElapsed = fpsElapsed + d
+                    table.insert(frameMs, d * 1000)
+                end
+            end
+        end)
+        table.insert(conns, rsConn)
+
+        task.wait(BEAM_WINDOW_SEC)
+    end)
+
+    for _, c in ipairs(conns) do
+        pcall(function()
+            c:Disconnect()
+        end)
+    end
+
+    local beamAfter = snapshotFxFolders()
+    beamAfter.skillLooksSurvived = (not beamBefore.skillLooksExists) or (beamAfter.skillLooksExists == true)
+
+    local samples = {}
+    for _, info in pairs(tracked) do
+        table.insert(samples, {
+            name = info.name,
+            path = info.path,
+            maxSpeed = math.floor(info.maxSpeed * 10) / 10,
+            maxPosDelta = math.floor(info.maxPosDelta * 10) / 10,
+        })
+    end
+
+    table.sort(frameMs)
+    local avgFps = (fpsElapsed > 0) and (math.floor((fpsFrames / fpsElapsed) * 10) / 10) or 0
+    local p95Idx = (#frameMs > 0) and math.min(#frameMs, math.max(1, math.ceil(#frameMs * 0.95))) or 0
+    local p95FrameMs = (p95Idx > 0) and (math.floor(frameMs[p95Idx] * 100) / 100) or 0
+    local maxFrameMs = (#frameMs > 0) and (math.floor(frameMs[#frameMs] * 100) / 100) or 0
+
+    return {
+        before = beamBefore,
+        after = beamAfter,
+        observerOk = okObs == true,
+        windowSec = BEAM_WINDOW_SEC,
+        observedCount = observedCount,
+        observedSamples = samples,
+    }, {
+        sampleSec = FPS_WINDOW_SEC,
+        frames = fpsFrames,
+        avgFps = avgFps,
+        p95FrameMs = p95FrameMs,
+        maxFrameMs = maxFrameMs,
+    }
+end
+
+local function collectBtChain3Probe()
+    local cds = safeCall(Registry.getCDS)
+    local rawBtWeight3 = nil
+    if type(cds) == "table" and type(cds.BT_Weight) == "table" then
+        local entry = cds.BT_Weight["3"] or cds.BT_Weight[3]
+        if entry ~= nil then
+            rawBtWeight3 = serializeShallowValue(entry)
+        end
+    end
+
+    local labels = {}
+    pcall(function()
+        local map = Workspace:FindFirstChild("Map")
+        if not map then
+            return
+        end
+        for _, desc in ipairs(map:GetDescendants()) do
+            if desc:IsA("TextLabel") then
+                local txt = tostring(desc.Text or "")
+                if #txt > 0 then
+                    local low = string.lower(txt)
+                    local pathStr = ""
+                    pcall(function()
+                        pathStr = string.lower(desc:GetFullName())
+                    end)
+                    local isBtContext = string.find(pathStr, "bt", 1, true) ~= nil
+                        or string.find(pathStr, "body", 1, true) ~= nil
+                        or string.find(low, "chain", 1, true) ~= nil
+                    if isBtContext and (
+                        string.find(low, "chain", 1, true) ~= nil
+                        or string.find(low, "iii", 1, true) ~= nil
+                        or string.find(low, "3", 1, true) ~= nil
+                    ) then
+                        table.insert(labels, {
+                            path = desc:GetFullName(),
+                            text = string.sub(txt, 1, 140),
+                        })
+                        if #labels >= 40 then
+                            return
+                        end
+                    end
+                end
+            end
+        end
+    end)
+
+    return {
+        rawBtWeight3 = rawBtWeight3,
+        worldChainLabels = labels,
+    }
+end
+
+local function collectRuntimeHealthProbe(perfSvc, fpsSample)
+    local data = safeCall(State.getClientData)
+    local acceptGifts = nil
+    if type(data) == "table" and type(data.Settings) == "table" then
+        acceptGifts = data.Settings.AcceptGifts
+    end
+    local f2pCount = 0
+    local actions = safeCall(Watcher.getRecentActions) or {}
+    for _, entry in ipairs(actions) do
+        if type(entry) == "table" and type(entry.detail) == "string" then
+            if string.find(entry.detail, "F2P Guard enforced", 1, true) ~= nil then
+                f2pCount = f2pCount + 1
+            end
+        end
+    end
+    local errTotal, errBuckets = Watcher.getRuntimeErrorTotal()
+    return {
+        fpsSample = fpsSample,
+        perfStats = perfSvc and safeCall(perfSvc.getStats) or nil,
+        acceptGifts = acceptGifts,
+        f2pGuardEnforcedCount = f2pCount,
+        rejoinHookActive = State.rejoinHookActive == true,
+        runtimeErrorTotal = tonumber(errTotal) or 0,
+        runtimeErrorBuckets = tonumber(errBuckets) or 0,
+    }
+end
+
+local function collectPvpAndOpportunityProbe()
+    local unlocked = safeCall(Registry.getUnlockedSkills) or {}
+    local specialMeta = {}
+    if type(unlocked) == "table" and type(unlocked.SpecialSkills) == "table" then
+        for _, skillId in ipairs(unlocked.SpecialSkills) do
+            table.insert(specialMeta, {
+                id = tostring(skillId),
+                meta = safeCall(Registry.getSpecialSkillMeta, skillId),
+            })
+        end
+    end
+
+    local incompleteSets = {}
+    local highlightedMissing = {}
+    local huntList = safeCall(Registry.getHuntIndexStatus) or {}
+    for _, s in ipairs(huntList) do
+        if type(s) == "table" and s.claimed ~= true then
+            local missing = type(s.missingPieces) == "table" and s.missingPieces or {}
+            local hasBody10 = false
+            for _, piece in ipairs(missing) do
+                if tostring(piece) == "Body10" or string.find(tostring(piece), "Body10", 1, true) ~= nil then
+                    hasBody10 = true
+                    table.insert(highlightedMissing, {
+                        setId = s.id,
+                        setName = s.name,
+                        piece = tostring(piece),
+                    })
+                end
+            end
+            table.insert(incompleteSets, {
+                id = s.id,
+                name = s.name,
+                areaName = s.areaName,
+                owned = s.owned,
+                total = s.total,
+                missingPieces = missing,
+                hasBody10 = hasBody10,
+                isEventSet = s.isEventSet == true,
+            })
+        end
+    end
+
+    return {
+        unlockedSpecialSkills = specialMeta,
+        rankTokenPerMin = safeCall(State.getRankTokenPerMin),
+        reputationBonus = safeCall(State.getReputationBonusInfo),
+        guardian = safeCall(State.getGuardianInfo),
+        timeCoin = safeCall(State.getTimeCoinInfo),
+        incompleteHuntSets = incompleteSets,
+        highlightedMissing = highlightedMissing,
+    }
+end
+
 -- --- Public API ---
+function VerifyV135.runFullAuditProbe(services)
+    if verifyState.auditRunning then
+        return false, "Full Audit Probe already running", nil
+    end
+    verifyState.auditRunning = true
+
+    local okRun, okOut, summaryOut, reportOut = pcall(function()
+        local svc = type(services) == "table" and services or {}
+        local perfSvc = resolveService(svc, "PerfService", "services/perf_service")
+        local questSvc = resolveService(svc, "QuestService", "services/quest_service")
+        local t0 = os.clock()
+
+        local questEtaAudit = collectQuestEtaAudit(svc, questSvc)
+        local skillRatioProbe = collectSkillRatioProbe()
+        local monsterBeamProbe, fpsSample = runTimedObservers()
+        local btChain3Probe = collectBtChain3Probe()
+        local runtimeHealthProbe = collectRuntimeHealthProbe(perfSvc, fpsSample)
+        local pvpAndOpportunityProbe = collectPvpAndOpportunityProbe()
+
+        local checks = questEtaAudit.syntheticAssertions or {}
+        local passed = 0
+        local failed = 0
+        for _, v in pairs(checks) do
+            if type(v) == "boolean" then
+                if v then
+                    passed = passed + 1
+                else
+                    failed = failed + 1
+                end
+            end
+        end
+        if monsterBeamProbe.after.skillLooksSurvived == true then
+            passed = passed + 1
+        else
+            failed = failed + 1
+        end
+
+        local report = {
+            app = "SPTS",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.1",
+            commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
+            placeVersion = tonumber(game.PlaceVersion) or 0,
+            timestamp = os.date("%Y-%m-%d %H:%M:%S"),
+            runtimeSec = math.floor((os.clock() - t0) * 100) / 100,
+            questEtaAudit = questEtaAudit,
+            skillRatioProbe = skillRatioProbe,
+            monsterBeamProbe = monsterBeamProbe,
+            btChain3Probe = btChain3Probe,
+            runtimeHealthProbe = runtimeHealthProbe,
+            pvpAndOpportunityProbe = pvpAndOpportunityProbe,
+            passed = passed,
+            failed = failed,
+        }
+
+        local savedPath = nil
+        if type(writefile) == "function" then
+            ensureDirs()
+            local okEnc, json = pcall(function()
+                return HttpService:JSONEncode(report)
+            end)
+            if okEnc and type(json) == "string" then
+                local okWrite = pcall(writefile, AUDIT_PROBE_PATH, json)
+                if okWrite then
+                    savedPath = AUDIT_PROBE_PATH
+                end
+            end
+        end
+
+        local summary = string.format(
+            "Full Audit Probe: %d/%d passed (%d failed)%s",
+            passed,
+            passed + failed,
+            failed,
+            savedPath and (" -> " .. savedPath) or ""
+        )
+        Watcher.recordAction("AUDIT_PROBE", summary)
+        return failed == 0, summary, report
+    end)
+
+    verifyState.auditRunning = false
+    if not okRun then
+        local errMsg = "Full Audit Probe error: " .. tostring(okOut)
+        Watcher.recordAction("AUDIT_PROBE_ERR", errMsg)
+        return false, errMsg, nil
+    end
+    return okOut, summaryOut, reportOut
+end
+
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.2.0 already running", nil
+        return false, "Verify v8.2.1 already running", nil
     end
     verifyState.running = true
 
@@ -1150,7 +1791,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.1",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1395,7 +2036,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.2.0: %d/%d passed (%d failed)%s",
+            "Verify v8.2.1: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -1407,7 +2048,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.2.0 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.2.1 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end

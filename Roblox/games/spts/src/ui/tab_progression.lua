@@ -17,24 +17,40 @@ local TabProgression = {}
 -- --- Formatters ---
 function TabProgression.formatQuestPriorityRichText()
     local nextTarget = QuestService.getNextPrioritizedTarget()
+    local okSum, sum = pcall(QuestService.getPeriodicFilterSummary)
+    local pSum = (okSum and type(sum) == "table") and sum or nil
+    local skipped = (pSum and tonumber(pSum.totalSkipped)) or 0
+    local alivePending = (pSum and tonumber(pSum.alivePending)) or 0
+    local mobPending = (pSum and tonumber(pSum.disabledMobPending)) or 0
+    local metaLoading = (pSum and pSum.metadataLoading == true)
+    local pendingParts = {}
+    if skipped > 0 then
+        table.insert(pendingParts, string.format("ETA Filter skipped D:%d / W:%d", tonumber(pSum.dailySkipped) or 0, tonumber(pSum.weeklySkipped) or 0))
+    end
+    if alivePending > 0 then
+        table.insert(pendingParts, string.format("AL:%d pending", alivePending))
+    end
+    if mobPending > 0 then
+        table.insert(pendingParts, string.format("MK:%d off", mobPending))
+    end
     if not nextTarget then
-        local okSum, sum = pcall(QuestService.getPeriodicFilterSummary)
-        local skipped = (okSum and type(sum) == "table" and tonumber(sum.totalSkipped)) or 0
-        if skipped > 0 then
-            local dSkip = tonumber(sum.dailySkipped) or 0
-            local wSkip = tonumber(sum.weeklySkipped) or 0
+        if metaLoading then
+            return '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive Target: Loading Quest Data...'
+        end
+        if #pendingParts > 0 then
             return string.format(
-                '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive Target: Fallback (ETA Filter skipped D:%d / W:%d)',
-                dSkip,
-                wSkip
+                '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive Target: Fallback (%s)',
+                Theme.escapeRichText(table.concat(pendingParts, " | "))
             )
         end
         return '<font color="#34D399"><b>Quest Priority Router</b></font>\nActive Target: All eligible quests complete'
     end
-    local okEta, eta = pcall(QuestService.getActiveTrainingEta)
+    local okEta, eta = pcall(QuestService.getActiveTrainingEta, nextTarget.statCode or State.activeTrainStat)
     local line = "Quest Goal: Active"
     if not okEta then
         line = "Goal: ETA unavailable (" .. Theme.escapeRichText(tostring(eta)) .. ")"
+    elseif type(eta) == "table" and eta.metadataLoading == true then
+        line = "Goal: Loading Quest Data..."
     elseif type(eta) == "table" and eta.stat then
         local rateHr = (tonumber(eta.ratePerSec) or 0) * 3600
         line = string.format(
@@ -45,6 +61,9 @@ function TabProgression.formatQuestPriorityRichText()
             State.formatNumber(rateHr),
             Theme.escapeRichText(eta.etaText or "?")
         )
+    end
+    if #pendingParts > 0 then
+        line = line .. "\nPeriodic: " .. Theme.escapeRichText(table.concat(pendingParts, " | "))
     end
     return string.format(
         '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive: [%s] %s (%s)\n%s',

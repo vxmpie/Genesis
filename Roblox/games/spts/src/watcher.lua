@@ -183,6 +183,24 @@ function Watcher.recordAction(tag, detail)
     end
 end
 
+function Watcher.getRecentActions(limit)
+    local out = {}
+    local total = #recentActions
+    local maxCount = tonumber(limit)
+    local startIdx = (maxCount and maxCount > 0) and math.max(1, total - maxCount + 1) or 1
+    for i = startIdx, total do
+        local e = recentActions[i]
+        if type(e) == "table" then
+            table.insert(out, {
+                t = e.t,
+                tag = e.tag,
+                detail = e.detail,
+            })
+        end
+    end
+    return out
+end
+
 function Watcher.getHighSignalActionsText(limit)
     local maxLines = tonumber(limit) or 6
     local lines = {}
@@ -767,9 +785,11 @@ function Watcher.dumpNow()
     ensureDirs()
     local data = State.getClientData()
     local nextQuestSummary = "N/A"
+    local curMqNo = State.getStat("MainQuestNo")
     local qInfo = Registry.getQuestInfo()
-    local nextNo = State.getStat("MainQuestNo") + 1
+    local nextNo = curMqNo + 1
     local nextQ = type(qInfo) == "table" and (qInfo[nextNo] or qInfo[tostring(nextNo)]) or nil
+    local qStatus = (type(Registry.getQuestDataStatus) == "function") and Registry.getQuestDataStatus() or nil
     if type(nextQ) == "table" and type(Registry.parseMainQuestReqs) == "function" then
         local reqs = Registry.parseMainQuestReqs(nextQ)
         local parts = {}
@@ -777,6 +797,12 @@ function Watcher.dumpNow()
             table.insert(parts, string.format("%s %s/%s", tostring(r.statCode or r.key), State.formatNumber(r.current), State.formatNumber(r.req)))
         end
         nextQuestSummary = string.format("#%d: %s", nextNo, #parts > 0 and table.concat(parts, ", ") or "None")
+    elseif type(qStatus) == "table" and qStatus.questInfoLoaded ~= true then
+        nextQuestSummary = "Quest_INFO Loading"
+    elseif type(qInfo) == "table" and next(qInfo) ~= nil then
+        nextQuestSummary = string.format("All Main Quests Complete (#%d)", curMqNo)
+    else
+        nextQuestSummary = "Quest_INFO Loading"
     end
 
     local elapsedMin = math.max(1 / 60, (os.clock() - (State.startedAt or os.clock())) / 60)
@@ -807,7 +833,7 @@ function Watcher.dumpNow()
     end
     local okQs, qs = pcall(require, "services/quest_service")
     if trainingEta == nil and okQs and type(qs) == "table" and type(qs.getActiveTrainingEta) == "function" then
-        local okEta, etaRes = pcall(qs.getActiveTrainingEta)
+        local okEta, etaRes = pcall(qs.getActiveTrainingEta, State.activeTrainStat)
         if okEta then
             trainingEta = etaRes
         end
@@ -877,7 +903,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.1",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -1369,7 +1395,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.1",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,

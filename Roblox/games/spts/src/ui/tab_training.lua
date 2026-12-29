@@ -11,6 +11,26 @@ local Theme = require("ui/theme")
 local TabTraining = {}
 
 -- --- Helpers ---
+local function formatPeriodicPendingSuffix(sum)
+    if type(sum) ~= "table" then
+        return ""
+    end
+    local parts = {}
+    local skipped = tonumber(sum.totalSkipped) or 0
+    if skipped > 0 then
+        table.insert(parts, string.format("ETA-Filtered (D:%d / W:%d)", tonumber(sum.dailySkipped) or 0, tonumber(sum.weeklySkipped) or 0))
+    end
+    local alivePending = tonumber(sum.alivePending) or 0
+    if alivePending > 0 then
+        table.insert(parts, string.format("AL:%d pending", alivePending))
+    end
+    local mobPending = tonumber(sum.disabledMobPending) or 0
+    if mobPending > 0 then
+        table.insert(parts, string.format("MK:%d off", mobPending))
+    end
+    return table.concat(parts, " | ")
+end
+
 function TabTraining.formatQuestEtaLine()
     local activeStat = select(1, TrainService.resolveTargetStat())
     local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
@@ -20,7 +40,23 @@ function TabTraining.formatQuestEtaLine()
     else
         okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
     end
-    if not okEta or type(eta) ~= "table" then
+    if not okEta then
+        return "Quest Goal: ETA Error (" .. Theme.escapeRichText(tostring(eta)) .. ")"
+    end
+    if type(eta) == "table" and eta.metadataLoading == true then
+        return "Quest Goal: Loading Quest Data..."
+    end
+    if type(eta) ~= "table" then
+        local okSum, sum = pcall(QuestService.getPeriodicFilterSummary)
+        if okSum and type(sum) == "table" then
+            if sum.metadataLoading == true then
+                return "Quest Goal: Loading Quest Data..."
+            end
+            local pendingTxt = formatPeriodicPendingSuffix(sum)
+            if #pendingTxt > 0 then
+                return "Quest Goal: " .. pendingTxt
+            end
+        end
         return "Quest Goal: All active prioritized goals met"
     end
     local qType = Theme.escapeRichText(eta.questLabel or eta.questType or "Quest")
@@ -28,7 +64,7 @@ function TabTraining.formatQuestEtaLine()
         return string.format("Quest Goal: [%s] %s", qType, Theme.escapeRichText(eta.etaText or "Mob Kills"))
     end
     local rateHr = (tonumber(eta.ratePerSec) or 0) * 3600
-    return string.format(
+    local line = string.format(
         "Quest Goal: [%s] %s %s / %s | Rate: %s/h | ETA: %s",
         qType,
         Theme.escapeRichText(eta.stat),
@@ -37,6 +73,18 @@ function TabTraining.formatQuestEtaLine()
         State.formatNumber(rateHr),
         Theme.escapeRichText(eta.etaText or "Calculating...")
     )
+    if eta.questType == "Breakpoint" or eta.questType == "TargetQueue" then
+        local pSum = type(eta.periodicFilter) == "table" and eta.periodicFilter or nil
+        if not pSum then
+            local okSum, sum = pcall(QuestService.getPeriodicFilterSummary)
+            pSum = (okSum and type(sum) == "table") and sum or nil
+        end
+        local pendingTxt = formatPeriodicPendingSuffix(pSum)
+        if #pendingTxt > 0 then
+            line = line .. " | " .. pendingTxt
+        end
+    end
+    return line
 end
 
 local function buildPilotSubTab(ctx, box)
