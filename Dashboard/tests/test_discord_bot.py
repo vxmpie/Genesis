@@ -11,61 +11,56 @@ DASHBOARD_DIR = str(Path(__file__).resolve().parents[1])
 if DASHBOARD_DIR not in sys.path:
     sys.path.insert(0, DASHBOARD_DIR)
 
-from backend.services import discord_bot, intel_feeds  # noqa: E402
+from backend.services import discord_bot, discord_templates, intel_feeds  # noqa: E402
 
 _EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+_DASH_RE = re.compile(r"[\u2013\u2014]")
 
 
 class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
     def test_slash_commands_topics_and_bilingual_builders(self) -> None:
         raw_cmds = json.dumps(discord_bot.SLASH_COMMANDS)
         self.assertIsNone(_EMOJI_RE.search(raw_cmds))
-        self.assertEqual(discord_bot.GUILD_MOTHERSHIP_NAME, "Genesis Motherboard")
+        self.assertIsNone(_DASH_RE.search(raw_cmds))
+        self.assertEqual(discord_bot.GUILD_HUB_NAME, "Genesis Gamer Hub")
+        self.assertEqual(discord_bot.TOPOLOGY_VERSION, 5)
 
         for ch_name, topic in discord_bot.CHANNEL_TOPICS.items():
             self.assertNotIn("//", topic, f"Found // in topic for {ch_name}")
             self.assertIsNone(_EMOJI_RE.search(topic))
+            self.assertIsNone(_DASH_RE.search(topic))
             self.assertIn("|", topic, f"Expected bilingual separator in topic for {ch_name}")
 
-        for cat in (
-            discord_bot.CATEGORY_HUD,
-            discord_bot.CATEGORY_BRIDGE,
-            discord_bot.CATEGORY_INTEL,
-            discord_bot.CATEGORY_CREW,
-            discord_bot.CATEGORY_COMMS,
-        ):
+        for cat in discord_templates.ALL_CATEGORIES:
             self.assertNotIn("//", cat)
             self.assertIsNone(_EMOJI_RE.search(cat))
+            self.assertIsNone(_DASH_RE.search(cat))
 
         api_cmds = discord_bot.get_discord_api_commands()
         self.assertTrue(all(not k.startswith("_") for c in api_cmds for k in c))
         cmd_names = {c["name"] for c in api_cmds}
         self.assertTrue(
             {
-                "bridge",
-                "wall",
-                "briefing",
-                "lang",
                 "status",
-                "google",
-                "ai",
-                "tech",
-                "world",
-                "loot",
-                "boost",
+                "spts",
+                "warnetopia",
+                "key",
                 "mumu",
-                "recover",
-                "screenshot",
-                "processes",
+                "boost",
                 "clean",
-                "purge",
+                "screenshot",
+                "clear-alerts",
+                "briefing",
+                "loot",
+                "google",
+                "lang",
                 "log",
-                "note",
-                "feed-add",
-                "feed-remove",
+                "run",
                 "cmd-add",
                 "cmd-remove",
-                "run",
+                "feed-add",
+                "feed-remove",
+                "setup-server",
             }.issubset(cmd_names)
         )
 
@@ -143,6 +138,10 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
             discord_bot,
             "get_top_processes",
             return_value=[{"pid": 100, "name": "MuMuNxDevice.exe", "ram_mb": 1450.0, "protected": True}],
+        ), patch.object(
+            discord_bot,
+            "get_live_spts_snapshot",
+            return_value={"online": True, "rank": "S+", "fps": 60, "delta_key": {"tracked": True, "state": "armed", "short_text": "18h 20m"}},
         ):
             deck_dual = discord_bot.build_deck_payload("dual")
             deck_th = discord_bot.build_deck_payload("th")
@@ -153,20 +152,22 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
             hud = discord_bot.format_hud_channel_names()
 
         for obj in (deck_dual, deck_th, wall_en, status, mumu, procs, hud):
-            self.assertIsNone(_EMOJI_RE.search(json.dumps(obj, ensure_ascii=False)))
+            dumped = json.dumps(obj, ensure_ascii=False)
+            self.assertIsNone(_EMOJI_RE.search(dumped))
+            self.assertIsNone(_DASH_RE.search(dumped))
 
-        self.assertIn("แผงควบคุมหลักประจำยาน", deck_dual["embeds"][0]["title"])
-        self.assertEqual(deck_th["embeds"][0]["title"], "[GENESIS MOTHERBOARD] แผงควบคุมหลักประจำยาน")
-        self.assertEqual(wall_en["embeds"][0]["title"], "[COMMAND WALL] GENESIS MOTHERBOARD MASTER DIRECTORY")
-        self.assertEqual(len(deck_dual["components"]), 5)
-        deck_custom_ids = {
-            btn.get("custom_id")
-            for row in deck_dual["components"]
-            for btn in row.get("components", [])
-        }
-        self.assertIn("cmd:compact_vdi", deck_custom_ids)
-        self.assertIn("cmd:toggle_auto_clean", deck_custom_ids)
+        self.assertIn("แผงควบคุมพีซี", deck_dual["embeds"][0]["title"])
+        self.assertEqual(deck_th["embeds"][0]["title"], "[PC CONSOLE] แผงควบคุมพีซีและบำรุงรักษา")
+        self.assertEqual(wall_en["embeds"][0]["title"], "[GUIDE] COMMAND DIRECTORY")
+        self.assertEqual(len(deck_dual["components"]), 3)
+        self.assertEqual(len(deck_dual["components"][0]["components"]), 5)
+        self.assertEqual(deck_dual["components"][1]["components"][0]["custom_id"], "sel:pc_maint")
+        self.assertEqual(len(deck_dual["components"][2]["components"]), 2)
         self.assertEqual(len(hud), 4)
+        self.assertTrue(hud[0].startswith("PC:"))
+        self.assertTrue(hud[1].startswith("MUMU:"))
+        self.assertTrue(hud[2].startswith("SPTS:"))
+        self.assertTrue(hud[3].startswith("KEY:"))
 
     def test_dynamic_feeds_lang_cycle_and_custom_commands_encapsulation(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -324,7 +325,7 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
         ):
             payload, files = await discord_bot._execute_command_action("boost")
         self.assertIsNone(files)
-        self.assertIn("Reactor RAM Boost Executed", payload["embeds"][0]["title"])
+        self.assertIn("RAM Boost Completed", payload["embeds"][0]["title"])
 
         with patch.object(
             discord_bot,
@@ -376,7 +377,7 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Distant Space", gp_lines[0])
         self.assertNotIn("Mark of the Deep", gp_lines[0])
 
-    async def test_readonly_board_overwrites_and_single_slot_popup_ttl(self) -> None:
+    async def test_readonly_board_overwrites_and_ephemeral_interactions(self) -> None:
         ow = discord_bot.build_readonly_board_overwrites("111", "222", "333")
         self.assertEqual(len(ow), 3)
         everyone_deny = int(ow[0]["deny"])
@@ -387,42 +388,40 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(everyone_allow & discord_bot.PERMISSION_READ_MESSAGE_HISTORY)
 
         mock_state = {
-            "command_deck_channel_id": "ch_bridge",
+            "channel_ids": {"pc_console": "ch_pc_console", "my_vault": "ch_vault"},
+            "board_message_ids": {"pc_console": "msg_board_main"},
+            "command_deck_channel_id": "ch_pc_console",
             "deck_message_id": "msg_board_main",
-            "command_wall_channel_id": "ch_wall",
-            "command_wall_message_id": "msg_wall_main",
-            "dropzone_channel_id": "ch_datacore",
-            "intel_channel_ids": {"loot": "ch_loot"},
-            "intel_message_ids": {"loot": "msg_loot_main"},
-            "active_popups": {},
+            "dropzone_channel_id": "ch_vault",
         }
 
         deleted_paths: list[str] = []
-        patch_seq = 0
+        callbacks: list[dict] = []
+        patches: list[dict] = []
 
-        async def fake_discord_api(method: str, path: str, bot_token: str | None = None, **kwargs):
-            nonlocal patch_seq
+        async def fake_discord_api(method: str, path: str, bot_token: str | None = None, payload=None, **kwargs):
             if method == "DELETE":
                 deleted_paths.append(path)
                 return 204, {}, ""
-            if method == "GET" and "/messages?limit=30" in path:
-                return 200, [{"id": "msg_board_main", "type": 0}], ""
+            if method == "POST" and path.endswith("/callback"):
+                callbacks.append(payload or {})
+                return 204, {}, ""
             if method == "PATCH" and path.endswith("/messages/@original"):
-                patch_seq += 1
-                return 200, {"id": f"popup_{patch_seq}"}, ""
+                patches.append(payload or {})
+                return 200, {"id": "eph_msg_1"}, ""
             return 200, {}, ""
 
-        svc = discord_bot.DiscordBotService(popup_ttl_sec=0.08)
+        svc = discord_bot.DiscordBotService()
         with patch.object(discord_bot, "load_station_state", return_value=mock_state), patch.object(
             discord_bot, "save_station_state"
         ), patch.object(discord_bot, "_discord_api", side_effect=fake_discord_api), patch.object(
             discord_bot, "_execute_command_action", return_value=({"embeds": [{"title": "[ONLINE] Test"}]}, None)
         ):
             await svc._handle_datacore_message(
-                {"id": "stray_user_msg_1", "channel_id": "ch_bridge", "type": 0, "author": {"bot": False}},
+                {"id": "stray_user_msg_1", "channel_id": "ch_pc_console", "type": 0, "author": {"bot": False}},
                 "fake_token",
             )
-            self.assertIn("/channels/ch_bridge/messages/stray_user_msg_1", deleted_paths)
+            self.assertIn("/channels/ch_pc_console/messages/stray_user_msg_1", deleted_paths)
 
             await svc._handle_interaction(
                 {
@@ -430,14 +429,14 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
                     "token": "tok_1",
                     "application_id": "app_1",
                     "type": 3,
-                    "channel_id": "ch_bridge",
+                    "channel_id": "ch_pc_console",
                     "message": {"id": "msg_board_main"},
                     "data": {"custom_id": "cmd:status"},
                 },
                 "fake_token",
             )
-            first_popup = svc._active_popups.get("ch_bridge")
-            self.assertIsNotNone(first_popup)
+            self.assertEqual(callbacks[0], {"type": 5, "data": {"flags": 64}})
+            self.assertEqual(patches[0].get("flags"), 64)
 
             await svc._handle_interaction(
                 {
@@ -445,58 +444,43 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
                     "token": "tok_2",
                     "application_id": "app_1",
                     "type": 3,
-                    "channel_id": "ch_bridge",
+                    "channel_id": "ch_pc_console",
                     "message": {"id": "msg_board_main"},
-                    "data": {"custom_id": "cmd:mumu"},
+                    "data": {"custom_id": "cmd:deck_refresh"},
                 },
                 "fake_token",
             )
-            await asyncio.sleep(0.02)
-            self.assertIn(f"/channels/ch_bridge/messages/{first_popup}", deleted_paths)
-            second_popup = svc._active_popups.get("ch_bridge")
-            self.assertIsNotNone(second_popup)
-            self.assertNotEqual(first_popup, second_popup)
+            self.assertEqual(callbacks[1], {"type": 6})
 
-            await asyncio.sleep(0.12)
-            self.assertIn(f"/channels/ch_bridge/messages/{second_popup}", deleted_paths)
-            self.assertNotIn("ch_bridge", svc._active_popups)
-
-    async def test_central_command_and_one_click_alert_sweeper(self) -> None:
+    async def test_alert_sweeper_protects_pinned_v5_boards(self) -> None:
         mock_state = {
             "lang": "dual",
-            "reactor_channel_id": "ch_reactor",
-            "command_deck_channel_id": "ch_bridge",
-            "deck_message_id": "msg_bridge_pinned",
-            "command_wall_channel_id": "ch_wall",
-            "command_wall_message_id": "msg_wall_pinned",
-            "central_command_channel_id": "ch_central",
-            "central_command_message_id": "msg_central_pinned",
-            "intel_channel_ids": {"google": "ch_google", "ai": "ch_ai"},
-            "intel_message_ids": {"google": "msg_google_pinned", "ai": "msg_ai_pinned"},
-            "active_popups": {"ch_bridge": "old_popup_1"},
+            "channel_ids": {
+                "pc_alerts": "ch_pc_alerts",
+                "roblox_alerts": "ch_roblox_alerts",
+                "delta_key": "ch_delta_key",
+                "pc_console": "ch_pc_console",
+                "google_ai_radar": "ch_google",
+                "tech_and_ai": "ch_tech_ai",
+            },
+            "board_message_ids": {
+                "pc_alerts": "msg_pc_alerts_hdr",
+                "roblox_alerts": "msg_roblox_alerts_hdr",
+                "delta_key": "msg_delta_key_pinned",
+                "pc_console": "msg_pc_console_pinned",
+                "google_ai_radar": "msg_google_pinned",
+                "tech_and_ai": "msg_tech_ai_pinned",
+            },
+            "active_popups": {"ch_pc_console": "old_popup_1"},
         }
 
         locked = discord_bot.get_locked_board_channel_ids(mock_state)
-        self.assertIn("ch_central", locked)
+        self.assertIn("ch_delta_key", locked)
+        self.assertIn("ch_roblox_alerts", locked)
         self.assertEqual(
-            discord_bot.get_pinned_board_msg_id_for_channel("ch_central", mock_state),
-            "msg_central_pinned",
+            discord_bot.get_pinned_board_msg_id_for_channel("ch_pc_console", mock_state),
+            "msg_pc_console_pinned",
         )
-
-        with patch.object(discord_bot, "load_station_state", return_value=mock_state):
-            central_payload = discord_bot.build_central_command_payload("dual")
-        self.assertIsNone(_EMOJI_RE.search(json.dumps(central_payload)))
-        central_custom_ids = {
-            btn.get("custom_id")
-            for row in central_payload["components"]
-            for btn in row.get("components", [])
-        }
-        self.assertIn("cmd:purge_all_alerts", central_custom_ids)
-        self.assertIn("cmd:central_refresh", central_custom_ids)
-
-        cmd_names = {c["name"] for c in discord_bot.get_discord_api_commands()}
-        self.assertIn("central", cmd_names)
-        self.assertIn("clear-alerts", cmd_names)
 
         purge_calls: list[dict] = []
 
@@ -504,29 +488,22 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
             purge_calls.append(kwargs)
             return {"ok": True, "deleted_count": 3, "scanned": 4, "errors": 0}
 
-        with patch.object(discord_bot, "CONFIG", {"alerts": {"discord_channel_id": "ch_reactor"}}), patch.object(
+        with patch.object(discord_bot, "CONFIG", {"alerts": {"discord_channel_id": "ch_pc_alerts"}}), patch.object(
             discord_bot, "load_station_state", return_value=mock_state
-        ), patch.object(
-            discord_bot, "save_station_state"
-        ) as mock_save, patch.object(
+        ), patch.object(discord_bot, "save_station_state") as mock_save, patch.object(
             discord_bot, "purge_discord_channel_messages", side_effect=fake_purge
         ):
             payload_all, _ = await discord_bot._execute_command_action("purge_all_alerts", {"from_button": True})
-            self.assertIn("Station-Wide Alert Sweep Completed", payload_all["embeds"][0]["title"])
+            self.assertIn("All Alerts Cleared", payload_all["embeds"][0]["title"])
             self.assertEqual(len(purge_calls), 6)
             self.assertTrue(all(c["keep_latest"] == 0 for c in purge_calls))
 
             google_call = next(c for c in purge_calls if c["channel_id"] == "ch_google")
             self.assertIn("msg_google_pinned", google_call["exclude_message_ids"])
-            central_call = next(c for c in purge_calls if c["channel_id"] == "ch_central")
-            self.assertIn("msg_central_pinned", central_call["exclude_message_ids"])
+            key_call = next(c for c in purge_calls if c["channel_id"] == "ch_delta_key")
+            self.assertIn("msg_delta_key_pinned", key_call["exclude_message_ids"])
             self.assertEqual(mock_state["active_popups"], {})
             mock_save.assert_called_once()
-
-            purge_calls.clear()
-            await discord_bot._execute_command_action("purge", {"from_button": True})
-            self.assertEqual(len(purge_calls), 1)
-            self.assertEqual(purge_calls[0]["keep_latest"], 0)
 
 
 if __name__ == "__main__":

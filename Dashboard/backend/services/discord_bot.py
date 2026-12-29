@@ -19,7 +19,46 @@ import websockets
 
 from backend.core.config import CONFIG, DATA_DIR
 from backend.core.events import add_event
-from backend.services.discord_notifier import DISCORD_API_BASE, purge_discord_channel_messages, sanitize_error_text
+from backend.services.discord_notifier import (
+    DISCORD_API_BASE,
+    purge_discord_channel_messages,
+    sanitize_error_text,
+)
+from backend.services.discord_roblox import (
+    capture_roblox_screenshot_png,
+    get_live_delta_key_snapshot,
+    get_live_spts_snapshot,
+    get_live_warnetopia_snapshot,
+    inject_delta_key_adb,
+    reset_delta_key_timer_adb,
+)
+from backend.services.discord_templates import (
+    ALL_CATEGORIES,
+    BOT_HUB_NICK,
+    CATEGORY_CHILL,
+    CATEGORY_FEEDS,
+    CATEGORY_PC,
+    CATEGORY_ROBLOX,
+    CATEGORY_START,
+    CATEGORY_STATS,
+    CHANNEL_TOPICS,
+    GUILD_HUB_NAME,
+    HUD_V5_PREFIXES,
+    ROLE_DEFINITIONS,
+    SELF_ROLE_KEYS,
+    TOPOLOGY_VERSION,
+    attach_tech_tab_menu,
+    build_command_guide_payload,
+    build_delta_key_hub_payload,
+    build_pc_alerts_header_payload,
+    build_pc_console_payload,
+    build_roblox_alerts_header_payload,
+    build_spts_board_payload,
+    build_vault_header_payload,
+    build_warnetopia_board_payload,
+    build_welcome_hub_payload,
+    format_v5_hud_channel_names,
+)
 from backend.services.intel_feeds import (
     DISCORD_DATA_DIR,
     VALID_FEED_CATEGORIES,
@@ -54,7 +93,6 @@ from backend.services.maintenance import (
 )
 from backend.services.mumu_monitor import (
     check_mumu_health,
-    find_mumu_adb,
     get_adb_port_for_instance,
     get_instance_place_id,
     recover_roblox_instance,
@@ -62,44 +100,15 @@ from backend.services.mumu_monitor import (
 from backend.services.telemetry import get_session_summary, get_system_metrics, get_top_processes
 from backend.services.tunnel import get_tunnel_status
 
-# --- Constants & Motherboard Topology ---
+# --- Constants & Permissions ---
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STATION_STATE_PATH = DISCORD_DATA_DIR / "station.json"
 COMMANDS_REGISTRY_PATH = DISCORD_DATA_DIR / "commands.json"
 NOTES_PATH = DISCORD_DATA_DIR / "notes.json"
-USER_AGENT = "Genesis-Motherboard-Core/4.2"
+USER_AGENT = "Genesis-Gamer-Hub/5.0"
 
-GUILD_MOTHERSHIP_NAME = "Genesis Motherboard"
-BOT_MOTHERSHIP_NICK = "MOTHERBOARD CORE"
-
-CATEGORY_HUD = "[00] TELEMETRY ARRAY"
-CATEGORY_BRIDGE = "[01] BRIDGE COMMAND"
-CATEGORY_INTEL = "[02] INTEL CORTEX"
-CATEGORY_CREW = "[03] CREW QUARTERS"
-CATEGORY_COMMS = "[04] COMMS & AIRLOCKS"
-
-HUD_CHANNEL_PREFIXES = ("CORE:", "FLEET:", "HULL C:", "BKK:")
-
-ROLE_DEFINITIONS: list[dict] = [
-    {"key": "overlord", "name": "OVERLORD", "color": 0xF59E0B, "hoist": True, "mentionable": True},
-    {"key": "core", "name": "MOTHERBOARD CORE", "color": 0x06B6D4, "hoist": True, "mentionable": True},
-    {"key": "audio", "name": "AUDIO DRONE", "color": 0x8B5CF6, "hoist": True, "mentionable": True},
-]
-
-CHANNEL_TOPICS: dict[str, str] = {
-    "bridge-command": "Main Bridge Console & Interactive Hardware/Intel Controls | แผงควบคุมหลักสั่งการระบบเครื่องและเรดาร์ข่าวกรอง",
-    "command-wall": "Dynamic Slash Command Directory, Custom Macros & Active Feeds | กำแพงคู่มือคำสั่งแบบไดนามิก คำสั่งลัด และแหล่งข่าวทั้งหมด",
-    "central-command": "Central Command Hub: One-Click Alert Sweeper, Board Sync & Station Controls | ห้องคำสั่งส่วนกลาง กดปุ่มเดียวล้างข้อความแจ้งเตือนค้างทุกห้องและสั่งการระบบทันที",
-    "reactor-telemetry": "Automated System Incident, Watchdog Recovery & Memory Guard Alerts | ห้องแจ้งเตือนสถานะระบบ การกู้คืนบอท และหน่วยความจำอัตโนมัติ",
-    "captain-datacore": "Personal Vault & Dropzone: Drop text/links/files here or use /log to auto-archive | คลังเก็บโน้ตและลิงก์ส่วนตัว พิมพ์หรือวางลิงก์ในห้องนี้เพื่อบันทึกเข้า Vault อัตโนมัติ",
-    "google-gemini-radar": "Official Google AI, Gemini Models, DeepMind, Gemini CLI & Local Antigravity Updates | เรดาร์แจ้งเตือนอัปเดต Google, โมเดล Gemini ใหม่ และเวอร์ชัน Antigravity ทันที",
-    "ai-singularity-feed": "Live AI Research Papers (HuggingFace) & Artificial Intelligence News | อัปเดตเปเปอร์วิจัย AI และข่าวเทคโนโลยีปัญญาประดิษฐ์",
-    "tech-cyber-radar": "Hacker News, GitHub Trending, CISA Zero-Day CVE & Tech Radar | เรดาร์ข่าววิศวกรรมซอฟต์แวร์ โปรเจกต์ฮิตบน GitHub และเตือนภัยไซเบอร์",
-    "world-market-pulse": "BBC World News, Bangkok Weather Sensors, Crypto/FX Tickers & GitHub Activity | ข่าวโลก สภาพอากาศกรุงเทพฯ ราคาคริปโต/ค่าเงิน และความเคลื่อนไหว GitHub",
-    "free-games-loot": "Epic Games Store Freebies & 100%-Off PC Game Giveaways | เรดาร์แจ้งเตือนเกมแจกฟรี 100% บน Epic Games และ PC",
-    "observation-lounge": "General Discussion & Personal Lounge | ห้องสนทนาทั่วไปและพักผ่อน",
-    "holodeck-archives": "Clips, Highlights & Media Archives | คลังเก็บคลิป ไฮไลต์ และรูปภาพ",
-}
+HUD_CHANNEL_PREFIXES = HUD_V5_PREFIXES
+EPHEMERAL_FLAG = 64
 
 PERMISSION_ADD_REACTIONS = 1 << 6
 PERMISSION_VIEW_CHANNEL = 1 << 10
@@ -118,96 +127,98 @@ POPUP_TTL_SECONDS = 120.0
 
 SLASH_COMMANDS: list[dict] = [
     {
-        "_group_en": "Bridge & Overview",
-        "_group_th": "แผงควบคุมหลักและภาพรวม",
-        "_desc_th": "เปิดหรือรีเฟรชแผงควบคุมหลัก Genesis Motherboard",
-        "name": "bridge",
-        "description": "Spawn or refresh the Genesis Motherboard Bridge Console",
+        "_group_en": "PC & System",
+        "_group_th": "ควบคุมพีซีและระบบ",
+        "_desc_th": "ดูสถานะ CPU, RAM, GPU, Disk, Ping และ Tunnel สด",
+        "name": "status",
+        "description": "Live PC telemetry (CPU, RAM, GPU, Disk, Ping, Tunnel)",
         "type": 1,
     },
     {
-        "_group_en": "Bridge & Overview",
-        "_group_th": "แผงควบคุมหลักและภาพรวม",
-        "_desc_th": "แสดงและซิงค์กำแพงคู่มือคำสั่งทั้งหมด (#command-wall)",
-        "name": "wall",
-        "description": "Display and sync the dynamic Master Command Wall",
-        "type": 1,
-    },
-    {
-        "_group_en": "Bridge & Overview",
-        "_group_th": "แผงควบคุมหลักและภาพรวม",
-        "_desc_th": "เปิดหรือรีเฟรชห้องคำสั่งส่วนกลาง (#central-command)",
-        "name": "central",
-        "description": "Spawn or refresh the Central Command Hub (#central-command)",
-        "type": 1,
-    },
-    {
-        "_group_en": "Bridge & Overview",
-        "_group_th": "แผงควบคุมหลักและภาพรวม",
-        "_desc_th": "กดครั้งเดียวล้างข้อความแจ้งเตือนค้างทุกห้องในระบบ",
-        "name": "clear-alerts",
-        "description": "One-click sweep of all lingering alert and notification messages across all station channels",
-        "type": 1,
-    },
-    {
-        "_group_en": "Bridge & Overview",
-        "_group_th": "แผงควบคุมหลักและภาพรวม",
-        "_desc_th": "รายงานสรุปครบชุด (สถานะเครื่อง + อากาศ + ตลาด + ข่าว AI/Tech)",
-        "name": "briefing",
-        "description": "Unified Omni-Briefing (Hardware + Weather + Markets + AI/Tech)",
-        "type": 1,
-    },
-    {
-        "_group_en": "Bridge & Overview",
-        "_group_th": "แผงควบคุมหลักและภาพรวม",
-        "_desc_th": "สลับภาษาของบอร์ดและคำสั่ง (2 ภาษา DUAL / ไทย TH / อังกฤษ EN)",
-        "name": "lang",
-        "description": "Switch Discord station language mode (dual, th, en)",
+        "_group_en": "Roblox & MuMu",
+        "_group_th": "Roblox และ MuMu",
+        "_desc_th": "ดูข้อมูลสด SPTS จาก MuMu ADB (สเตตัส เรท เควสต์ ETA)",
+        "name": "spts",
+        "description": "Live SPTS telemetry board from MuMu ADB",
         "type": 1,
         "options": [
             {
-                "name": "mode",
-                "description": "Language display mode (omit to cycle)",
-                "type": 3,
+                "name": "instance",
+                "description": "MuMu instance index (1-10)",
+                "type": 4,
                 "required": False,
-                "choices": [
-                    {"name": "Bilingual (EN + TH)", "value": "dual"},
-                    {"name": "Thai Only (TH)", "value": "th"},
-                    {"name": "English Only (EN)", "value": "en"},
-                ],
+                "min_value": 1,
+                "max_value": 10,
             }
         ],
     },
     {
-        "_group_en": "Reactor & Hardware Control",
-        "_group_th": "ควบคุมฮาร์ดแวร์และหน่วยความจำ",
-        "_desc_th": "ดูสถานะ CPU, RAM, GPU, Disk, Ping และลิงก์ Tailscale สดๆ",
-        "name": "status",
-        "description": "Full reactor and hull telemetry (CPU, RAM, GPU, Disk, Ping, Tunnel)",
+        "_group_en": "Roblox & MuMu",
+        "_group_th": "Roblox และ MuMu",
+        "_desc_th": "ดูสถานะร้านและล็อกคราฟต์สด Warnetopia จาก MuMu ADB",
+        "name": "warnetopia",
+        "description": "Live Warnetopia shop and crafting board from MuMu ADB",
+        "type": 1,
+        "options": [
+            {
+                "name": "instance",
+                "description": "MuMu instance index (1-10)",
+                "type": 4,
+                "required": False,
+                "min_value": 1,
+                "max_value": 10,
+            }
+        ],
+    },
+    {
+        "_group_en": "Roblox & MuMu",
+        "_group_th": "Roblox และ MuMu",
+        "_desc_th": "เช็กเวลา รีเซ็ต 24 ชม. หรือวางคีย์ Delta Key ผ่าน ADB",
+        "name": "key",
+        "description": "Check status, reset 24h timer, or inject Delta key via ADB",
+        "type": 1,
+        "options": [
+            {
+                "name": "action",
+                "description": "Delta key action",
+                "type": 3,
+                "required": False,
+                "choices": [
+                    {"name": "Status", "value": "status"},
+                    {"name": "Reset 24h Timer", "value": "reset"},
+                    {"name": "Inject Key (ADB)", "value": "inject"},
+                ],
+            },
+            {
+                "name": "key_text",
+                "description": "Delta key string (only used with action:inject, never echoed)",
+                "type": 3,
+                "required": False,
+            },
+        ],
+    },
+    {
+        "_group_en": "Roblox & MuMu",
+        "_group_th": "Roblox และ MuMu",
+        "_desc_th": "ดูสถานะจอ MuMu บัญชี เกมที่รัน และปุ่มกู้คืนรายจอ",
+        "name": "mumu",
+        "description": "Inspect MuMu fleet, Roblox presence, and recovery controls",
         "type": 1,
     },
     {
-        "_group_en": "Reactor & Hardware Control",
-        "_group_th": "ควบคุมฮาร์ดแวร์และหน่วยความจำ",
-        "_desc_th": "จัดอันดับ Top 10 โปรเซสที่กินแรมสูงสุดบนเครื่อง",
-        "name": "processes",
-        "description": "List top 10 resource-consuming processes on Genesis Motherboard",
-        "type": 1,
-    },
-    {
-        "_group_en": "Reactor & Hardware Control",
-        "_group_th": "ควบคุมฮาร์ดแวร์และหน่วยความจำ",
-        "_desc_th": "สั่ง RAM Boost ล้าง Standby List และลดขนาด Working Set ทันที",
+        "_group_en": "PC & System",
+        "_group_th": "ควบคุมพีซีและระบบ",
+        "_desc_th": "สั่ง RAM Boost ล้าง Standby List ทันที",
         "name": "boost",
-        "description": "Execute Reactor RAM Boost (Standby List purge and working set trim)",
+        "description": "Execute RAM Boost (Standby List purge and working set trim)",
         "type": 1,
     },
     {
-        "_group_en": "Reactor & Hardware Control",
-        "_group_th": "ควบคุมฮาร์ดแวร์และหน่วยความจำ",
-        "_desc_th": "สั่ง Deep Clean, พรีวิวแคช, บีบอัด VDI จอ MuMu ที่ปิดอยู่ หรือเปิด/ปิด Auto Clean",
+        "_group_en": "PC & System",
+        "_group_th": "ควบคุมพีซีและระบบ",
+        "_desc_th": "ล้างขยะระบบ พรีวิวแคช บีบอัด VDI หรือสลับ Auto Clean",
         "name": "clean",
-        "description": "Hull Deep Clean, preview targets, compact stopped VDI disks, or toggle Auto Clean",
+        "description": "Deep Clean, preview targets, compact stopped VDI, or toggle Auto Clean",
         "type": 1,
         "options": [
             {
@@ -226,16 +237,16 @@ SLASH_COMMANDS: list[dict] = [
         ],
     },
     {
-        "_group_en": "Reactor & Hardware Control",
-        "_group_th": "ควบคุมฮาร์ดแวร์และหน่วยความจำ",
-        "_desc_th": "แคปภาพหน้าจอ MuMu หรือหน้า Desktop ส่งเป็น PNG เข้าแชท",
+        "_group_en": "PC & System",
+        "_group_th": "ควบคุมพีซีและระบบ",
+        "_desc_th": "แคปภาพหน้าจอ MuMu หรือ Desktop เป็น PNG",
         "name": "screenshot",
-        "description": "Capture live PNG sensor frame from MuMu or Host desktop",
+        "description": "Capture live PNG screenshot from MuMu or Host desktop",
         "type": 1,
         "options": [
             {
                 "name": "target",
-                "description": "Capture target (default: mumu if running, otherwise host)",
+                "description": "Capture target",
                 "type": 3,
                 "required": False,
                 "choices": [
@@ -246,194 +257,160 @@ SLASH_COMMANDS: list[dict] = [
         ],
     },
     {
-        "_group_en": "Reactor & Hardware Control",
-        "_group_th": "ควบคุมฮาร์ดแวร์และหน่วยความจำ",
-        "_desc_th": "ล้างข้อความเก่าในห้องแจ้งเตือน #reactor-telemetry",
-        "name": "purge",
-        "description": "Purge messages from the #reactor-telemetry alerts channel",
-        "type": 1,
-        "options": [
-            {
-                "name": "limit",
-                "description": "Max messages to scan and delete (default 100)",
-                "type": 4,
-                "required": False,
-                "min_value": 1,
-                "max_value": 500,
-            }
-        ],
-    },
-    {
-        "_group_en": "MuMu Drone Fleet",
-        "_group_th": "จัดการจอ MuMu และบอท Roblox",
-        "_desc_th": "เช็กสถานะ MuMu ทุกจอ บัญชี เกมที่รัน และปุ่มกดกู้คืนรายจอ",
-        "name": "mumu",
-        "description": "Inspect MuMu drone fleet, Roblox presence, and recovery controls",
+        "_group_en": "PC & System",
+        "_group_th": "ควบคุมพีซีและระบบ",
+        "_desc_th": "ล้างข้อความแจ้งเตือนค้างทุกห้องในคลิกเดียว",
+        "name": "clear-alerts",
+        "description": "Sweep lingering alerts across PC, Roblox, Key, and feed channels",
         "type": 1,
     },
     {
-        "_group_en": "MuMu Drone Fleet",
-        "_group_th": "จัดการจอ MuMu และบอท Roblox",
-        "_desc_th": "สั่งกู้คืนและเปิด Roblox ใหม่ตามหมายเลขจอ หรือทำทุกจอที่เปิดอยู่",
-        "name": "recover",
-        "description": "Trigger Roblox drone recovery on an instance or all active instances",
-        "type": 1,
-        "options": [
-            {
-                "name": "instance",
-                "description": "Instance index (1-10). Leave empty to recover all active instances.",
-                "type": 4,
-                "required": False,
-                "min_value": 1,
-                "max_value": 10,
-            }
-        ],
-    },
-    {
-        "_group_en": "Omniscient Intel Cortex",
-        "_group_th": "เรดาร์ข่าวสารและข้อมูลโลก",
-        "_desc_th": "เรดาร์อัปเดต Google AI, โมเดล Gemini, DeepMind, Gemini CLI และเวอร์ชัน Antigravity ในเครื่อง",
-        "name": "google",
-        "description": "Google, Gemini models, DeepMind, Gemini CLI & local Antigravity radar",
+        "_group_en": "News & Briefing",
+        "_group_th": "ข่าวสารและสรุปประจำวัน",
+        "_desc_th": "สรุปครบชุด (สเปกเครื่อง + อากาศ + ตลาด + ข่าว AI/Tech)",
+        "name": "briefing",
+        "description": "Unified briefing (Hardware + Weather + Markets + AI/Tech)",
         "type": 1,
     },
     {
-        "_group_en": "Omniscient Intel Cortex",
-        "_group_th": "เรดาร์ข่าวสารและข้อมูลโลก",
-        "_desc_th": "ดึงเปเปอร์วิจัย AI ยอดนิยมและข่าววงการปัญญาประดิษฐ์",
-        "name": "ai",
-        "description": "Orbital AI & Singularity Cortex (Papers + AI News + Custom Feeds)",
-        "type": 1,
-    },
-    {
-        "_group_en": "Omniscient Intel Cortex",
-        "_group_th": "เรดาร์ข่าวสารและข้อมูลโลก",
-        "_desc_th": "ดึง Hacker News, GitHub Trending, CISA Zero-Day CVE และ The Verge",
-        "name": "tech",
-        "description": "Tech, GitHub Trending & Cyber CVE Radar",
-        "type": 1,
-    },
-    {
-        "_group_en": "Omniscient Intel Cortex",
-        "_group_th": "เรดาร์ข่าวสารและข้อมูลโลก",
-        "_desc_th": "ดึงข่าวโลก BBC, สภาพอากาศ กทม., ราคาคริปโต/THB และ GitHub Activity",
-        "name": "world",
-        "description": "Planetary World Pulse, Bangkok Weather, Markets & GitHub Radar",
-        "type": 1,
-    },
-    {
-        "_group_en": "Omniscient Intel Cortex",
-        "_group_th": "เรดาร์ข่าวสารและข้อมูลโลก",
-        "_desc_th": "สแกนเกมแจกฟรี 100% บน Epic Games และร้านค้า PC",
+        "_group_en": "News & Briefing",
+        "_group_th": "ข่าวสารและสรุปประจำวัน",
+        "_desc_th": "เช็กเกมแจกฟรี 100% บน Epic Games และ PC",
         "name": "loot",
-        "description": "Orbital Supply Drop (Epic Games Freebies & 100%-Off PC Deals)",
+        "description": "Check 100%-off Epic Games and PC giveaways",
         "type": 1,
     },
     {
-        "_group_en": "Dynamic Registry & Datacore",
-        "_group_th": "ปรับแต่งฟีดข่าว คำสั่งลัด และบันทึกส่วนตัว",
-        "_desc_th": "เพิ่มแหล่งข่าว RSS/Atom ใหม่เข้าหมวด ai/tech/world/loot แบบไดนามิก",
-        "name": "feed-add",
-        "description": "Dynamically subscribe a new RSS/Atom news feed to an Intel channel",
+        "_group_en": "News & Briefing",
+        "_group_th": "ข่าวสารและสรุปประจำวัน",
+        "_desc_th": "เรดาร์อัปเดต Google AI, Gemini และ Antigravity",
+        "name": "google",
+        "description": "Google AI, Gemini models, and local Antigravity radar",
         "type": 1,
-        "options": [
-            {
-                "name": "category",
-                "description": "Target Intel category",
-                "type": 3,
-                "required": True,
-                "choices": [
-                    {"name": "Google & Gemini", "value": "google"},
-                    {"name": "AI Cortex", "value": "ai"},
-                    {"name": "Tech Radar", "value": "tech"},
-                    {"name": "World Pulse", "value": "world"},
-                    {"name": "Free Loot", "value": "loot"},
-                ],
-            },
-            {"name": "name", "description": "Display title for this source", "type": 3, "required": True},
-            {"name": "url", "description": "RSS or Atom XML feed URL", "type": 3, "required": True},
-        ],
     },
     {
-        "_group_en": "Dynamic Registry & Datacore",
-        "_group_th": "ปรับแต่งฟีดข่าว คำสั่งลัด และบันทึกส่วนตัว",
-        "_desc_th": "ลบแหล่งข่าวออกจากรายการฟีดและซิงค์กำแพงคำสั่งใหม่",
-        "name": "feed-remove",
-        "description": "Remove an RSS/Atom or JSON feed source from an Intel category",
+        "_group_en": "Hub & Customization",
+        "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
+        "_desc_th": "สลับภาษาของบอร์ดและคำสั่ง (dual / th / en)",
+        "name": "lang",
+        "description": "Switch hub language mode (dual, th, en)",
         "type": 1,
         "options": [
             {
-                "name": "category",
-                "description": "Target Intel category",
+                "name": "mode",
+                "description": "Language mode (omit to cycle)",
                 "type": 3,
-                "required": True,
+                "required": False,
                 "choices": [
-                    {"name": "Google & Gemini", "value": "google"},
-                    {"name": "AI Cortex", "value": "ai"},
-                    {"name": "Tech Radar", "value": "tech"},
-                    {"name": "World Pulse", "value": "world"},
-                    {"name": "Free Loot", "value": "loot"},
+                    {"name": "Bilingual (EN + TH)", "value": "dual"},
+                    {"name": "Thai Only (TH)", "value": "th"},
+                    {"name": "English Only (EN)", "value": "en"},
                 ],
-            },
-            {"name": "name", "description": "Exact source name to remove", "type": 3, "required": True},
+            }
         ],
     },
     {
-        "_group_en": "Dynamic Registry & Datacore",
-        "_group_th": "ปรับแต่งฟีดข่าว คำสั่งลัด และบันทึกส่วนตัว",
-        "_desc_th": "สร้างและแขวนคำสั่งลัด/มาโครส่วนตัวขึ้น #command-wall",
+        "_group_en": "Hub & Customization",
+        "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
+        "_desc_th": "จดโน้ตด่วนหรือลิงก์ลงห้อง #my-vault",
+        "name": "log",
+        "description": "Save a quick note or link into #my-vault",
+        "type": 1,
+        "options": [
+            {"name": "text", "description": "Note content to store", "type": 3, "required": True},
+        ],
+    },
+    {
+        "_group_en": "Hub & Customization",
+        "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
+        "_desc_th": "เรียกใช้คำสั่งลัดส่วนตัวที่บันทึกไว้",
+        "name": "run",
+        "description": "Execute a saved custom macro",
+        "type": 1,
+        "options": [
+            {"name": "name", "description": "Custom command keyword", "type": 3, "required": True},
+        ],
+    },
+    {
+        "_group_en": "Hub & Customization",
+        "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
+        "_desc_th": "เพิ่มหรือแก้คำสั่งลัดส่วนตัวใน #command-guide",
         "name": "cmd-add",
-        "description": "Hang a new custom quick-command or macro onto #command-wall",
+        "description": "Add or update a custom macro in #command-guide",
         "type": 1,
         "options": [
-            {"name": "name", "description": "Trigger keyword (e.g. dashboard, kmitl)", "type": 3, "required": True},
-            {"name": "description", "description": "Short label shown on #command-wall", "type": 3, "required": True},
-            {"name": "response", "description": "Text, link, or command output returned by /run", "type": 3, "required": True},
+            {"name": "name", "description": "Trigger keyword", "type": 3, "required": True},
+            {"name": "description", "description": "Short label", "type": 3, "required": True},
+            {"name": "response", "description": "Output returned by /run", "type": 3, "required": True},
         ],
     },
     {
-        "_group_en": "Dynamic Registry & Datacore",
-        "_group_th": "ปรับแต่งฟีดข่าว คำสั่งลัด และบันทึกส่วนตัว",
-        "_desc_th": "ลบคำสั่งลัด/มาโครส่วนตัวออกจาก #command-wall",
+        "_group_en": "Hub & Customization",
+        "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
+        "_desc_th": "ลบคำสั่งลัดส่วนตัวออกจาก #command-guide",
         "name": "cmd-remove",
-        "description": "Remove a custom quick-command from #command-wall",
+        "description": "Remove a custom macro from #command-guide",
         "type": 1,
         "options": [
             {"name": "name", "description": "Trigger keyword to delete", "type": 3, "required": True},
         ],
     },
     {
-        "_group_en": "Dynamic Registry & Datacore",
-        "_group_th": "ปรับแต่งฟีดข่าว คำสั่งลัด และบันทึกส่วนตัว",
-        "_desc_th": "เรียกใช้คำสั่งลัด/มาโครที่แขวนไว้บน #command-wall",
-        "name": "run",
-        "description": "Execute a saved custom command or macro from #command-wall",
+        "_group_en": "Hub & Customization",
+        "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
+        "_desc_th": "เพิ่มแหล่งข่าว RSS/Atom ใหม่เข้าหมวดข่าว",
+        "name": "feed-add",
+        "description": "Subscribe a new RSS/Atom news feed",
         "type": 1,
         "options": [
-            {"name": "name", "description": "Custom command keyword to run", "type": 3, "required": True},
+            {
+                "name": "category",
+                "description": "Target feed category",
+                "type": 3,
+                "required": True,
+                "choices": [
+                    {"name": "Google & Gemini", "value": "google"},
+                    {"name": "AI", "value": "ai"},
+                    {"name": "Tech", "value": "tech"},
+                    {"name": "World", "value": "world"},
+                    {"name": "Free Games", "value": "loot"},
+                ],
+            },
+            {"name": "name", "description": "Display title", "type": 3, "required": True},
+            {"name": "url", "description": "RSS or Atom URL", "type": 3, "required": True},
         ],
     },
     {
-        "_group_en": "Dynamic Registry & Datacore",
-        "_group_th": "ปรับแต่งฟีดข่าว คำสั่งลัด และบันทึกส่วนตัว",
-        "_desc_th": "บันทึกโน้ตหรือลิงก์ลงห้อง #captain-datacore และคลัง Vault",
-        "name": "log",
-        "description": "Record a Captain's Log entry into #captain-datacore and local vault",
+        "_group_en": "Hub & Customization",
+        "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
+        "_desc_th": "ลบแหล่งข่าวออกจากหมวดข่าว",
+        "name": "feed-remove",
+        "description": "Remove a feed source from a category",
         "type": 1,
         "options": [
-            {"name": "text", "description": "Log entry content to store", "type": 3, "required": True},
+            {
+                "name": "category",
+                "description": "Target feed category",
+                "type": 3,
+                "required": True,
+                "choices": [
+                    {"name": "Google & Gemini", "value": "google"},
+                    {"name": "AI", "value": "ai"},
+                    {"name": "Tech", "value": "tech"},
+                    {"name": "World", "value": "world"},
+                    {"name": "Free Games", "value": "loot"},
+                ],
+            },
+            {"name": "name", "description": "Exact source name", "type": 3, "required": True},
         ],
     },
     {
-        "_group_en": "Dynamic Registry & Datacore",
-        "_group_th": "ปรับแต่งฟีดข่าว คำสั่งลัด และบันทึกส่วนตัว",
-        "_desc_th": "คำสั่งย่อของ /log สำหรับจดโน้ตด่วนเข้า Vault",
-        "name": "note",
-        "description": "Alias for /log: save a quick note into #captain-datacore",
+        "_group_en": "Hub & Customization",
+        "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
+        "_desc_th": "ซิงค์โครงสร้างเซิร์ฟเวอร์ v5.0 ใหม่ทั้งหมด",
+        "name": "setup-server",
+        "description": "Run or re-sync the Genesis Gamer Hub v5.0 server layout",
         "type": 1,
-        "options": [
-            {"name": "text", "description": "Note content to store", "type": 3, "required": True},
-        ],
     },
 ]
 
@@ -444,7 +421,7 @@ def get_discord_api_commands() -> list[dict]:
     return [{k: v for k, v in cmd.items() if not k.startswith("_")} for cmd in SLASH_COMMANDS]
 
 
-# --- Folder Encapsulation, Migration & Dynamic Storage ---
+# --- Folder Encapsulation, State & Storage ---
 def _migrate_legacy_files() -> None:
     DISCORD_DATA_DIR.mkdir(parents=True, exist_ok=True)
     legacy_pairs = [
@@ -567,12 +544,12 @@ def delete_custom_command(name: str) -> bool:
         return True
 
 
-def append_quick_note(text: str, author: str = "overlord") -> dict:
+def append_quick_note(text: str, author: str = "owner") -> dict:
     clean_text = strip_emojis(text)
     entry = {
         "id": uuid.uuid4().hex[:8],
         "text": clean_text,
-        "author": strip_emojis(author) or "overlord",
+        "author": strip_emojis(author) or "owner",
         "timestamp_utc": _utc_iso_now(),
     }
     with _STATE_LOCK:
@@ -617,9 +594,7 @@ def encode_multipart_form_data(
         chunks.append(b"\r\n")
 
     chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
-    body = b"".join(chunks)
-    content_type = f"multipart/form-data; boundary={boundary}"
-    return body, content_type
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
 def _discord_http_request(
@@ -696,7 +671,7 @@ async def _discord_api(
     return 0, None, "Max retries exceeded"
 
 
-# --- Telemetry & Screenshot Helpers ---
+# --- Telemetry & Screenshot Wrappers ---
 def _format_uptime(seconds: int) -> str:
     days, rem = divmod(max(0, int(seconds)), 86400)
     hours, rem = divmod(rem, 3600)
@@ -711,74 +686,18 @@ def _format_uptime(seconds: int) -> str:
 def format_hud_channel_names(
     metrics: dict | None = None,
     mumu_health: dict | None = None,
-    summary: dict | None = None,
-    weather: dict | None = None,
-    markets: dict | None = None,
+    spts_snap: dict | None = None,
+    key_snap: dict | None = None,
 ) -> list[str]:
     m = metrics if metrics is not None else get_system_metrics()
     mh = mumu_health if mumu_health is not None else check_mumu_health()
-    s = summary if summary is not None else get_session_summary()
-
-    if weather is None or markets is None:
-        w_cached, m_cached = get_cached_hud_sensors_sync(max_age_sec=300.0)
-        weather = weather if weather is not None else w_cached
-        markets = markets if markets is not None else m_cached
-
-    cpu_pct = round(float(m.get("cpu", {}).get("total_percent", 0.0)))
-    ram = m.get("ram", {})
-    ram_used = float(ram.get("used_gb", 0.0))
-    ram_total = float(ram.get("total_gb", 0.0))
-
-    mumu_count = int(mh.get("count", 0))
-    ping_ms = round(float(m.get("network", {}).get("roblox_ping_ms", 0.0)))
-
-    c_free = float(m.get("storage", {}).get("c_drive", {}).get("free_gb", 0.0))
-    boosts = int(s.get("session_boosts", 0))
-
-    temp_str = f"{weather['temp_c']:.0f}C" if isinstance(weather, dict) and weather.get("ok") else "--C"
-    btc_usd = float(markets.get("btc_usd", 0.0)) if isinstance(markets, dict) and markets.get("ok") else 0.0
-    btc_str = f"${btc_usd / 1000.0:.1f}K" if btc_usd > 0 else "$--K"
-
-    return [
-        f"CORE: {cpu_pct}% | MEM: {ram_used:.1f}/{ram_total:.0f}GB"[:100],
-        f"FLEET: {mumu_count} ONLINE | {ping_ms}MS"[:100],
-        f"HULL C: {c_free:.1f}GB FREE | {boosts}B"[:100],
-        f"BKK: {temp_str} | BTC: {btc_str}"[:100],
-    ]
+    sp = spts_snap if spts_snap is not None else get_live_spts_snapshot()
+    ks = key_snap if key_snap is not None else sp.get("delta_key") if isinstance(sp, dict) else get_live_delta_key_snapshot()
+    return format_v5_hud_channel_names(m, mh, sp, ks)
 
 
 def capture_mumu_screenshot_png(instance_idx: int = 1) -> tuple[bytes | None, str]:
-    adb = find_mumu_adb()
-    if not adb:
-        return None, "MuMu adb.exe not found"
-
-    health = check_mumu_health()
-    devices = health.get("devices", [])
-    port = get_adb_port_for_instance(instance_idx)
-    if devices:
-        first = devices[0]
-        port = int(first.get("adb_port") or get_adb_port_for_instance(int(first.get("index", 1))))
-
-    serial = f"127.0.0.1:{port}"
-    try:
-        subprocess.run(
-            [str(adb), "connect", serial],
-            capture_output=True,
-            timeout=5,
-            creationflags=_CREATE_NO_WINDOW,
-        )
-        proc = subprocess.run(
-            [str(adb), "-s", serial, "exec-out", "screencap", "-p"],
-            capture_output=True,
-            timeout=10,
-            creationflags=_CREATE_NO_WINDOW,
-        )
-        if proc.returncode == 0 and proc.stdout.startswith(b"\x89PNG"):
-            return proc.stdout, f"MuMu Drone ({serial})"
-        err_msg = proc.stderr.decode("utf-8", errors="ignore").strip() or f"exit {proc.returncode}"
-        return None, f"ADB screencap failed on {serial}: {err_msg}"
-    except Exception as exc:
-        return None, f"ADB screencap error: {exc}"
+    return capture_roblox_screenshot_png(instance_idx=instance_idx)
 
 
 def capture_host_screenshot_png() -> tuple[bytes | None, str]:
@@ -803,7 +722,7 @@ def capture_host_screenshot_png() -> tuple[bytes | None, str]:
         if proc.returncode == 0 and tmp_path.exists():
             data = tmp_path.read_bytes()
             if data.startswith(b"\x89PNG"):
-                return data, f"Genesis Motherboard Display ({socket.gethostname()})"
+                return data, f"Host Desktop ({socket.gethostname()})"
         err_text = (proc.stderr or proc.stdout or "Desktop capture unavailable in current session").strip()
         return None, f"Host capture failed: {err_text[:180]}"
     except Exception as exc:
@@ -815,341 +734,30 @@ def capture_host_screenshot_png() -> tuple[bytes | None, str]:
             pass
 
 
-# --- Bilingual Embed & Component Builders ---
+# --- Payload Builders (Delegating to discord_templates) ---
 def build_deck_payload(lang: str | None = None) -> dict:
     mode = normalize_lang(lang or get_current_lang())
-    metrics = get_system_metrics()
-    mumu = check_mumu_health()
-    tunnel = get_tunnel_status()
-    summary = get_session_summary()
-    auto_clean = get_auto_clean_status()
     weather, markets = get_cached_hud_sensors_sync(max_age_sec=300.0)
-
-    ram = metrics.get("ram", {})
-    cpu_pct = float(metrics.get("cpu", {}).get("total_percent", 0.0))
-    c_free = float(metrics.get("storage", {}).get("c_drive", {}).get("free_gb", 0.0))
-    tunnel_url = tunnel.get("tunnel_url") or tunnel.get("local_url") or "http://127.0.0.1:7700"
-    auto_clean_enabled = bool(auto_clean.get("auto_deep_clean_enabled", True))
-    auto_clean_hour = int(auto_clean.get("auto_deep_clean_hour", 4))
-    last_clean_str = auto_clean.get("last_auto_clean_at") or "Never"
-    if auto_clean.get("last_auto_clean_at"):
-        last_clean_str = f"{last_clean_str} ({auto_clean.get('last_auto_clean_freed_mb', 0)} MB)"
-
-    bkk_line = f"`{weather['temp_c']:.1f}C` (Hum `{weather['humidity']:.0f}%`)" if weather.get("ok") else "`Offline`"
-    btc_line = (
-        f"`${markets['btc_usd']:,.0f}` | USD/THB `{markets['usd_thb']:.2f}`"
-        if markets.get("ok")
-        else "`Offline`"
+    return build_pc_console_payload(
+        metrics=get_system_metrics(),
+        mumu_health=check_mumu_health(),
+        tunnel=get_tunnel_status(),
+        summary=get_session_summary(),
+        auto_clean=get_auto_clean_status(),
+        weather=weather,
+        markets=markets,
+        lang=mode,
     )
-
-    embed = {
-        "title": f"[GENESIS MOTHERBOARD] {tr(mode, 'BRIDGE COMMAND CONSOLE', 'แผงควบคุมหลักประจำยาน')}",
-        "description": tr_block(
-            mode,
-            f"Unified Command & Intelligence Terminal for vessel **{socket.gethostname()}**.",
-            f"ศูนย์บัญชาการหลักและข่าวกรองแบบเรียลไทม์สำหรับเครื่อง **{socket.gethostname()}** กดปุ่มด้านล่างหรือสลับภาษาได้ทันที",
-        ),
-        "color": 0x3B82F6,
-        "fields": [
-            {
-                "name": tr(mode, "Ship Reactor & Hull", "สถานะเครื่องและพื้นที่เก็บข้อมูล"),
-                "value": (
-                    f"CPU: `{cpu_pct:.1f}%`\n"
-                    f"RAM: `{ram.get('used_gb', 0)} / {ram.get('total_gb', 0)} GB` ({ram.get('percent', 0)}%)\n"
-                    f"Hull C: `{c_free:.1f} GB` Free"
-                ),
-                "inline": True,
-            },
-            {
-                "name": tr(mode, "Fleet & Maintenance", "บอท MuMu และบำรุงรักษา"),
-                "value": (
-                    f"MuMu Drones: `{mumu.get('count', 0)}` online | Boosts: `{summary.get('session_boosts', 0)}`\n"
-                    f"Auto Clean: `{'ON' if auto_clean_enabled else 'OFF'}` (`{auto_clean_hour:02d}:00`)\n"
-                    f"Last Clean: `{last_clean_str}` | Up: `{_format_uptime(summary.get('uptime_seconds', 0))}`"
-                ),
-                "inline": True,
-            },
-            {
-                "name": tr(mode, "Planetary Sensors & Ingress", "เซ็นเซอร์โลกและทางเข้าเว็บ Dashboard"),
-                "value": (
-                    f"Bangkok: {bkk_line} | Markets: {btc_line}\n"
-                    f"Web Console: `{tunnel_url}`"
-                ),
-                "inline": False,
-            },
-        ],
-        "footer": {"text": f"Genesis Motherboard | Lang: {mode.upper()} | Host: {socket.gethostname()}"},
-        "timestamp": _utc_iso_now(),
-    }
-
-    auto_btn_label = tr(
-        mode,
-        f"Auto Clean: {'ON' if auto_clean_enabled else 'OFF'}",
-        f"ล้างอัตโนมัติ: {'เปิด' if auto_clean_enabled else 'ปิด'}",
-    )
-
-    components = [
-        {
-            "type": 1,
-            "components": [
-                {"type": 2, "style": 1, "label": tr(mode, "Live Status", "สถานะเครื่อง"), "custom_id": "cmd:status"},
-                {"type": 2, "style": 3, "label": tr(mode, "RAM Boost", "เคลียร์แรม"), "custom_id": "cmd:boost"},
-                {"type": 2, "style": 2, "label": tr(mode, "MuMu Fleet", "จอ MuMu"), "custom_id": "cmd:mumu"},
-                {"type": 2, "style": 2, "label": tr(mode, "Top Procs", "โปรเซสหนัก"), "custom_id": "cmd:processes"},
-                {"type": 2, "style": 1, "label": tr(mode, "Omni-Briefing", "สรุปครบชุด"), "custom_id": "cmd:briefing"},
-            ],
-        },
-        {
-            "type": 1,
-            "components": [
-                {"type": 2, "style": 2, "label": tr(mode, "Deep Clean", "ล้างขยะ"), "custom_id": "cmd:clean"},
-                {"type": 2, "style": 2, "label": tr(mode, "Compact VMs", "บีบอัด VDI"), "custom_id": "cmd:compact_vdi"},
-                {"type": 2, "style": 2, "label": tr(mode, "Trim VM Cache", "ลดขนาด VM"), "custom_id": "cmd:trim_vm"},
-                {
-                    "type": 2,
-                    "style": 3 if auto_clean_enabled else 2,
-                    "label": auto_btn_label[:80],
-                    "custom_id": "cmd:toggle_auto_clean",
-                },
-                {"type": 2, "style": 4, "label": tr(mode, "Purge Alerts", "ล้างแจ้งเตือน"), "custom_id": "cmd:purge"},
-            ],
-        },
-        {
-            "type": 1,
-            "components": [
-                {"type": 2, "style": 1, "label": "Google & AGY", "custom_id": "cmd:google"},
-                {"type": 2, "style": 2, "label": "AI Cortex", "custom_id": "cmd:ai"},
-                {"type": 2, "style": 2, "label": "Tech & CVE", "custom_id": "cmd:tech"},
-                {"type": 2, "style": 2, "label": "World Pulse", "custom_id": "cmd:world"},
-                {"type": 2, "style": 2, "label": "Free Loot", "custom_id": "cmd:loot"},
-            ],
-        },
-        {
-            "type": 1,
-            "components": [
-                {"type": 2, "style": 2, "label": tr(mode, "Snap MuMu", "แคปจอ MuMu"), "custom_id": "cmd:screenshot_mumu"},
-                {"type": 2, "style": 2, "label": tr(mode, "Snap Host", "แคปจอคอม"), "custom_id": "cmd:screenshot_host"},
-                {"type": 2, "style": 2, "label": "Command Wall", "custom_id": "cmd:wall"},
-                {"type": 2, "style": 3, "label": tr(mode, "Sync All Intel", "อัปเดตข่าวทุกห้อง"), "custom_id": "cmd:sync_intel"},
-            ],
-        },
-        {
-            "type": 1,
-            "components": [
-                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:bridge"},
-                {"type": 2, "style": 2, "label": tr(mode, "Refresh Bridge", "รีเฟรชแผง"), "custom_id": "cmd:deck_refresh"},
-            ],
-        },
-    ]
-    return {"embeds": [embed], "components": components}
 
 
 def build_command_wall_payload(lang: str | None = None) -> dict:
     mode = normalize_lang(lang or get_current_lang())
-    grouped: dict[str, list[str]] = {}
-    for cmd in SLASH_COMMANDS:
-        grp = tr(mode, str(cmd.get("_group_en", "General")), str(cmd.get("_group_th", "ทั่วไป")))
-        opts = cmd.get("options") or []
-        opt_str = " ".join(f"[{o['name']}]" if not o.get("required") else f"<{o['name']}>" for o in opts)
-        sig = f"`/{cmd['name']}{' ' + opt_str if opt_str else ''}`"
-        desc = tr(mode, cmd["description"], str(cmd.get("_desc_th", cmd["description"])))
-        grouped.setdefault(grp, []).append(f"{sig} -- {desc}")
-
-    directory_fields: list[dict] = []
-    for grp_name, lines in grouped.items():
-        directory_fields.append(
-            {
-                "name": grp_name,
-                "value": "\n".join(lines)[:1020],
-                "inline": False,
-            }
-        )
-
-    embed_directory = {
-        "title": f"[COMMAND WALL] {tr(mode, 'GENESIS MOTHERBOARD MASTER DIRECTORY', 'กำแพงคู่มือคำสั่งทั้งหมดบนเซิร์ฟเวอร์')}",
-        "description": tr_block(
-            mode,
-            "Live command reference auto-generated from the active Motherboard Registry. Type `/` anywhere to autocomplete.",
-            "รายการคำสั่ง Slash Commands ทั้งหมดที่สร้างอัตโนมัติจากระบบ พิมพ์ `/` ในห้องไหนก็ได้เพื่อเรียกใช้ทันที",
-        ),
-        "color": 0x06B6D4,
-        "fields": directory_fields[:25],
-        "footer": {"text": f"Built-in Commands: {len(SLASH_COMMANDS)} | Mode: {mode.upper()} | Auto-Synced"},
-        "timestamp": _utc_iso_now(),
-    }
-
-    custom_cmds = load_custom_commands()
-    custom_lines = [
-        f"- `/run name:{c['name']}` -- {c.get('description', 'Custom macro')}"
-        for c in custom_cmds[:15]
-    ]
-    custom_val = (
-        "\n".join(custom_lines)
-        if custom_lines
-        else tr(
-            mode,
-            "No custom macros hung yet. Use `/cmd-add` to attach your own commands or quick links here.",
-            "ยังไม่มีคำสั่งลัดส่วนตัว ใช้ `/cmd-add` เพื่อแขวนคำสั่งหรือลิงก์ที่ใช้บ่อยไว้บนกำแพงนี้ได้เลย",
-        )
+    return build_command_guide_payload(
+        slash_commands=SLASH_COMMANDS,
+        custom_cmds=load_custom_commands(),
+        feeds=list_feed_sources(),
+        lang=mode,
     )
-
-    feeds = list_feed_sources()
-    feed_summary_lines: list[str] = []
-    for cat in VALID_FEED_CATEGORIES:
-        names = [str(f.get("name", "")) for f in feeds.get(cat, []) if f.get("enabled", True)]
-        feed_summary_lines.append(f"`{cat.upper()}` ({len(names)}): {', '.join(names) if names else 'None'}")
-
-    companion_text = tr_block(
-        mode,
-        "Roles: `OVERLORD` (Owner) | `MOTHERBOARD CORE` (Main AI) | `AUDIO DRONE` (Voice Music). Invite Jockie Music (https://www.jockiemusic.com/) under AUDIO DRONE for voice audio.",
-        "ยศบนเซิร์ฟเวอร์: `OVERLORD` (เจ้าของยาน) | `MOTHERBOARD CORE` (บอทหลัก) | `AUDIO DRONE` (บอทเพลงในห้องเสียง เช่น Jockie Music)",
-    )
-
-    embed_dynamic = {
-        "title": f"[DYNAMIC REGISTRY] {tr(mode, 'CUSTOM MACROS, FEEDS & COMPANION BAY', 'คำสั่งลัดส่วนตัว แหล่งข่าวไดนามิก และบอทเสริม')}",
-        "color": 0x8B5CF6,
-        "fields": [
-            {
-                "name": tr(
-                    mode,
-                    f"Custom Macros ({len(custom_cmds)}) -- Hang with /cmd-add",
-                    f"คำสั่งลัดส่วนตัว ({len(custom_cmds)}) -- เพิ่มด้วย /cmd-add",
-                ),
-                "value": custom_val[:1020],
-                "inline": False,
-            },
-            {
-                "name": tr(
-                    mode,
-                    "Active Intelligence Feeds -- Edit with /feed-add & /feed-remove",
-                    "แหล่งข่าวกรองที่กำลังใช้งาน -- เพิ่ม/ลบด้วย /feed-add และ /feed-remove",
-                ),
-                "value": "\n".join(feed_summary_lines)[:1020],
-                "inline": False,
-            },
-            {
-                "name": tr(mode, "Roles & Companion Modules", "ระบบยศและบอทเสริม"),
-                "value": companion_text,
-                "inline": False,
-            },
-        ],
-        "footer": {"text": f"Vault: Dashboard/data/discord/ | Mode: {mode.upper()} | Host: {socket.gethostname()}"},
-        "timestamp": _utc_iso_now(),
-    }
-
-    components = [
-        {
-            "type": 1,
-            "components": [
-                {"type": 2, "style": 1, "label": tr(mode, "Refresh Wall", "รีเฟรชกำแพง"), "custom_id": "cmd:wall_refresh"},
-                {"type": 2, "style": 2, "label": tr(mode, "List Feeds", "ดูแหล่งข่าว"), "custom_id": "cmd:feeds_list"},
-                {"type": 2, "style": 3, "label": tr(mode, "Sync All Intel", "อัปเดตข่าว"), "custom_id": "cmd:sync_intel"},
-                {"type": 2, "style": 2, "label": tr(mode, "Bridge Console", "แผงควบคุม"), "custom_id": "cmd:bridge"},
-                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:wall"},
-            ],
-        }
-    ]
-    return {"embeds": [embed_directory, embed_dynamic], "components": components}
-
-
-def build_central_command_payload(lang: str | None = None) -> dict:
-    mode = normalize_lang(lang or get_current_lang())
-    state = load_station_state()
-    reactor_cid = str(state.get("reactor_channel_id") or CONFIG.get("alerts", {}).get("discord_channel_id") or "").strip()
-    intel_chs = state.get("intel_channel_ids", {}) if isinstance(state.get("intel_channel_ids"), dict) else {}
-    google_cid = str(intel_chs.get("google") or "").strip()
-    bridge_cid = str(state.get("command_deck_channel_id") or "").strip()
-    wall_cid = str(state.get("command_wall_channel_id") or "").strip()
-
-    target_mentions = [
-        f"<#{cid}>"
-        for cid in (reactor_cid, google_cid, bridge_cid, wall_cid)
-        if cid
-    ]
-    targets_text = " | ".join(target_mentions) if target_mentions else "`#reactor-telemetry` & all board rooms"
-
-    embed = {
-        "title": f"[CENTRAL COMMAND] {tr(mode, 'STATION-WIDE CONTROL & ALERT SWEEPER', 'ศูนย์คำสั่งส่วนกลางและปุ่มล้างแจ้งเตือนทุกห้อง')}",
-        "description": tr_block(
-            mode,
-            "One-click central command hub. Press **Clear All Alerts (1-Click)** below to immediately delete all lingering notifications, breaking radar alerts, and stale popups across every alert and board channel while preserving pinned boards.",
-            "ห้องคำสั่งส่วนกลางของสถานี กดปุ่ม **ล้างแจ้งเตือนค้างทุกห้อง (กดครั้งเดียว)** ด้านล่างเพื่อลบข้อความแจ้งเตือนใหม่ๆ ที่เข้ามาแล้วไม่ยอมหายไป รวมถึงข้อความค้างในทุกห้องแจ้งเตือนและห้องบอร์ด โดยไม่ลบกระดานหลักที่ปักหมุดไว้",
-        ),
-        "color": 0xEF4444,
-        "fields": [
-            {
-                "name": tr(mode, "1-Click Alert Sweeper Scope", "ขอบเขตการล้างแจ้งเตือนอัตโนมัติ"),
-                "value": (
-                    f"{targets_text}\n"
-                    + tr(
-                        mode,
-                        "Includes `#reactor-telemetry`, `#google-gemini-radar`, all `#intel` feeds, `#bridge-command`, `#command-wall`, and `#central-command` (pinned boards preserved).",
-                        "ครอบคลุม `#reactor-telemetry`, `#google-gemini-radar`, ห้องข่าวทุกห้อง, `#bridge-command`, `#command-wall` และ `#central-command` (เก็บกระดานปักหมุดไว้ครบ)",
-                    )
-                ),
-                "inline": False,
-            },
-            {
-                "name": tr(mode, "Quick Slash Equivalents", "คำสั่งลัดที่เรียกใช้ได้ทันที"),
-                "value": "`/clear-alerts` | `/purge` | `/central` | `/sync` (`Sync All Intel`) | `/briefing`",
-                "inline": False,
-            },
-        ],
-        "footer": {"text": f"Genesis Motherboard Central Command | Lang: {mode.upper()} | Host: {socket.gethostname()}"},
-        "timestamp": _utc_iso_now(),
-    }
-
-    components = [
-        {
-            "type": 1,
-            "components": [
-                {
-                    "type": 2,
-                    "style": 4,
-                    "label": tr(mode, "Clear All Alerts (1-Click)", "ล้างแจ้งเตือนค้างทุกห้อง (กดครั้งเดียว)")[:80],
-                    "custom_id": "cmd:purge_all_alerts",
-                },
-                {
-                    "type": 2,
-                    "style": 2,
-                    "label": tr(mode, "Purge Reactor Only", "ล้างเฉพาะห้องแจ้งเตือน")[:80],
-                    "custom_id": "cmd:purge",
-                },
-                {
-                    "type": 2,
-                    "style": 3,
-                    "label": tr(mode, "Sync All Intel", "อัปเดตข่าวทุกห้อง")[:80],
-                    "custom_id": "cmd:sync_intel",
-                },
-                {
-                    "type": 2,
-                    "style": 1,
-                    "label": tr(mode, "Omni-Briefing", "สรุปครบชุด")[:80],
-                    "custom_id": "cmd:briefing",
-                },
-            ],
-        },
-        {
-            "type": 1,
-            "components": [
-                {"type": 2, "style": 1, "label": tr(mode, "Live Status", "สถานะเครื่อง"), "custom_id": "cmd:status"},
-                {"type": 2, "style": 3, "label": tr(mode, "RAM Boost", "เคลียร์แรม"), "custom_id": "cmd:boost"},
-                {"type": 2, "style": 2, "label": tr(mode, "MuMu Fleet", "จอ MuMu"), "custom_id": "cmd:mumu"},
-                {"type": 2, "style": 2, "label": tr(mode, "Deep Clean", "ล้างขยะ"), "custom_id": "cmd:clean"},
-                {"type": 2, "style": 2, "label": tr(mode, "Top Procs", "โปรเซสหนัก"), "custom_id": "cmd:processes"},
-            ],
-        },
-        {
-            "type": 1,
-            "components": [
-                {"type": 2, "style": 2, "label": tr(mode, "Bridge Console", "แผงควบคุมหลัก"), "custom_id": "cmd:bridge"},
-                {"type": 2, "style": 2, "label": tr(mode, "Command Wall", "กำแพงคำสั่ง"), "custom_id": "cmd:wall"},
-                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:central"},
-                {"type": 2, "style": 2, "label": tr(mode, "Refresh Central", "รีเฟรชหน้านี้"), "custom_id": "cmd:central_refresh"},
-            ],
-        },
-    ]
-    return {"embeds": [embed], "components": components}
 
 
 def build_status_payload(lang: str | None = None) -> dict:
@@ -1178,28 +786,28 @@ def build_status_payload(lang: str | None = None) -> dict:
     standby_guard = summary.get("standby_guard", {})
 
     embed = {
-        "title": f"[ONLINE] {tr(mode, 'GENESIS MOTHERBOARD TELEMETRY', 'ข้อมูลสถานะฮาร์ดแวร์และระบบเรียลไทม์')}",
+        "title": f"[ONLINE] {tr(mode, 'PC LIVE TELEMETRY', 'ข้อมูลสถานะฮาร์ดแวร์และระบบ')}",
         "color": 0x10B981,
         "fields": [
             {
-                "name": tr(mode, "CPU & Memory Array", "ซีพียูและหน่วยความจำ RAM"),
+                "name": tr(mode, "CPU & RAM", "ซีพียูและแรม"),
                 "value": (
                     f"CPU: `{cpu.get('total_percent', 0):.1f}%` @ `{cpu.get('frequency_ghz', 0):.2f} GHz`\n"
-                    f"RAM Used: `{ram.get('used_gb', 0)} / {ram.get('total_gb', 0)} GB` (`{ram.get('percent', 0)}%`)\n"
+                    f"RAM: `{ram.get('used_gb', 0)} / {ram.get('total_gb', 0)} GB` (`{ram.get('percent', 0)}%`)\n"
                     f"Active: `{ram.get('active_gb', 0)} GB` | Standby: `{ram.get('standby_gb', 0)} GB` | Free: `{ram.get('free_gb', 0)} GB`"
                 ),
                 "inline": False,
             },
             {
-                "name": tr(mode, "Hull Storage & GPU", "พื้นที่ไดร์ฟ C และการ์ดจอ"),
+                "name": tr(mode, "Storage & GPU", "ไดร์ฟ C และการ์ดจอ"),
                 "value": (
-                    f"Drive C: `{c_drive.get('free_gb', 0)} GB` free / `{c_drive.get('total_gb', 0)} GB` (`{c_drive.get('percent', 0)}%` used)\n"
+                    f"Drive C: `{c_drive.get('free_gb', 0)} GB` free / `{c_drive.get('total_gb', 0)} GB` (`{c_drive.get('percent', 0)}%`)\n"
                     f"GPU: {gpu_text}"
                 ),
                 "inline": True,
             },
             {
-                "name": tr(mode, "Subspace Link & Watchdog", "เครือข่ายและตัวเฝ้าระวังอัตโนมัติ"),
+                "name": tr(mode, "Network & Watchdog", "เครือข่ายและ Watchdog"),
                 "value": (
                     f"Roblox Ping: `{net.get('roblox_ping_ms', 0)} ms`\n"
                     f"MuMu Active: `{mumu.get('count', 0)}` | Recoveries: `{summary.get('net_recoveries', 0)}`\n"
@@ -1208,7 +816,7 @@ def build_status_payload(lang: str | None = None) -> dict:
                 "inline": True,
             },
             {
-                "name": tr(mode, "Core & Ingress", "เวลาทำงานและลิงก์เว็บ Dashboard"),
+                "name": tr(mode, "Uptime & Ingress", "เวลาทำงานและลิงก์ Dashboard"),
                 "value": (
                     f"Uptime: `{_format_uptime(summary.get('uptime_seconds', 0))}` | "
                     f"Boosts: `{summary.get('session_boosts', 0)}` session / `{summary.get('total_boosts', 0)}` total\n"
@@ -1217,10 +825,9 @@ def build_status_payload(lang: str | None = None) -> dict:
                 "inline": False,
             },
         ],
-        "footer": {"text": f"Genesis Motherboard | Mode: {mode.upper()} | Host: {socket.gethostname()}"},
+        "footer": {"text": f"{GUILD_HUB_NAME} | Host: {socket.gethostname()} | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
-
     components = [
         {
             "type": 1,
@@ -1229,7 +836,6 @@ def build_status_payload(lang: str | None = None) -> dict:
                 {"type": 2, "style": 3, "label": tr(mode, "RAM Boost", "เคลียร์แรม"), "custom_id": "cmd:boost"},
                 {"type": 2, "style": 2, "label": tr(mode, "MuMu Fleet", "จอ MuMu"), "custom_id": "cmd:mumu"},
                 {"type": 2, "style": 2, "label": tr(mode, "Snap Host", "แคปจอคอม"), "custom_id": "cmd:screenshot_host"},
-                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:status"},
             ],
         }
     ]
@@ -1254,30 +860,18 @@ def build_processes_payload(lang: str | None = None) -> dict:
         procs = snap[:10]
 
     lines = [
-        f"`{idx:02d}.` **{p.get('name', 'Unknown')}** (PID `{p.get('pid', 0)}`) -- `{p.get('ram_mb', 0):.1f} MB`"
+        f"`{idx:02d}.` **{p.get('name', 'Unknown')}** (PID `{p.get('pid', 0)}`) - `{p.get('ram_mb', 0):.1f} MB`"
         + (" `[PROTECTED]`" if p.get("protected") else "")
         for idx, p in enumerate(procs[:10], 1)
     ]
-
     embed = {
-        "title": f"[PROCESSES] {tr(mode, 'TOP 10 MEMORY CONSUMERS', '10 อันดับโปรเซสที่ใช้แรมสูงสุด')}",
+        "title": f"[PROCESSES] {tr(mode, 'TOP 10 MEMORY CONSUMERS', '10 อันดับโปรเซสกินแรมสูงสุด')}",
         "description": "\n".join(lines) if lines else tr(mode, "No process telemetry sampled yet.", "ยังไม่มีข้อมูลโปรเซส"),
         "color": 0x06B6D4,
-        "footer": {"text": f"Genesis Motherboard Process Scanner | Mode: {mode.upper()} | Host: {socket.gethostname()}"},
+        "footer": {"text": f"{GUILD_HUB_NAME} | Host: {socket.gethostname()} | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
-    components = [
-        {
-            "type": 1,
-            "components": [
-                {"type": 2, "style": 1, "label": tr(mode, "Refresh Procs", "รีเฟรช"), "custom_id": "cmd:processes"},
-                {"type": 2, "style": 3, "label": tr(mode, "RAM Boost", "เคลียร์แรม"), "custom_id": "cmd:boost"},
-                {"type": 2, "style": 2, "label": tr(mode, "Live Status", "สถานะเครื่อง"), "custom_id": "cmd:status"},
-                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:processes"},
-            ],
-        }
-    ]
-    return {"embeds": [embed], "components": components}
+    return {"embeds": [embed]}
 
 
 def build_mumu_payload(lang: str | None = None) -> dict:
@@ -1288,24 +882,13 @@ def build_mumu_payload(lang: str | None = None) -> dict:
 
     if not devices:
         embed = {
-            "title": f"[IDLE] {tr(mode, 'MuMu Drone Fleet Status', 'สถานะกองทัพจอ MuMu')}",
-            "description": tr(mode, "No MuMu emulator drones are currently active.", "ขณะนี้ไม่มีจอ MuMu ที่เปิดทำงานอยู่"),
+            "title": f"[IDLE] {tr(mode, 'MuMu Fleet Status', 'สถานะจอ MuMu')}",
+            "description": tr(mode, "No MuMu emulator instances are currently running.", "ขณะนี้ไม่มีจอ MuMu ที่เปิดอยู่"),
             "color": 0x64748B,
-            "footer": {"text": f"Genesis Motherboard Fleet Monitor | Mode: {mode.upper()} | Host: {socket.gethostname()}"},
+            "footer": {"text": f"{GUILD_HUB_NAME} | Lang: {mode.upper()}"},
             "timestamp": _utc_iso_now(),
         }
-        return {
-            "embeds": [embed],
-            "components": [
-                {
-                    "type": 1,
-                    "components": [
-                        {"type": 2, "style": 2, "label": tr(mode, "Refresh Fleet", "รีเฟรช"), "custom_id": "cmd:mumu"},
-                        {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:mumu"},
-                    ],
-                }
-            ],
-        }
+        return {"embeds": [embed]}
 
     fields: list[dict] = []
     buttons: list[dict] = []
@@ -1322,25 +905,18 @@ def build_mumu_payload(lang: str | None = None) -> dict:
         )
         fields.append(
             {
-                "name": f"Drone #{idx} (PID {dev.get('pid')})",
+                "name": f"Slot #{idx} (PID {dev.get('pid')})",
                 "value": (
                     f"Account: `{username}` (`{presence}`)\n"
                     f"Game: `{game}`\n"
                     f"RAM: `{dev.get('ram_mb', 0):.0f} MB` | CPU: `{dev.get('cpu_percent', 0):.1f}%` | Up: `{dev.get('uptime', '0m')}`\n"
-                    f"ADB Port: `{dev.get('adb_port', 16384)}` | Auto-Rejoin: `{'ON' if dev.get('auto_rejoin', True) else 'OFF'}`"
+                    f"ADB: `{dev.get('adb_port', 16384)}` | Auto-Rejoin: `{'ON' if dev.get('auto_rejoin', True) else 'OFF'}`"
                     f"{disk_line}"
                 ),
                 "inline": False,
             }
         )
-        buttons.append(
-            {
-                "type": 2,
-                "style": 1,
-                "label": f"Recover #{idx}",
-                "custom_id": f"cmd:recover:{idx}",
-            }
-        )
+        buttons.append({"type": 2, "style": 1, "label": f"Recover #{idx}", "custom_id": f"cmd:recover:{idx}"})
 
     components: list[dict] = []
     if buttons:
@@ -1349,25 +925,404 @@ def build_mumu_payload(lang: str | None = None) -> dict:
         {
             "type": 1,
             "components": [
-                {"type": 2, "style": 2, "label": tr(mode, "Refresh Fleet", "รีเฟรช"), "custom_id": "cmd:mumu"},
-                {"type": 2, "style": 2, "label": tr(mode, "Snap MuMu", "แคปจอ MuMu"), "custom_id": "cmd:screenshot_mumu"},
+                {"type": 2, "style": 2, "label": tr(mode, "Snap MuMu", "แคปจอ"), "custom_id": "cmd:screenshot_mumu"},
                 {"type": 2, "style": 2, "label": tr(mode, "Trim VM Cache", "ลดขนาด VM"), "custom_id": "cmd:trim_vm"},
-                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:mumu"},
             ],
         }
     )
 
     embed = {
-        "title": f"[ACTIVE] {tr(mode, f'MuMu Drone Fleet ({len(devices)} Online)', f'สถานะจอ MuMu (เปิดอยู่ {len(devices)} จอ)')}",
+        "title": f"[ACTIVE] {tr(mode, f'MuMu Fleet ({len(devices)} Online)', f'สถานะจอ MuMu ({len(devices)} จอ)')}",
         "color": 0x3B82F6,
         "fields": fields,
-        "footer": {"text": f"Genesis Motherboard Fleet Monitor | Mode: {mode.upper()} | Host: {socket.gethostname()}"},
+        "footer": {"text": f"{GUILD_HUB_NAME} | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
     return {"embeds": [embed], "components": components}
 
 
-# --- Server Provisioning, Roles, Topics & Intel Sync ---
+# --- Permissions & Locked Board Helpers ---
+def build_readonly_board_overwrites(
+    guild_id: str,
+    bot_id: str,
+    core_role_id: str | None = None,
+) -> list[dict]:
+    everyone_allow = (
+        PERMISSION_VIEW_CHANNEL
+        | PERMISSION_READ_MESSAGE_HISTORY
+        | PERMISSION_USE_APPLICATION_COMMANDS
+    )
+    everyone_deny = (
+        PERMISSION_SEND_MESSAGES
+        | PERMISSION_ADD_REACTIONS
+        | PERMISSION_CREATE_PUBLIC_THREADS
+        | PERMISSION_CREATE_PRIVATE_THREADS
+        | PERMISSION_SEND_MESSAGES_IN_THREADS
+    )
+    bot_allow = (
+        PERMISSION_VIEW_CHANNEL
+        | PERMISSION_SEND_MESSAGES
+        | PERMISSION_MANAGE_MESSAGES
+        | PERMISSION_EMBED_LINKS
+        | PERMISSION_ATTACH_FILES
+        | PERMISSION_READ_MESSAGE_HISTORY
+    )
+    overwrites: list[dict] = [
+        {"id": str(guild_id), "type": 0, "allow": str(everyone_allow), "deny": str(everyone_deny)},
+        {"id": str(bot_id), "type": 1, "allow": str(bot_allow), "deny": "0"},
+    ]
+    if core_role_id:
+        overwrites.append({"id": str(core_role_id), "type": 0, "allow": str(bot_allow), "deny": "0"})
+    return overwrites
+
+
+def get_locked_board_channel_ids(state: dict | None = None) -> set[str]:
+    st = state if isinstance(state, dict) else load_station_state()
+    ids: set[str] = set()
+    for key in (
+        "command_deck_channel_id",
+        "command_wall_channel_id",
+        "central_command_channel_id",
+        "reactor_channel_id",
+    ):
+        val = str(st.get(key, "") or "").strip()
+        if val:
+            ids.add(val)
+
+    ch_map = st.get("channel_ids", {})
+    if isinstance(ch_map, dict):
+        for ch_key in (
+            "welcome_hub",
+            "command_guide",
+            "spts_live",
+            "warnetopia_live",
+            "delta_key",
+            "roblox_alerts",
+            "pc_console",
+            "pc_alerts",
+            "free_games",
+            "google_ai_radar",
+            "tech_and_ai",
+            "world_pulse",
+        ):
+            val = str(ch_map.get(ch_key, "") or "").strip()
+            if val:
+                ids.add(val)
+
+    dash_cid = str(CONFIG.get("alerts", {}).get("discord_channel_id", "") or "").strip()
+    if dash_cid:
+        ids.add(dash_cid)
+
+    intel_map = st.get("intel_channel_ids", {})
+    if isinstance(intel_map, dict):
+        for cid in intel_map.values():
+            c_str = str(cid or "").strip()
+            if c_str:
+                ids.add(c_str)
+    return ids
+
+
+def get_pinned_board_msg_id_for_channel(channel_id: str, state: dict | None = None) -> str | None:
+    st = state if isinstance(state, dict) else load_station_state()
+    cid = str(channel_id or "").strip()
+    if not cid:
+        return None
+
+    ch_map = st.get("channel_ids", {}) if isinstance(st.get("channel_ids"), dict) else {}
+    board_map = st.get("board_message_ids", {}) if isinstance(st.get("board_message_ids"), dict) else {}
+    for ch_key, mapped_cid in ch_map.items():
+        if str(mapped_cid) == cid and board_map.get(ch_key):
+            return str(board_map[ch_key])
+
+    if cid == str(st.get("command_deck_channel_id", "")):
+        return str(st.get("deck_message_id", "") or "") or None
+    if cid == str(st.get("command_wall_channel_id", "")):
+        return str(st.get("command_wall_message_id", "") or "") or None
+    if cid == str(st.get("central_command_channel_id", "")):
+        return str(st.get("central_command_message_id", "") or "") or None
+
+    intel_chs = st.get("intel_channel_ids", {})
+    intel_msgs = st.get("intel_message_ids", {})
+    if isinstance(intel_chs, dict) and isinstance(intel_msgs, dict):
+        for cat, icid in intel_chs.items():
+            if str(icid) == cid:
+                return str(intel_msgs.get(cat, "") or "") or None
+    return None
+
+
+def _get_channel_id(state: dict, v5_key: str, legacy_key: str = "") -> str:
+    ch_map = state.get("channel_ids", {}) if isinstance(state.get("channel_ids"), dict) else {}
+    val = str(ch_map.get(v5_key, "") or "").strip()
+    if val:
+        return val
+    if legacy_key:
+        return str(state.get(legacy_key, "") or "").strip()
+    return ""
+
+
+def _set_board_msg_id(state: dict, board_key: str, msg_id: str) -> None:
+    board_map = state.setdefault("board_message_ids", {})
+    if isinstance(board_map, dict):
+        board_map[board_key] = msg_id
+    if board_key == "pc_console":
+        state["deck_message_id"] = msg_id
+    elif board_key == "command_guide":
+        state["command_wall_message_id"] = msg_id
+
+
+# --- Channel Upsert, Clutter Cleanup & Board Refreshers ---
+async def _cleanup_board_channel_clutter(
+    bot_token: str,
+    channel_id: str,
+    keep_msg_id: str,
+    active_popup_id: str | None = None,
+) -> int:
+    st_m, msgs, _ = await _discord_api("GET", f"/channels/{channel_id}/messages?limit=30", bot_token)
+    if st_m != 200 or not isinstance(msgs, list):
+        return 0
+    keep_set = {str(keep_msg_id)}
+    if active_popup_id:
+        keep_set.add(str(active_popup_id))
+    deleted = 0
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        mid = str(m.get("id", ""))
+        if not mid or mid in keep_set:
+            continue
+        embeds = m.get("embeds", []) if isinstance(m.get("embeds"), list) else []
+        first_title = str(embeds[0].get("title", "")) if embeds and isinstance(embeds[0], dict) else ""
+        if first_title.startswith("[GOOGLE RADAR ALERT]"):
+            continue
+        st_d, _, _ = await _discord_api("DELETE", f"/channels/{channel_id}/messages/{mid}", bot_token)
+        if st_d in (200, 204):
+            deleted += 1
+    return deleted
+
+
+async def _upsert_board_message(
+    bot_token: str,
+    channel_id: str,
+    existing_msg_id: str | None,
+    payload: dict,
+    pin: bool = False,
+) -> str | None:
+    if existing_msg_id:
+        st_edit, _, _ = await _discord_api(
+            "PATCH",
+            f"/channels/{channel_id}/messages/{existing_msg_id}",
+            bot_token,
+            payload=payload,
+        )
+        if st_edit != 404:
+            return existing_msg_id
+
+    st_post, msg_data, _ = await _discord_api(
+        "POST",
+        f"/channels/{channel_id}/messages",
+        bot_token,
+        payload=payload,
+    )
+    if 200 <= st_post < 300 and isinstance(msg_data, dict):
+        msg_id = str(msg_data["id"])
+        if pin:
+            await _discord_api("PUT", f"/channels/{channel_id}/pins/{msg_id}", bot_token)
+            await _cleanup_board_channel_clutter(bot_token, channel_id, msg_id)
+        return msg_id
+    return existing_msg_id
+
+
+async def _refresh_named_board(
+    board_key: str,
+    legacy_ch_key: str,
+    legacy_msg_key: str,
+    payload_builder: Callable[[str], dict],
+    bot_token: str | None = None,
+    pin: bool = True,
+) -> dict:
+    token = (bot_token or str(CONFIG.get("alerts", {}).get("discord_bot_token", "") or "")).strip()
+    state = load_station_state()
+    cid = _get_channel_id(state, board_key, legacy_ch_key)
+    if not token or not cid:
+        return {"ok": False, "error": f"Channel '{board_key}' not provisioned"}
+
+    lang = get_current_lang()
+    payload = await asyncio.to_thread(payload_builder, lang)
+    board_map = state.get("board_message_ids", {}) if isinstance(state.get("board_message_ids"), dict) else {}
+    existing_mid = str(board_map.get(board_key) or (state.get(legacy_msg_key) if legacy_msg_key else "") or "") or None
+    msg_id = await _upsert_board_message(token, cid, existing_mid, payload, pin=pin)
+    if msg_id:
+        _set_board_msg_id(state, board_key, msg_id)
+        save_station_state(state)
+    return {"ok": True, "message_id": msg_id, "channel_id": cid}
+
+
+async def refresh_welcome_hub(bot_token: str | None = None) -> dict:
+    state = load_station_state()
+    roles_map = state.get("roles", {}) if isinstance(state.get("roles"), dict) else {}
+    ch_map = state.get("channel_ids", {}) if isinstance(state.get("channel_ids"), dict) else {}
+    return await _refresh_named_board(
+        "welcome_hub",
+        "",
+        "",
+        lambda lang: build_welcome_hub_payload(roles_map, ch_map, lang=lang),
+        bot_token=bot_token,
+    )
+
+
+async def refresh_pc_console(bot_token: str | None = None) -> dict:
+    res = await _refresh_named_board(
+        "pc_console",
+        "command_deck_channel_id",
+        "deck_message_id",
+        build_deck_payload,
+        bot_token=bot_token,
+    )
+    res["deck_message_id"] = res.get("message_id")
+    return res
+
+
+refresh_bridge_console = refresh_pc_console
+
+
+async def refresh_command_guide(bot_token: str | None = None) -> dict:
+    res = await _refresh_named_board(
+        "command_guide",
+        "command_wall_channel_id",
+        "command_wall_message_id",
+        build_command_wall_payload,
+        bot_token=bot_token,
+    )
+    res["command_wall_message_id"] = res.get("message_id")
+    return res
+
+
+refresh_command_wall = refresh_command_guide
+
+
+async def refresh_spts_board(bot_token: str | None = None) -> dict:
+    return await _refresh_named_board(
+        "spts_live",
+        "",
+        "",
+        lambda lang: build_spts_board_payload(get_live_spts_snapshot(), lang=lang),
+        bot_token=bot_token,
+    )
+
+
+async def refresh_warnetopia_board(bot_token: str | None = None) -> dict:
+    return await _refresh_named_board(
+        "warnetopia_live",
+        "",
+        "",
+        lambda lang: build_warnetopia_board_payload(get_live_warnetopia_snapshot(), lang=lang),
+        bot_token=bot_token,
+    )
+
+
+async def refresh_delta_key_hub(bot_token: str | None = None) -> dict:
+    return await _refresh_named_board(
+        "delta_key",
+        "",
+        "",
+        lambda lang: build_delta_key_hub_payload(get_live_delta_key_snapshot(), lang=lang),
+        bot_token=bot_token,
+    )
+
+
+async def refresh_alert_headers(bot_token: str | None = None) -> dict:
+    r_roblox = await _refresh_named_board(
+        "roblox_alerts",
+        "",
+        "",
+        lambda lang: build_roblox_alerts_header_payload(lang=lang),
+        bot_token=bot_token,
+        pin=True,
+    )
+    r_pc = await _refresh_named_board(
+        "pc_alerts",
+        "reactor_channel_id",
+        "",
+        lambda lang: build_pc_alerts_header_payload(lang=lang),
+        bot_token=bot_token,
+        pin=True,
+    )
+    return {"ok": True, "roblox_alerts": r_roblox, "pc_alerts": r_pc}
+
+
+async def refresh_vault_header(bot_token: str | None = None) -> dict:
+    return await _refresh_named_board(
+        "my_vault",
+        "dropzone_channel_id",
+        "",
+        lambda lang: build_vault_header_payload(lang=lang),
+        bot_token=bot_token,
+        pin=True,
+    )
+
+
+def _build_tech_and_ai_board(tab: str = "ai", lang: str = "dual") -> dict:
+    if tab in ("tech", "cve"):
+        base = fetch_tech_radar_intel(limit=4, lang=lang)
+    else:
+        tab = "ai"
+        base = fetch_ai_cortex_intel(limit=4, lang=lang)
+    return attach_tech_tab_menu(base, active_tab=tab, lang=lang)
+
+
+async def sync_intel_channels(bot_token: str | None = None, categories: tuple[str, ...] | None = None) -> dict:
+    token = (bot_token or str(CONFIG.get("alerts", {}).get("discord_bot_token", "") or "")).strip()
+    if not token:
+        return {"ok": False, "error": "Missing discord_bot_token"}
+
+    state = load_station_state()
+    intel_channels = state.get("intel_channel_ids", {})
+    if not isinstance(intel_channels, dict):
+        intel_channels = {}
+    ch_map = state.get("channel_ids", {}) if isinstance(state.get("channel_ids"), dict) else {}
+    board_msgs = state.get("board_message_ids", {}) if isinstance(state.get("board_message_ids"), dict) else {}
+    intel_msgs = state.get("intel_message_ids", {}) if isinstance(state.get("intel_message_ids"), dict) else {}
+
+    lang = get_current_lang()
+    active_tab = str(state.get("tech_ai_tab") or "ai")
+
+    feed_specs = {
+        "google": ("google_ai_radar", lambda: fetch_google_gemini_intel(limit=3, lang=lang)),
+        "ai": ("tech_and_ai", lambda: _build_tech_and_ai_board(tab=active_tab, lang=lang)),
+        "world": ("world_pulse", lambda: fetch_world_pulse_intel(limit=5, lang=lang)),
+        "loot": ("free_games", lambda: fetch_free_loot_intel(limit=6, lang=lang)),
+    }
+
+    target_keys = categories if categories else tuple(feed_specs.keys())
+    updated: list[str] = []
+    for key in target_keys:
+        norm_key = "ai" if key == "tech" else key
+        spec = feed_specs.get(norm_key)
+        if not spec:
+            continue
+        v5_ch_key, builder_fn = spec
+        cid = str(ch_map.get(v5_ch_key) or intel_channels.get(norm_key) or "").strip()
+        if not cid:
+            continue
+        try:
+            payload = await asyncio.to_thread(builder_fn)
+            existing_mid = board_msgs.get(v5_ch_key) or intel_msgs.get(norm_key)
+            msg_id = await _upsert_board_message(token, cid, existing_mid, payload, pin=True)
+            if msg_id:
+                intel_msgs[norm_key] = msg_id
+                board_msgs[v5_ch_key] = msg_id
+                updated.append(norm_key)
+        except Exception:
+            continue
+
+    state["intel_message_ids"] = intel_msgs
+    state["board_message_ids"] = board_msgs
+    state["last_intel_sync_utc"] = _utc_iso_now()
+    save_station_state(state)
+    return {"ok": True, "synced_feeds": updated}
+
+
+# --- v5.0 Provisioning & Legacy v4 Migration ---
 async def _find_or_create_channel(
     bot_token: str,
     guild_id: str,
@@ -1443,11 +1398,22 @@ async def _provision_guild_roles(
     st_r, roles_raw, _ = await _discord_api("GET", f"/guilds/{guild_id}/roles", bot_token)
     roles_list = roles_raw if (st_r == 200 and isinstance(roles_raw, list)) else []
     by_name = {str(r.get("name", "")).lower(): r for r in roles_list if isinstance(r, dict)}
+    legacy_role_map = {
+        "owner": ("overlord",),
+        "core": ("motherboard core",),
+        "music": ("audio drone",),
+    }
     resolved: dict[str, str] = {}
 
     for spec in ROLE_DEFINITIONS:
+        key = spec["key"]
         r_name = spec["name"]
         existing = by_name.get(r_name.lower())
+        if existing is None:
+            for old_name in legacy_role_map.get(key, ()):
+                existing = by_name.get(old_name)
+                if existing is not None:
+                    break
         role_id = str(existing["id"]) if existing else None
         payload = {
             "name": r_name,
@@ -1462,298 +1428,13 @@ async def _provision_guild_roles(
             if 200 <= st_c < 300 and isinstance(created, dict) and created.get("id"):
                 role_id = str(created["id"])
         if role_id:
-            resolved[spec["key"]] = role_id
+            resolved[key] = role_id
 
-    if resolved.get("overlord") and owner_id:
-        await _discord_api(
-            "PUT",
-            f"/guilds/{guild_id}/members/{owner_id}/roles/{resolved['overlord']}",
-            bot_token,
-        )
+    if resolved.get("owner") and owner_id:
+        await _discord_api("PUT", f"/guilds/{guild_id}/members/{owner_id}/roles/{resolved['owner']}", bot_token)
     if resolved.get("core") and bot_id:
-        await _discord_api(
-            "PUT",
-            f"/guilds/{guild_id}/members/{bot_id}/roles/{resolved['core']}",
-            bot_token,
-        )
+        await _discord_api("PUT", f"/guilds/{guild_id}/members/{bot_id}/roles/{resolved['core']}", bot_token)
     return resolved
-
-
-def build_readonly_board_overwrites(
-    guild_id: str,
-    bot_id: str,
-    core_role_id: str | None = None,
-) -> list[dict]:
-    everyone_allow = (
-        PERMISSION_VIEW_CHANNEL
-        | PERMISSION_READ_MESSAGE_HISTORY
-        | PERMISSION_USE_APPLICATION_COMMANDS
-    )
-    everyone_deny = (
-        PERMISSION_SEND_MESSAGES
-        | PERMISSION_ADD_REACTIONS
-        | PERMISSION_CREATE_PUBLIC_THREADS
-        | PERMISSION_CREATE_PRIVATE_THREADS
-        | PERMISSION_SEND_MESSAGES_IN_THREADS
-    )
-    bot_allow = (
-        PERMISSION_VIEW_CHANNEL
-        | PERMISSION_SEND_MESSAGES
-        | PERMISSION_MANAGE_MESSAGES
-        | PERMISSION_EMBED_LINKS
-        | PERMISSION_ATTACH_FILES
-        | PERMISSION_READ_MESSAGE_HISTORY
-    )
-    overwrites: list[dict] = [
-        {
-            "id": str(guild_id),
-            "type": 0,
-            "allow": str(everyone_allow),
-            "deny": str(everyone_deny),
-        },
-        {
-            "id": str(bot_id),
-            "type": 1,
-            "allow": str(bot_allow),
-            "deny": "0",
-        },
-    ]
-    if core_role_id:
-        overwrites.append(
-            {
-                "id": str(core_role_id),
-                "type": 0,
-                "allow": str(bot_allow),
-                "deny": "0",
-            }
-        )
-    return overwrites
-
-
-def get_locked_board_channel_ids(state: dict | None = None) -> set[str]:
-    st = state if isinstance(state, dict) else load_station_state()
-    ids: set[str] = set()
-    for key in ("command_deck_channel_id", "command_wall_channel_id", "central_command_channel_id", "reactor_channel_id"):
-        val = str(st.get(key, "") or "").strip()
-        if val:
-            ids.add(val)
-    dash_cid = str(CONFIG.get("alerts", {}).get("discord_channel_id", "") or "").strip()
-    if dash_cid:
-        ids.add(dash_cid)
-    intel_map = st.get("intel_channel_ids", {})
-    if isinstance(intel_map, dict):
-        for cid in intel_map.values():
-            c_str = str(cid or "").strip()
-            if c_str:
-                ids.add(c_str)
-    return ids
-
-
-def get_pinned_board_msg_id_for_channel(channel_id: str, state: dict | None = None) -> str | None:
-    st = state if isinstance(state, dict) else load_station_state()
-    cid = str(channel_id or "").strip()
-    if not cid:
-        return None
-    if cid == str(st.get("command_deck_channel_id", "")):
-        return str(st.get("deck_message_id", "") or "") or None
-    if cid == str(st.get("command_wall_channel_id", "")):
-        return str(st.get("command_wall_message_id", "") or "") or None
-    if cid == str(st.get("central_command_channel_id", "")):
-        return str(st.get("central_command_message_id", "") or "") or None
-    intel_chs = st.get("intel_channel_ids", {})
-    intel_msgs = st.get("intel_message_ids", {})
-    if isinstance(intel_chs, dict) and isinstance(intel_msgs, dict):
-        for cat, icid in intel_chs.items():
-            if str(icid) == cid:
-                return str(intel_msgs.get(cat, "") or "") or None
-    return None
-
-
-async def _cleanup_board_channel_clutter(
-    bot_token: str,
-    channel_id: str,
-    keep_msg_id: str,
-    active_popup_id: str | None = None,
-) -> int:
-    st_m, msgs, _ = await _discord_api("GET", f"/channels/{channel_id}/messages?limit=30", bot_token)
-    if st_m != 200 or not isinstance(msgs, list):
-        return 0
-    if active_popup_id is None:
-        st_state = load_station_state()
-        p_map = st_state.get("active_popups", {})
-        if isinstance(p_map, dict):
-            active_popup_id = str(p_map.get(str(channel_id), "") or "") or None
-    keep_set = {str(keep_msg_id)}
-    if active_popup_id:
-        keep_set.add(str(active_popup_id))
-    deleted = 0
-    for m in msgs:
-        if not isinstance(m, dict):
-            continue
-        mid = str(m.get("id", ""))
-        if not mid or mid in keep_set:
-            continue
-        embeds = m.get("embeds", []) if isinstance(m.get("embeds"), list) else []
-        first_title = str(embeds[0].get("title", "")) if embeds and isinstance(embeds[0], dict) else ""
-        if first_title.startswith("[GOOGLE RADAR ALERT]"):
-            continue
-        st_d, _, _ = await _discord_api("DELETE", f"/channels/{channel_id}/messages/{mid}", bot_token)
-        if st_d in (200, 204):
-            deleted += 1
-    return deleted
-
-
-async def _upsert_board_message(
-    bot_token: str,
-    channel_id: str,
-    existing_msg_id: str | None,
-    payload: dict,
-    pin: bool = False,
-) -> str | None:
-    if existing_msg_id:
-        st_edit, _, _ = await _discord_api(
-            "PATCH",
-            f"/channels/{channel_id}/messages/{existing_msg_id}",
-            bot_token,
-            payload=payload,
-        )
-        if st_edit != 404:
-            return existing_msg_id
-
-    st_post, msg_data, _ = await _discord_api(
-        "POST",
-        f"/channels/{channel_id}/messages",
-        bot_token,
-        payload=payload,
-    )
-    if 200 <= st_post < 300 and isinstance(msg_data, dict):
-        msg_id = str(msg_data["id"])
-        if pin:
-            await _discord_api("PUT", f"/channels/{channel_id}/pins/{msg_id}", bot_token)
-            await _cleanup_board_channel_clutter(bot_token, channel_id, msg_id)
-        return msg_id
-    return existing_msg_id
-
-
-async def refresh_bridge_console(bot_token: str | None = None) -> dict:
-    alerts_cfg = CONFIG.get("alerts", {})
-    token = (bot_token or str(alerts_cfg.get("discord_bot_token", "") or "")).strip()
-    state = load_station_state()
-    bridge_cid = state.get("command_deck_channel_id")
-    if not token or not bridge_cid:
-        return {"ok": False, "error": "Bridge channel not provisioned"}
-
-    lang = get_current_lang()
-    deck_payload = await asyncio.to_thread(build_deck_payload, lang)
-    msg_id = await _upsert_board_message(
-        token,
-        str(bridge_cid),
-        state.get("deck_message_id"),
-        deck_payload,
-        pin=True,
-    )
-    if msg_id:
-        state["deck_message_id"] = msg_id
-        save_station_state(state)
-    return {"ok": True, "deck_message_id": msg_id}
-
-
-async def refresh_command_wall(bot_token: str | None = None) -> dict:
-    alerts_cfg = CONFIG.get("alerts", {})
-    token = (bot_token or str(alerts_cfg.get("discord_bot_token", "") or "")).strip()
-    state = load_station_state()
-    wall_cid = state.get("command_wall_channel_id")
-    if not token or not wall_cid:
-        return {"ok": False, "error": "Command wall channel not provisioned"}
-
-    lang = get_current_lang()
-    wall_payload = await asyncio.to_thread(build_command_wall_payload, lang)
-    msg_id = await _upsert_board_message(
-        token,
-        str(wall_cid),
-        state.get("command_wall_message_id"),
-        wall_payload,
-        pin=True,
-    )
-    if msg_id:
-        state["command_wall_message_id"] = msg_id
-        save_station_state(state)
-    return {"ok": True, "command_wall_message_id": msg_id}
-
-
-async def refresh_central_command(bot_token: str | None = None) -> dict:
-    alerts_cfg = CONFIG.get("alerts", {})
-    token = (bot_token or str(alerts_cfg.get("discord_bot_token", "") or "")).strip()
-    state = load_station_state()
-    central_cid = state.get("central_command_channel_id")
-    if not token or not central_cid:
-        return {"ok": False, "error": "Central command channel not provisioned"}
-
-    lang = get_current_lang()
-    central_payload = await asyncio.to_thread(build_central_command_payload, lang)
-    msg_id = await _upsert_board_message(
-        token,
-        str(central_cid),
-        state.get("central_command_message_id"),
-        central_payload,
-        pin=True,
-    )
-    if msg_id:
-        state["central_command_message_id"] = msg_id
-        save_station_state(state)
-    return {"ok": True, "central_command_message_id": msg_id}
-
-
-async def sync_intel_channels(bot_token: str | None = None, categories: tuple[str, ...] | None = None) -> dict:
-    alerts_cfg = CONFIG.get("alerts", {})
-    token = (bot_token or str(alerts_cfg.get("discord_bot_token", "") or "")).strip()
-    if not token:
-        return {"ok": False, "error": "Missing discord_bot_token"}
-
-    state = load_station_state()
-    intel_channels = state.get("intel_channel_ids", {})
-    if not isinstance(intel_channels, dict) or not intel_channels:
-        return {"ok": False, "error": "Intel channels not provisioned yet"}
-
-    intel_msgs = state.get("intel_message_ids", {})
-    if not isinstance(intel_msgs, dict):
-        intel_msgs = {}
-
-    lang = get_current_lang()
-    builders = {
-        "google": lambda: fetch_google_gemini_intel(limit=3, lang=lang),
-        "ai": lambda: fetch_ai_cortex_intel(limit=4, lang=lang),
-        "tech": lambda: fetch_tech_radar_intel(limit=4, lang=lang),
-        "world": lambda: fetch_world_pulse_intel(limit=5, lang=lang),
-        "loot": lambda: fetch_free_loot_intel(limit=6, lang=lang),
-    }
-
-    target_keys = categories if categories else tuple(builders.keys())
-    updated: list[str] = []
-    for key in target_keys:
-        builder_fn = builders.get(key)
-        cid = intel_channels.get(key)
-        if not builder_fn or not cid:
-            continue
-        try:
-            payload = await asyncio.to_thread(builder_fn)
-            msg_id = await _upsert_board_message(
-                token,
-                str(cid),
-                intel_msgs.get(key),
-                payload,
-                pin=True,
-            )
-            if msg_id:
-                intel_msgs[key] = msg_id
-                updated.append(key)
-        except Exception:
-            continue
-
-    state["intel_message_ids"] = intel_msgs
-    state["last_intel_sync_utc"] = _utc_iso_now()
-    save_station_state(state)
-    return {"ok": True, "synced_feeds": updated}
 
 
 async def provision_guild_station(
@@ -1769,7 +1450,7 @@ async def provision_guild_station(
 
     st_me, me_data, err_me = await _discord_api("GET", "/users/@me", token)
     if st_me != 200 or not isinstance(me_data, dict):
-        return {"ok": False, "error": f"Failed to fetch bot profile (HTTP {st_me}): {err_me[:120]}"}
+        return {"ok": False, "error": f"Failed to fetch bot profile (HTTP {st_me}): {sanitize_error_text(err_me, bot_token=token)}"}
     app_id = str(me_data["id"])
 
     st_ch, ch_data, _ = await _discord_api("GET", f"/channels/{dash_ch_id}", token)
@@ -1780,8 +1461,8 @@ async def provision_guild_station(
     st_g, guild_data, _ = await _discord_api("GET", f"/guilds/{guild_id}", token)
     owner_id = str(guild_data.get("owner_id", "")) if (st_g == 200 and isinstance(guild_data, dict)) else ""
 
-    await _discord_api("PATCH", f"/guilds/{guild_id}", token, payload={"name": GUILD_MOTHERSHIP_NAME})
-    await _discord_api("PATCH", f"/guilds/{guild_id}/members/@me", token, payload={"nick": BOT_MOTHERSHIP_NICK})
+    await _discord_api("PATCH", f"/guilds/{guild_id}", token, payload={"name": GUILD_HUB_NAME})
+    await _discord_api("PATCH", f"/guilds/{guild_id}/members/@me", token, payload={"nick": BOT_HUB_NICK})
 
     roles_map = await _provision_guild_roles(token, guild_id, owner_id, app_id)
 
@@ -1791,59 +1472,38 @@ async def provision_guild_station(
 
     channels = list(channels_raw)
     state = load_station_state()
+    prev_ch_map = state.get("channel_ids", {}) if isinstance(state.get("channel_ids"), dict) else {}
+    prev_intel = state.get("intel_channel_ids", {}) if isinstance(state.get("intel_channel_ids"), dict) else {}
     state["guild_id"] = guild_id
     state["app_id"] = app_id
     state["roles"] = roles_map
     if "lang" not in state:
         state["lang"] = "dual"
 
-    cat_hud = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        CATEGORY_HUD,
-        4,
-        position=0,
-        legacy_names=("// GENESIS TELEMETRY HUD", "// [00] ORBITAL TELEMETRY ARRAY"),
+    cat_stats = await _find_or_create_channel(
+        token, guild_id, channels, CATEGORY_STATS, 4, position=0,
+        legacy_names=("[00] TELEMETRY ARRAY", "// GENESIS TELEMETRY HUD", "// [00] ORBITAL TELEMETRY ARRAY"),
     )
-    cat_bridge = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        CATEGORY_BRIDGE,
-        4,
-        position=1,
-        legacy_names=("// OPERATIONS CORE", "// [01] BRIDGE COMMAND DECK"),
+    cat_start = await _find_or_create_channel(
+        token, guild_id, channels, CATEGORY_START, 4, position=1,
     )
-    cat_intel = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        CATEGORY_INTEL,
-        4,
-        position=2,
-        legacy_names=("// [02] OMNISCIENT INTEL CORTEX",),
+    cat_roblox = await _find_or_create_channel(
+        token, guild_id, channels, CATEGORY_ROBLOX, 4, position=2,
     )
-    cat_crew = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        CATEGORY_CREW,
-        4,
-        position=3,
-        legacy_names=("// PERSONAL LOUNGE", "// [03] CREW QUARTERS"),
+    cat_pc = await _find_or_create_channel(
+        token, guild_id, channels, CATEGORY_PC, 4, position=3,
+        legacy_names=("[01] BRIDGE COMMAND", "// OPERATIONS CORE", "// [01] BRIDGE COMMAND DECK"),
     )
-    cat_comms = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        CATEGORY_COMMS,
-        4,
-        position=4,
-        legacy_names=("// VOICE DECK", "// [04] COMMS & AIRLOCKS"),
+    cat_feeds = await _find_or_create_channel(
+        token, guild_id, channels, CATEGORY_FEEDS, 4, position=4,
+        legacy_names=("[02] INTEL CORTEX", "// [02] OMNISCIENT INTEL CORTEX"),
+    )
+    cat_chill = await _find_or_create_channel(
+        token, guild_id, channels, CATEGORY_CHILL, 4, position=5,
+        legacy_names=("[03] CREW QUARTERS", "// PERSONAL LOUNGE", "// [03] CREW QUARTERS"),
     )
 
-    locked_overwrites = [
+    locked_voice_overwrites = [
         {
             "id": guild_id,
             "type": 0,
@@ -1856,231 +1516,187 @@ async def provision_guild_station(
     saved_hud_ids = list(state.get("hud_channel_ids", []))
     channels_by_id = {str(c["id"]): c for c in channels}
     resolved_hud_ids: list[str] = []
+    legacy_hud_prefixes = (
+        ("CORE:", "CPU:"),
+        ("FLEET:", "MUMU:"),
+        ("HULL C:", "C:"),
+        ("BKK:",),
+    )
 
-    legacy_hud_prefixes = ("CPU:", "MUMU:", "C:", "BKK:")
     for idx in range(4):
         existing_id = saved_hud_ids[idx] if idx < len(saved_hud_ids) else None
         ch_obj = channels_by_id.get(str(existing_id)) if existing_id else None
         if ch_obj is None:
-            new_prefix = HUD_CHANNEL_PREFIXES[idx]
-            old_prefix = legacy_hud_prefixes[idx]
+            prefixes = (HUD_V5_PREFIXES[idx], *legacy_hud_prefixes[idx])
             ch_obj = next(
                 (
-                    c
-                    for c in channels
-                    if c.get("type") == 2
-                    and (c.get("name", "").startswith(new_prefix) or c.get("name", "").startswith(old_prefix))
+                    c for c in channels
+                    if c.get("type") == 2 and any(str(c.get("name", "")).startswith(p) for p in prefixes)
                 ),
                 None,
             )
         if ch_obj is None:
             ch_obj = await _find_or_create_channel(
-                token,
-                guild_id,
-                channels,
-                hud_names[idx],
-                2,
-                parent_id=cat_hud["id"],
-                position=idx,
-                permission_overwrites=locked_overwrites,
+                token, guild_id, channels, hud_names[idx], 2,
+                parent_id=cat_stats["id"], position=idx,
+                permission_overwrites=locked_voice_overwrites,
             )
         else:
-            patch_data = {
-                "name": hud_names[idx],
-                "parent_id": cat_hud["id"],
-                "position": idx,
-                "permission_overwrites": locked_overwrites,
-            }
-            await _discord_api("PATCH", f"/channels/{ch_obj['id']}", token, payload=patch_data)
+            await _discord_api(
+                "PATCH", f"/channels/{ch_obj['id']}", token,
+                payload={
+                    "name": hud_names[idx],
+                    "parent_id": cat_stats["id"],
+                    "position": idx,
+                    "permission_overwrites": locked_voice_overwrites,
+                },
+            )
         resolved_hud_ids.append(str(ch_obj["id"]))
 
     state["hud_channel_ids"] = resolved_hud_ids
     state["hud_last_names"] = hud_names
 
-    readonly_board_overwrites = build_readonly_board_overwrites(
-        guild_id,
-        app_id,
-        roles_map.get("core"),
+    readonly_ow = build_readonly_board_overwrites(guild_id, app_id, roles_map.get("core"))
+
+    ch_welcome = await _find_or_create_channel(
+        token, guild_id, channels, "welcome-hub", 0,
+        parent_id=cat_start["id"], position=0, permission_overwrites=readonly_ow,
+        known_id=prev_ch_map.get("welcome_hub"), topic=CHANNEL_TOPICS["welcome-hub"],
+    )
+    ch_guide = await _find_or_create_channel(
+        token, guild_id, channels, "command-guide", 0,
+        parent_id=cat_start["id"], position=1, permission_overwrites=readonly_ow,
+        legacy_names=("command-wall",),
+        known_id=prev_ch_map.get("command_guide") or state.get("command_wall_channel_id"),
+        topic=CHANNEL_TOPICS["command-guide"],
     )
 
-    bridge_ch = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        "bridge-command",
-        0,
-        parent_id=cat_bridge["id"],
-        position=0,
-        permission_overwrites=readonly_board_overwrites,
-        legacy_names=("command-deck",),
-        known_id=state.get("command_deck_channel_id"),
-        topic=CHANNEL_TOPICS["bridge-command"],
+    ch_spts = await _find_or_create_channel(
+        token, guild_id, channels, "spts-live", 0,
+        parent_id=cat_roblox["id"], position=0, permission_overwrites=readonly_ow,
+        known_id=prev_ch_map.get("spts_live"), topic=CHANNEL_TOPICS["spts-live"],
     )
-    wall_ch = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        "command-wall",
-        0,
-        parent_id=cat_bridge["id"],
-        position=1,
-        permission_overwrites=readonly_board_overwrites,
-        known_id=state.get("command_wall_channel_id"),
-        topic=CHANNEL_TOPICS["command-wall"],
+    ch_warnetopia = await _find_or_create_channel(
+        token, guild_id, channels, "warnetopia-live", 0,
+        parent_id=cat_roblox["id"], position=1, permission_overwrites=readonly_ow,
+        known_id=prev_ch_map.get("warnetopia_live"), topic=CHANNEL_TOPICS["warnetopia-live"],
     )
-    central_ch = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        "central-command",
-        0,
-        parent_id=cat_bridge["id"],
-        position=2,
-        permission_overwrites=readonly_board_overwrites,
-        known_id=state.get("central_command_channel_id"),
-        topic=CHANNEL_TOPICS["central-command"],
+    ch_delta_key = await _find_or_create_channel(
+        token, guild_id, channels, "delta-key-hub", 0,
+        parent_id=cat_roblox["id"], position=2, permission_overwrites=readonly_ow,
+        known_id=prev_ch_map.get("delta_key"), topic=CHANNEL_TOPICS["delta-key-hub"],
     )
-    reactor_ch = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        "reactor-telemetry",
-        0,
-        parent_id=cat_bridge["id"],
-        position=3,
-        permission_overwrites=readonly_board_overwrites,
-        legacy_names=("dashboard",),
-        known_id=dash_ch_id,
-        topic=CHANNEL_TOPICS["reactor-telemetry"],
-    )
-    datacore_ch = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        "captain-datacore",
-        0,
-        parent_id=cat_bridge["id"],
-        position=4,
-        legacy_names=("dropzone",),
-        known_id=state.get("dropzone_channel_id"),
-        topic=CHANNEL_TOPICS["captain-datacore"],
+    ch_roblox_alerts = await _find_or_create_channel(
+        token, guild_id, channels, "roblox-alerts", 0,
+        parent_id=cat_roblox["id"], position=3, permission_overwrites=readonly_ow,
+        known_id=prev_ch_map.get("roblox_alerts"), topic=CHANNEL_TOPICS["roblox-alerts"],
     )
 
-    state["command_deck_channel_id"] = str(bridge_ch["id"])
-    state["command_wall_channel_id"] = str(wall_ch["id"])
-    state["central_command_channel_id"] = str(central_ch["id"])
-    state["reactor_channel_id"] = str(reactor_ch["id"])
-    state["dropzone_channel_id"] = str(datacore_ch["id"])
+    ch_pc_console = await _find_or_create_channel(
+        token, guild_id, channels, "pc-console", 0,
+        parent_id=cat_pc["id"], position=0, permission_overwrites=readonly_ow,
+        legacy_names=("bridge-command", "command-deck"),
+        known_id=prev_ch_map.get("pc_console") or state.get("command_deck_channel_id"),
+        topic=CHANNEL_TOPICS["pc-console"],
+    )
+    ch_pc_alerts = await _find_or_create_channel(
+        token, guild_id, channels, "pc-alerts", 0,
+        parent_id=cat_pc["id"], position=1, permission_overwrites=readonly_ow,
+        legacy_names=("reactor-telemetry", "dashboard"),
+        known_id=prev_ch_map.get("pc_alerts") or dash_ch_id or state.get("reactor_channel_id"),
+        topic=CHANNEL_TOPICS["pc-alerts"],
+    )
 
-    existing_intel_ids = state.get("intel_channel_ids", {}) if isinstance(state.get("intel_channel_ids"), dict) else {}
+    ch_free_games = await _find_or_create_channel(
+        token, guild_id, channels, "free-games", 0,
+        parent_id=cat_feeds["id"], position=0, permission_overwrites=readonly_ow,
+        legacy_names=("free-games-loot",),
+        known_id=prev_ch_map.get("free_games") or prev_intel.get("loot"),
+        topic=CHANNEL_TOPICS["free-games"],
+    )
     ch_google = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        "google-gemini-radar",
-        0,
-        parent_id=cat_intel["id"],
-        position=0,
-        permission_overwrites=readonly_board_overwrites,
-        known_id=existing_intel_ids.get("google"),
-        topic=CHANNEL_TOPICS["google-gemini-radar"],
+        token, guild_id, channels, "google-ai-radar", 0,
+        parent_id=cat_feeds["id"], position=1, permission_overwrites=readonly_ow,
+        legacy_names=("google-gemini-radar",),
+        known_id=prev_ch_map.get("google_ai_radar") or prev_intel.get("google"),
+        topic=CHANNEL_TOPICS["google-ai-radar"],
     )
-    ch_ai = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        "ai-singularity-feed",
-        0,
-        parent_id=cat_intel["id"],
-        position=1,
-        permission_overwrites=readonly_board_overwrites,
-        known_id=existing_intel_ids.get("ai"),
-        topic=CHANNEL_TOPICS["ai-singularity-feed"],
-    )
-    ch_tech = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        "tech-cyber-radar",
-        0,
-        parent_id=cat_intel["id"],
-        position=2,
-        permission_overwrites=readonly_board_overwrites,
-        known_id=existing_intel_ids.get("tech"),
-        topic=CHANNEL_TOPICS["tech-cyber-radar"],
+    ch_tech_ai = await _find_or_create_channel(
+        token, guild_id, channels, "tech-and-ai", 0,
+        parent_id=cat_feeds["id"], position=2, permission_overwrites=readonly_ow,
+        legacy_names=("ai-singularity-feed",),
+        known_id=prev_ch_map.get("tech_and_ai") or prev_intel.get("ai"),
+        topic=CHANNEL_TOPICS["tech-and-ai"],
     )
     ch_world = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        "world-market-pulse",
-        0,
-        parent_id=cat_intel["id"],
-        position=3,
-        permission_overwrites=readonly_board_overwrites,
-        known_id=existing_intel_ids.get("world"),
-        topic=CHANNEL_TOPICS["world-market-pulse"],
-    )
-    ch_loot = await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        "free-games-loot",
-        0,
-        parent_id=cat_intel["id"],
-        position=4,
-        permission_overwrites=readonly_board_overwrites,
-        known_id=existing_intel_ids.get("loot"),
-        topic=CHANNEL_TOPICS["free-games-loot"],
+        token, guild_id, channels, "world-pulse", 0,
+        parent_id=cat_feeds["id"], position=3, permission_overwrites=readonly_ow,
+        legacy_names=("world-market-pulse",),
+        known_id=prev_ch_map.get("world_pulse") or prev_intel.get("world"),
+        topic=CHANNEL_TOPICS["world-pulse"],
     )
 
-    state["intel_channel_ids"] = {
-        "google": str(ch_google["id"]),
-        "ai": str(ch_ai["id"]),
-        "tech": str(ch_tech["id"]),
-        "world": str(ch_world["id"]),
-        "loot": str(ch_loot["id"]),
-    }
-
-    await asyncio.to_thread(check_local_antigravity_delta_sync, state)
-    await asyncio.to_thread(check_google_external_feeds_delta_sync, state)
-
-    await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        "observation-lounge",
-        0,
-        parent_id=cat_crew["id"],
-        position=0,
-        legacy_names=("general",),
-        topic=CHANNEL_TOPICS["observation-lounge"],
+    ch_chill = await _find_or_create_channel(
+        token, guild_id, channels, "chill-chat", 0,
+        parent_id=cat_chill["id"], position=0,
+        legacy_names=("observation-lounge", "general"),
+        known_id=prev_ch_map.get("chill_chat"), topic=CHANNEL_TOPICS["chill-chat"],
     )
-    await _find_or_create_channel(
-        token,
-        guild_id,
-        channels,
-        "holodeck-archives",
-        0,
-        parent_id=cat_crew["id"],
-        position=1,
-        legacy_names=("clips-and-highlights",),
-        topic=CHANNEL_TOPICS["holodeck-archives"],
+    ch_clips = await _find_or_create_channel(
+        token, guild_id, channels, "clips-media", 0,
+        parent_id=cat_chill["id"], position=1,
+        legacy_names=("holodeck-archives", "clips-and-highlights"),
+        known_id=prev_ch_map.get("clips_media"), topic=CHANNEL_TOPICS["clips-media"],
+    )
+    ch_vault = await _find_or_create_channel(
+        token, guild_id, channels, "my-vault", 0,
+        parent_id=cat_chill["id"], position=2,
+        legacy_names=("captain-datacore", "dropzone"),
+        known_id=prev_ch_map.get("my_vault") or state.get("dropzone_channel_id"),
+        topic=CHANNEL_TOPICS["my-vault"],
     )
 
     await _find_or_create_channel(
-        token, guild_id, channels, "Bridge Comms [01]", 2, parent_id=cat_comms["id"], position=0, legacy_names=("lobby",)
+        token, guild_id, channels, "Lobby", 2,
+        parent_id=cat_chill["id"], position=3, legacy_names=("Bridge Comms [01]", "lobby"),
     )
     await _find_or_create_channel(
-        token, guild_id, channels, "Tactical Ops [02]", 2, parent_id=cat_comms["id"], position=1, legacy_names=("gaming",)
+        token, guild_id, channels, "Squad Gaming", 2,
+        parent_id=cat_chill["id"], position=4, legacy_names=("Tactical Ops [02]", "gaming"),
     )
+    await _find_or_create_channel(
+        token, guild_id, channels, "Music Lounge", 2,
+        parent_id=cat_chill["id"], position=5,
+    )
+    await _find_or_create_channel(
+        token, guild_id, channels, "AFK", 2,
+        parent_id=cat_chill["id"], position=6,
+    )
+
+    # --- Retire Redundant Legacy v4 Bot Channels & Empty Categories ---
+    obsolete_ids: set[str] = set()
+    legacy_central_id = str(state.get("central_command_channel_id", "") or "").strip()
+    if legacy_central_id and legacy_central_id not in {str(ch_pc_console["id"]), str(ch_pc_alerts["id"])}:
+        obsolete_ids.add(legacy_central_id)
+    legacy_tech_id = str(prev_intel.get("tech", "") or "").strip()
+    if legacy_tech_id and legacy_tech_id != str(ch_tech_ai["id"]):
+        obsolete_ids.add(legacy_tech_id)
+
+    for c in list(channels):
+        cid = str(c.get("id", ""))
+        cname = str(c.get("name", "")).lower()
+        if c.get("type") == 0 and (cid in obsolete_ids or (cname in ("central-command", "tech-cyber-radar") and cid != str(ch_tech_ai["id"]))):
+            st_del, _, _ = await _discord_api("DELETE", f"/channels/{cid}", token)
+            if st_del in (200, 204):
+                channels = [x for x in channels if str(x.get("id")) != cid]
 
     keep_cat_ids = {
-        str(cat_hud["id"]),
-        str(cat_bridge["id"]),
-        str(cat_intel["id"]),
-        str(cat_crew["id"]),
-        str(cat_comms["id"]),
+        str(cat_stats["id"]),
+        str(cat_start["id"]),
+        str(cat_roblox["id"]),
+        str(cat_pc["id"]),
+        str(cat_feeds["id"]),
+        str(cat_chill["id"]),
     }
     _, latest_channels, _ = await _discord_api("GET", f"/guilds/{guild_id}/channels", token)
     if isinstance(latest_channels, list):
@@ -2088,6 +1704,43 @@ async def provision_guild_station(
         for c in latest_channels:
             if c.get("type") == 4 and str(c["id"]) not in keep_cat_ids and str(c["id"]) not in used_parents:
                 await _discord_api("DELETE", f"/channels/{c['id']}", token)
+
+    channel_ids = {
+        "welcome_hub": str(ch_welcome["id"]),
+        "command_guide": str(ch_guide["id"]),
+        "spts_live": str(ch_spts["id"]),
+        "warnetopia_live": str(ch_warnetopia["id"]),
+        "delta_key": str(ch_delta_key["id"]),
+        "roblox_alerts": str(ch_roblox_alerts["id"]),
+        "pc_console": str(ch_pc_console["id"]),
+        "pc_alerts": str(ch_pc_alerts["id"]),
+        "free_games": str(ch_free_games["id"]),
+        "google_ai_radar": str(ch_google["id"]),
+        "tech_and_ai": str(ch_tech_ai["id"]),
+        "world_pulse": str(ch_world["id"]),
+        "chill_chat": str(ch_chill["id"]),
+        "clips_media": str(ch_clips["id"]),
+        "my_vault": str(ch_vault["id"]),
+    }
+
+    state["topology_version"] = TOPOLOGY_VERSION
+    state["channel_ids"] = channel_ids
+    state.setdefault("board_message_ids", {})
+    state["command_deck_channel_id"] = channel_ids["pc_console"]
+    state["command_wall_channel_id"] = channel_ids["command_guide"]
+    state["reactor_channel_id"] = channel_ids["pc_alerts"]
+    state["dropzone_channel_id"] = channel_ids["my_vault"]
+    state["central_command_channel_id"] = ""
+    state["central_command_message_id"] = ""
+    state["intel_channel_ids"] = {
+        "google": channel_ids["google_ai_radar"],
+        "ai": channel_ids["tech_and_ai"],
+        "world": channel_ids["world_pulse"],
+        "loot": channel_ids["free_games"],
+    }
+
+    await asyncio.to_thread(check_local_antigravity_delta_sync, state)
+    await asyncio.to_thread(check_google_external_feeds_delta_sync, state)
 
     api_commands = get_discord_api_commands()
     st_cmd, _, err_cmd = await _discord_api(
@@ -2097,44 +1750,44 @@ async def provision_guild_station(
         payload=api_commands,
     )
     if st_cmd not in (200, 201):
-        return {"ok": False, "error": f"Command registration failed (HTTP {st_cmd}): {err_cmd[:150]}"}
+        return {"ok": False, "error": f"Command registration failed (HTTP {st_cmd}): {sanitize_error_text(err_cmd, bot_token=token)}"}
 
     save_station_state(state)
-    bridge_res = await refresh_bridge_console(token)
-    wall_res = await refresh_command_wall(token)
-    central_res = await refresh_central_command(token)
+
+    await refresh_welcome_hub(token)
+    await refresh_command_guide(token)
+    await refresh_spts_board(token)
+    await refresh_warnetopia_board(token)
+    await refresh_delta_key_hub(token)
+    await refresh_alert_headers(token)
+    await refresh_pc_console(token)
+    await refresh_vault_header(token)
     intel_res = await sync_intel_channels(token)
 
     add_event(
         "system",
-        f"Genesis Motherboard provisioned in guild {guild_id} ({len(api_commands)} slash commands, lang={state['lang']})",
+        f"Genesis Gamer Hub v{TOPOLOGY_VERSION} provisioned in guild {guild_id} ({len(api_commands)} commands)",
     )
     return {
         "ok": True,
-        "guild_name": GUILD_MOTHERSHIP_NAME,
+        "topology_version": TOPOLOGY_VERSION,
+        "guild_name": GUILD_HUB_NAME,
         "guild_id": guild_id,
         "app_id": app_id,
         "lang": state["lang"],
         "roles": roles_map,
-        "bridge_channel_id": state["command_deck_channel_id"],
-        "command_wall_channel_id": state["command_wall_channel_id"],
-        "central_command_channel_id": state["central_command_channel_id"],
-        "reactor_channel_id": str(reactor_ch["id"]),
-        "datacore_channel_id": state["dropzone_channel_id"],
-        "intel_channel_ids": state["intel_channel_ids"],
+        "channel_ids": channel_ids,
         "hud_channel_ids": resolved_hud_ids,
-        "deck_message_id": bridge_res.get("deck_message_id"),
-        "command_wall_message_id": wall_res.get("command_wall_message_id"),
-        "central_command_message_id": central_res.get("central_command_message_id"),
         "commands_registered": [c["name"] for c in api_commands],
         "intel_sync": intel_res,
     }
 
 
-# --- Interaction Handlers ---
+# --- Alert Sweepers ---
 async def purge_all_station_alerts(limit: int = 200) -> dict:
     state = load_station_state()
     channel_excludes: dict[str, set[str]] = {}
+    board_msgs = state.get("board_message_ids", {}) if isinstance(state.get("board_message_ids"), dict) else {}
 
     def _register_target(cid_raw: object, pinned_mid_raw: object = None) -> None:
         cid = str(cid_raw or "").strip()
@@ -2144,6 +1797,23 @@ async def purge_all_station_alerts(limit: int = 200) -> dict:
         pinned_mid = str(pinned_mid_raw or "").strip()
         if pinned_mid:
             excludes.add(pinned_mid)
+
+    ch_map = state.get("channel_ids", {}) if isinstance(state.get("channel_ids"), dict) else {}
+    for key in (
+        "welcome_hub",
+        "command_guide",
+        "spts_live",
+        "warnetopia_live",
+        "delta_key",
+        "roblox_alerts",
+        "pc_console",
+        "pc_alerts",
+        "free_games",
+        "google_ai_radar",
+        "tech_and_ai",
+        "world_pulse",
+    ):
+        _register_target(ch_map.get(key), board_msgs.get(key))
 
     _register_target(state.get("reactor_channel_id"))
     _register_target(CONFIG.get("alerts", {}).get("discord_channel_id"))
@@ -2197,13 +1867,57 @@ async def purge_all_station_alerts(limit: int = 200) -> dict:
     }
 
 
+async def _purge_single_routed_channel(route_key: str, label: str, lang: str, limit: int = 200) -> dict:
+    state = load_station_state()
+    ch_map = state.get("channel_ids", {}) if isinstance(state.get("channel_ids"), dict) else {}
+    board_msgs = state.get("board_message_ids", {}) if isinstance(state.get("board_message_ids"), dict) else {}
+    cid = str(ch_map.get(route_key, "") or "").strip()
+    excludes = {str(board_msgs[route_key])} if board_msgs.get(route_key) else set()
+    if not cid:
+        return {"embeds": [{"title": f"[WARN] Channel {label} not provisioned", "color": 0xF59E0B, "timestamp": _utc_iso_now()}]}
+    res = await purge_discord_channel_messages(
+        limit=limit,
+        bot_only=False,
+        keep_latest=0,
+        channel_id=cid,
+        exclude_message_ids=excludes,
+    )
+    ok = bool(res.get("ok"))
+    return {
+        "embeds": [
+            {
+                "title": f"[OK] {tr(lang, f'{label} Alerts Cleared', f'ล้างแจ้งเตือน {label} แล้ว')}" if ok else f"[WARN] {label} Sweep Failed",
+                "color": 0x10B981 if ok else 0xEF4444,
+                "fields": [
+                    {"name": tr(lang, "Deleted", "ลบแล้ว"), "value": f"`{res.get('deleted_count', 0)}`", "inline": True},
+                    {"name": tr(lang, "Scanned", "สแกน"), "value": f"`{res.get('scanned', 0)}`", "inline": True},
+                ],
+                "timestamp": _utc_iso_now(),
+            }
+        ]
+    }
+
+
+# --- Command Action Dispatcher ---
 async def _render_board_for_key(board_key: str, lang: str) -> dict:
-    if board_key in ("bridge", "deck"):
+    if board_key == "welcome":
+        state = load_station_state()
+        return await asyncio.to_thread(
+            build_welcome_hub_payload,
+            state.get("roles", {}),
+            state.get("channel_ids", {}),
+            lang,
+        )
+    if board_key in ("bridge", "deck", "pc_console"):
         return await asyncio.to_thread(build_deck_payload, lang)
-    if board_key == "wall":
+    if board_key in ("wall", "command_guide"):
         return await asyncio.to_thread(build_command_wall_payload, lang)
-    if board_key == "central":
-        return await asyncio.to_thread(build_central_command_payload, lang)
+    if board_key == "spts":
+        return await asyncio.to_thread(lambda: build_spts_board_payload(get_live_spts_snapshot(), lang=lang))
+    if board_key == "warnetopia":
+        return await asyncio.to_thread(lambda: build_warnetopia_board_payload(get_live_warnetopia_snapshot(), lang=lang))
+    if board_key == "key":
+        return await asyncio.to_thread(lambda: build_delta_key_hub_payload(get_live_delta_key_snapshot(), lang=lang))
     if board_key == "status":
         return await asyncio.to_thread(build_status_payload, lang)
     if board_key == "mumu":
@@ -2213,49 +1927,70 @@ async def _render_board_for_key(board_key: str, lang: str) -> dict:
     if board_key == "google":
         return await asyncio.to_thread(fetch_google_gemini_intel, 3, lang)
     if board_key == "ai":
-        return await asyncio.to_thread(fetch_ai_cortex_intel, 4, lang)
+        return await asyncio.to_thread(_build_tech_and_ai_board, "ai", lang)
     if board_key == "tech":
-        return await asyncio.to_thread(fetch_tech_radar_intel, 4, lang)
+        return await asyncio.to_thread(_build_tech_and_ai_board, "tech", lang)
     if board_key == "world":
         return await asyncio.to_thread(fetch_world_pulse_intel, 5, lang)
     if board_key == "loot":
         return await asyncio.to_thread(fetch_free_loot_intel, 6, lang)
     if board_key == "briefing":
-        def _brief():
-            return build_omni_briefing_payload(
+        return await asyncio.to_thread(
+            lambda: build_omni_briefing_payload(
                 get_system_metrics(),
                 check_mumu_health(),
                 get_tunnel_status(),
                 get_session_summary(),
                 lang=lang,
             )
-        return await asyncio.to_thread(_brief)
+        )
     return await asyncio.to_thread(build_deck_payload, lang)
 
 
 async def _execute_command_action(
     action: str,
     options: dict[str, object] | None = None,
-    author_name: str = "overlord",
+    author_name: str = "owner",
 ) -> tuple[dict, list[tuple[str, str, bytes]] | None]:
     opts = options or {}
     lang = get_current_lang()
 
+    if action == "setup-server":
+        res = await provision_guild_station()
+        ok = bool(res.get("ok"))
+        return {
+            "embeds": [
+                {
+                    "title": f"[OK] {tr(lang, 'Genesis Gamer Hub v5.0 Synced', 'ซิงค์โครงสร้าง v5.0 เรียบร้อย')}" if ok else "[WARN] Server Setup Failed",
+                    "description": (
+                        f"Categories: `6` | Commands: `{len(res.get('commands_registered', []))}` | Topology: `v{res.get('topology_version', TOPOLOGY_VERSION)}`"
+                        if ok
+                        else str(res.get("error", "Unknown error"))
+                    ),
+                    "color": 0x10B981 if ok else 0xEF4444,
+                    "timestamp": _utc_iso_now(),
+                }
+            ]
+        }, None
+
     if action == "lang":
         requested = str(opts.get("mode") or "").strip().lower()
         new_mode = set_station_lang(requested) if requested in VALID_LANG_MODES else cycle_station_lang()
-        asyncio.create_task(refresh_bridge_console())
-        asyncio.create_task(refresh_command_wall())
-        asyncio.create_task(refresh_central_command())
+        asyncio.create_task(refresh_welcome_hub())
+        asyncio.create_task(refresh_pc_console())
+        asyncio.create_task(refresh_command_guide())
+        asyncio.create_task(refresh_spts_board())
+        asyncio.create_task(refresh_warnetopia_board())
+        asyncio.create_task(refresh_delta_key_hub())
         asyncio.create_task(sync_intel_channels())
         return {
             "embeds": [
                 {
-                    "title": f"[OK] {tr(new_mode, f'Language Mode: {new_mode.upper()}', f'เปลี่ยนโหมดภาษาเป็น {new_mode.upper()} แล้ว')}",
+                    "title": f"[OK] {tr(new_mode, f'Language: {new_mode.upper()}', f'เปลี่ยนภาษาเป็น {new_mode.upper()} แล้ว')}",
                     "description": tr_block(
                         new_mode,
-                        "Bridge Console, Command Wall, Central Command, and Intel Cortex boards are syncing to the selected mode.",
-                        "กำลังอัปเดตแผงควบคุม กำแพงคำสั่ง ห้องคำสั่งส่วนกลาง และห้องข่าวกรองทั้งหมดตามโหมดภาษาที่เลือก",
+                        "All hub boards are refreshing to the selected language.",
+                        "กำลังอัปเดตบอร์ดทั้งหมดตามภาษาที่เลือก",
                     ),
                     "color": 0x10B981,
                     "timestamp": _utc_iso_now(),
@@ -2267,35 +2002,105 @@ async def _execute_command_action(
         board_key = action.split(":", 1)[1]
         new_mode = cycle_station_lang()
         payload = await _render_board_for_key(board_key, new_mode)
-        asyncio.create_task(refresh_bridge_console())
-        asyncio.create_task(refresh_command_wall())
-        asyncio.create_task(refresh_central_command())
+        asyncio.create_task(refresh_welcome_hub())
+        asyncio.create_task(refresh_pc_console())
+        asyncio.create_task(refresh_command_guide())
         asyncio.create_task(sync_intel_channels())
         return payload, None
+
+    if action == "welcome_refresh":
+        state = load_station_state()
+        return await asyncio.to_thread(build_welcome_hub_payload, state.get("roles", {}), state.get("channel_ids", {}), lang), None
+
+    if action == "vault_refresh":
+        return await asyncio.to_thread(build_vault_header_payload, lang), None
+
+    if action == "spts" or action == "spts_refresh":
+        inst = int(opts["instance"]) if opts.get("instance") is not None else None
+        snap = await asyncio.to_thread(get_live_spts_snapshot, inst)
+        return await asyncio.to_thread(build_spts_board_payload, snap, lang), None
+
+    if action == "spts_audit":
+        snap = await asyncio.to_thread(get_live_spts_snapshot)
+        yields = "\n".join(f"- {y}" for y in snap.get("top_yields", [])) or "None"
+        return {
+            "embeds": [
+                {
+                    "title": f"[SPTS AUDIT] {snap.get('rank', 'Offline')} ({snap.get('version', 'unknown')})",
+                    "color": 0x06B6D4,
+                    "description": (
+                        f"Mode: `{snap.get('mode')}` | Zone: `{snap.get('zone')}` | Doing: `{snap.get('doing')}`\n"
+                        f"Kills/hr: `{snap.get('kills_hr')}` | Shards/hr: `{snap.get('shards_hr')}` | FS/hr: `{snap.get('fs_hr')}`\n"
+                        f"Watchdog: `{snap.get('watchdog_status')}` | Stealth: `{'ON' if snap.get('stealth') else 'OFF'}` | Deaths: `{snap.get('deaths')}`\n"
+                        f"Top Yields:\n{yields}"
+                    ),
+                    "timestamp": _utc_iso_now(),
+                }
+            ]
+        }, None
+
+    if action == "warnetopia" or action == "warnetopia_refresh":
+        inst = int(opts["instance"]) if opts.get("instance") is not None else None
+        snap = await asyncio.to_thread(get_live_warnetopia_snapshot, inst)
+        return await asyncio.to_thread(build_warnetopia_board_payload, snap, lang), None
+
+    if action == "key_refresh":
+        snap = await asyncio.to_thread(get_live_delta_key_snapshot)
+        return await asyncio.to_thread(build_delta_key_hub_payload, snap, lang), None
+
+    if action == "key_reset":
+        res = await asyncio.to_thread(reset_delta_key_timer_adb)
+        asyncio.create_task(refresh_delta_key_hub())
+        ok = bool(res.get("ok"))
+        exp = int(res.get("expires_at") or 0)
+        return {
+            "embeds": [
+                {
+                    "title": f"[OK] {tr(lang, 'Delta Key 24h Timer Reset', 'รีเซ็ตเวลา Delta Key 24 ชม. แล้ว')}" if ok else "[WARN] Delta Key Reset Failed",
+                    "description": f"New expiry: <t:{exp}:R> (<t:{exp}:f>)" if (ok and exp > 0) else str(res.get("error", "ADB sync failed")),
+                    "color": 0x10B981 if ok else 0xF59E0B,
+                    "timestamp": _utc_iso_now(),
+                }
+            ]
+        }, None
+
+    if action == "key":
+        sub = str(opts.get("action") or "status").strip().lower()
+        if sub == "reset":
+            return await _execute_command_action("key_reset", opts, author_name=author_name)
+        if sub == "inject":
+            raw_key = str(opts.get("key_text") or "")
+            res = await asyncio.to_thread(inject_delta_key_adb, raw_key)
+            if res.get("ok"):
+                asyncio.create_task(refresh_delta_key_hub())
+            return {
+                "embeds": [
+                    {
+                        "title": f"[OK] {tr(lang, 'Delta Key Delivered via ADB', 'ส่ง Delta Key ผ่าน ADB แล้ว')}" if res.get("ok") else "[WARN] Delta Key Injection Failed",
+                        "description": str(res.get("detail", "")),
+                        "color": 0x10B981 if res.get("ok") else 0xF59E0B,
+                        "timestamp": _utc_iso_now(),
+                    }
+                ]
+            }, None
+        snap = await asyncio.to_thread(get_live_delta_key_snapshot)
+        return await asyncio.to_thread(build_delta_key_hub_payload, snap, lang), None
 
     if action == "status":
         return await asyncio.to_thread(build_status_payload, lang), None
 
-    if action in ("deck", "bridge", "deck_refresh"):
+    if action in ("deck", "bridge", "pc_console", "deck_refresh"):
         return await asyncio.to_thread(build_deck_payload, lang), None
 
-    if action in ("wall", "wall_refresh"):
-        await refresh_command_wall()
+    if action in ("wall", "command_guide", "wall_refresh"):
         return await asyncio.to_thread(build_command_wall_payload, lang), None
-
-    if action in ("central", "central_refresh"):
-        await refresh_central_command()
-        return await asyncio.to_thread(build_central_command_payload, lang), None
 
     if action == "feeds_list":
         feeds = await asyncio.to_thread(list_feed_sources)
         fields = [
             {
                 "name": f"Category: {cat.upper()} ({len(feeds.get(cat, []))})",
-                "value": "\n".join(
-                    f"- **{f['name']}** (`{f['kind']}`): {f['url']}" for f in feeds.get(cat, [])
-                )[:1020]
-                or "Empty",
+                "value": "\n".join(f"- **{f['name']}** (`{f['kind']}`): {f['url']}" for f in feeds.get(cat, []))[:1020] or "Empty",
                 "inline": False,
             }
             for cat in VALID_FEED_CATEGORIES
@@ -2303,7 +2108,7 @@ async def _execute_command_action(
         return {
             "embeds": [
                 {
-                    "title": f"[REGISTRY] {tr(lang, 'ACTIVE DYNAMIC INTELLIGENCE SOURCES', 'รายการแหล่งข่าวกรองทั้งหมด')}",
+                    "title": f"[FEEDS] {tr(lang, 'ACTIVE NEWS SOURCES', 'แหล่งข่าวที่เปิดใช้งาน')}",
                     "color": 0x06B6D4,
                     "fields": fields,
                     "timestamp": _utc_iso_now(),
@@ -2312,22 +2117,16 @@ async def _execute_command_action(
         }, None
 
     if action == "feed-add":
-        cat = str(opts.get("category") or "")
-        name = str(opts.get("name") or "")
-        url = str(opts.get("url") or "")
-        res = await asyncio.to_thread(add_custom_rss_feed, cat, name, url)
+        res = await asyncio.to_thread(
+            add_custom_rss_feed, str(opts.get("category") or ""), str(opts.get("name") or ""), str(opts.get("url") or "")
+        )
         await sync_intel_channels(categories=(res["category"],))
-        await refresh_command_wall()
-        act_en = f"Feed {res['action'].capitalize()}"
+        await refresh_command_guide()
         return {
             "embeds": [
                 {
-                    "title": f"[OK] {tr(lang, act_en, 'เพิ่ม/อัปเดตแหล่งข่าวแล้ว')}",
-                    "description": tr_block(
-                        lang,
-                        f"Source **{res['feed']['name']}** saved under `{res['category']}`. Intel channel and `#command-wall` synced.",
-                        f"บันทึกแหล่งข่าว **{res['feed']['name']}** เข้าหมวด `{res['category']}` และอัปเดตห้องข่าวกับ `#command-wall` เรียบร้อย",
-                    ),
+                    "title": f"[OK] {tr(lang, 'Feed Saved', 'บันทึกแหล่งข่าวแล้ว')}",
+                    "description": f"Source **{res['feed']['name']}** saved under `{res['category']}`.",
                     "color": 0x10B981,
                     "timestamp": _utc_iso_now(),
                 }
@@ -2335,20 +2134,14 @@ async def _execute_command_action(
         }, None
 
     if action == "feed-remove":
-        cat = str(opts.get("category") or "")
-        name = str(opts.get("name") or "")
-        res = await asyncio.to_thread(remove_feed_source, cat, name)
+        res = await asyncio.to_thread(remove_feed_source, str(opts.get("category") or ""), str(opts.get("name") or ""))
         await sync_intel_channels(categories=(res["category"],))
-        await refresh_command_wall()
+        await refresh_command_guide()
         return {
             "embeds": [
                 {
-                    "title": f"[OK] {tr(lang, 'Feed Removed', 'ลบแหล่งข่าวออกแล้ว')}",
-                    "description": tr_block(
-                        lang,
-                        f"Removed **{res['name']}** from `{res['category']}` and synced `#command-wall`.",
-                        f"นำแหล่งข่าว **{res['name']}** ออกจาก `{res['category']}` และอัปเดต `#command-wall` แล้ว",
-                    ),
+                    "title": f"[OK] {tr(lang, 'Feed Removed', 'ลบแหล่งข่าวแล้ว')}",
+                    "description": f"Removed **{res['name']}** from `{res['category']}`.",
                     "color": 0x10B981,
                     "timestamp": _utc_iso_now(),
                 }
@@ -2357,23 +2150,15 @@ async def _execute_command_action(
 
     if action == "cmd-add":
         res = await asyncio.to_thread(
-            upsert_custom_command,
-            str(opts.get("name") or ""),
-            str(opts.get("description") or ""),
-            str(opts.get("response") or ""),
+            upsert_custom_command, str(opts.get("name") or ""), str(opts.get("description") or ""), str(opts.get("response") or "")
         )
-        await refresh_command_wall()
+        await refresh_command_guide()
         cmd = res["command"]
-        act_en = f"Custom Command {res['action'].capitalize()}"
         return {
             "embeds": [
                 {
-                    "title": f"[OK] {tr(lang, act_en, 'บันทึกคำสั่งลัดขึ้นกำแพงแล้ว')}",
-                    "description": (
-                        f"Trigger: `/run name:{cmd['name']}`\n"
-                        f"Description: {cmd['description']}\n"
-                        + tr(lang, "Updated on `#command-wall`.", "อัปเดตขึ้น `#command-wall` เรียบร้อย")
-                    ),
+                    "title": f"[OK] {tr(lang, 'Custom Macro Saved', 'บันทึกมาโครแล้ว')}",
+                    "description": f"Trigger: `/run name:{cmd['name']}`\nDescription: {cmd['description']}",
                     "color": 0x10B981,
                     "timestamp": _utc_iso_now(),
                 }
@@ -2384,20 +2169,12 @@ async def _execute_command_action(
         target = str(opts.get("name") or "")
         deleted = await asyncio.to_thread(delete_custom_command, target)
         if deleted:
-            await refresh_command_wall()
+            await refresh_command_guide()
         return {
             "embeds": [
                 {
-                    "title": (
-                        f"[OK] {tr(lang, 'Custom Command Removed', 'ลบคำสั่งลัดแล้ว')}"
-                        if deleted
-                        else f"[WARN] {tr(lang, 'Command Not Found', 'ไม่พบคำสั่งที่ระบุ')}"
-                    ),
-                    "description": (
-                        f"Removed `{target}` from `#command-wall`."
-                        if deleted
-                        else f"No custom command named `{target}` in registry."
-                    ),
+                    "title": f"[OK] {tr(lang, 'Macro Removed', 'ลบมาโครแล้ว')}" if deleted else "[WARN] Macro Not Found",
+                    "description": f"Removed `{target}`." if deleted else f"No macro named `{target}`.",
                     "color": 0x10B981 if deleted else 0xF59E0B,
                     "timestamp": _utc_iso_now(),
                 }
@@ -2412,8 +2189,8 @@ async def _execute_command_action(
             return {
                 "embeds": [
                     {
-                        "title": f"[WARN] {tr(lang, 'Unknown Custom Command', 'ไม่พบคำสั่งลัดนี้')}",
-                        "description": f"Macro `{target}` not found. Check `#command-wall` or add via `/cmd-add`.",
+                        "title": f"[WARN] {tr(lang, 'Unknown Macro', 'ไม่พบมาโครนี้')}",
+                        "description": f"Macro `{target}` not found. Add one with `/cmd-add`.",
                         "color": 0xF59E0B,
                         "timestamp": _utc_iso_now(),
                     }
@@ -2432,42 +2209,34 @@ async def _execute_command_action(
         }, None
 
     if action == "briefing":
-        def _build_brief():
-            return build_omni_briefing_payload(
-                get_system_metrics(),
-                check_mumu_health(),
-                get_tunnel_status(),
-                get_session_summary(),
-                lang=lang,
+        return await asyncio.to_thread(
+            lambda: build_omni_briefing_payload(
+                get_system_metrics(), check_mumu_health(), get_tunnel_status(), get_session_summary(), lang=lang
             )
-        return await asyncio.to_thread(_build_brief), None
+        ), None
 
     if action == "google":
         return await asyncio.to_thread(fetch_google_gemini_intel, 3, lang), None
-
     if action == "ai":
-        return await asyncio.to_thread(fetch_ai_cortex_intel, 4, lang), None
-
+        return await asyncio.to_thread(_build_tech_and_ai_board, "ai", lang), None
     if action == "tech":
-        return await asyncio.to_thread(fetch_tech_radar_intel, 4, lang), None
-
+        return await asyncio.to_thread(_build_tech_and_ai_board, "tech", lang), None
     if action == "world":
         return await asyncio.to_thread(fetch_world_pulse_intel, 5, lang), None
-
     if action == "loot":
         return await asyncio.to_thread(fetch_free_loot_intel, 6, lang), None
 
     if action == "sync_intel":
         sync_res = await sync_intel_channels()
-        await refresh_bridge_console()
-        await refresh_command_wall()
+        await refresh_pc_console()
+        await refresh_command_guide()
         ok = bool(sync_res.get("ok"))
         feeds = ", ".join(sync_res.get("synced_feeds", [])) or "none"
         return {
             "embeds": [
                 {
-                    "title": f"[OK] {tr(lang, 'Intel Cortex Synchronized', 'ซิงค์ข่าวกรองทุกห้องแล้ว')}" if ok else "[WARN] Intel Sync Failed",
-                    "description": f"Refreshed channels: `{feeds}`" if ok else str(sync_res.get("error", "")),
+                    "title": f"[OK] {tr(lang, 'Feeds Synced', 'ซิงค์ข่าวเรียบร้อย')}" if ok else "[WARN] Feed Sync Failed",
+                    "description": f"Refreshed: `{feeds}`" if ok else str(sync_res.get("error", "")),
                     "color": 0x10B981 if ok else 0xF59E0B,
                     "timestamp": _utc_iso_now(),
                 }
@@ -2482,33 +2251,28 @@ async def _execute_command_action(
 
     if action == "boost":
         res = await asyncio.to_thread(ram_boost, True)
-        embed = {
-            "title": f"[OK] {tr(lang, 'Reactor RAM Boost Executed', 'เคลียร์แรมและ Standby List เรียบร้อย')}",
-            "color": 0x10B981,
-            "fields": [
-                {"name": tr(lang, "Memory Reclaimed", "คืนพื้นที่แรม"), "value": f"`{res.get('freed_mb', 0)} MB`", "inline": True},
+        return {
+            "embeds": [
                 {
-                    "name": tr(lang, "RAM Utilization", "การใช้แรม"),
-                    "value": f"`{res.get('ram_before_percent', 0)}%` -> `{res.get('ram_after_percent', 0)}%`",
-                    "inline": True,
-                },
-                {
-                    "name": tr(lang, "Standby Purge", "ล้าง Standby Cache"),
-                    "value": "`Purged`" if res.get("standby_purged") else "`Verified Healthy`",
-                    "inline": True,
-                },
-                {"name": tr(lang, "Processes Trimmed", "โปรเซสที่ลดขนาด"), "value": f"`{res.get('processes_trimmed', 0)}`", "inline": True},
-                {
-                    "name": tr(lang, "Temp Cleaned", "ล้างไฟล์ชั่วคราว"),
-                    "value": f"`{res.get('freed_temp_mb', 0)} MB` ({res.get('deleted_temp_files', 0)} files)",
-                    "inline": True,
-                },
-                {"name": tr(lang, "Duration", "ใช้เวลา"), "value": f"`{res.get('duration_ms', 0)} ms`", "inline": True},
-            ],
-            "footer": {"text": f"Genesis Motherboard | Host: {socket.gethostname()}"},
-            "timestamp": _utc_iso_now(),
-        }
-        return {"embeds": [embed]}, None
+                    "title": f"[OK] {tr(lang, 'RAM Boost Completed', 'เคลียร์แรมเรียบร้อย')}",
+                    "color": 0x10B981,
+                    "fields": [
+                        {"name": tr(lang, "Reclaimed", "คืนพื้นที่"), "value": f"`{res.get('freed_mb', 0)} MB`", "inline": True},
+                        {"name": tr(lang, "RAM", "การใช้แรม"), "value": f"`{res.get('ram_before_percent', 0)}%` -> `{res.get('ram_after_percent', 0)}%`", "inline": True},
+                        {"name": tr(lang, "Standby", "Standby Cache"), "value": "`Purged`" if res.get("standby_purged") else "`Healthy`", "inline": True},
+                        {"name": tr(lang, "Trimmed", "โปรเซส"), "value": f"`{res.get('processes_trimmed', 0)}`", "inline": True},
+                        {"name": tr(lang, "Temp Freed", "ลบ Temp"), "value": f"`{res.get('freed_temp_mb', 0)} MB`", "inline": True},
+                        {"name": tr(lang, "Duration", "เวลา"), "value": f"`{res.get('duration_ms', 0)} ms`", "inline": True},
+                    ],
+                    "timestamp": _utc_iso_now(),
+                }
+            ]
+        }, None
+
+    if action == "clean_preview":
+        opts = dict(opts)
+        opts["mode"] = "preview"
+        action = "clean"
 
     if action == "clean":
         clean_mode = str(opts.get("mode") or "execute").strip().lower()
@@ -2522,21 +2286,21 @@ async def _execute_command_action(
                 + ("" if p.get("enabled", True) else " `[DISABLED]`")
                 for p in preview[:20]
             ]
-            embed = {
-                "title": f"[PREVIEW] {tr(lang, 'Hull Deep Clean Scan', 'ผลสแกนไฟล์ขยะและแคชในระบบ')}",
-                "description": "\n".join(lines)[:3900]
-                if lines
-                else tr(lang, "No cleanable cache targets detected.", "ไม่พบแคชที่ต้องล้างในขณะนี้"),
-                "color": 0x06B6D4,
-                "fields": [
-                    {"name": tr(lang, "Reclaimable", "พื้นที่ที่ล้างได้"), "value": f"`{total_mb} MB`", "inline": True},
-                    {"name": tr(lang, "Files", "จำนวนไฟล์"), "value": f"`{total_files}`", "inline": True},
-                    {"name": tr(lang, "Targets", "จำนวนรายการ"), "value": f"`{len(preview)}`", "inline": True},
-                ],
-                "footer": {"text": f"Genesis Motherboard | Host: {socket.gethostname()}"},
-                "timestamp": _utc_iso_now(),
-            }
-            return {"embeds": [embed]}, None
+            return {
+                "embeds": [
+                    {
+                        "title": f"[PREVIEW] {tr(lang, 'Deep Clean Scan', 'ผลสแกนไฟล์ขยะ')}",
+                        "description": "\n".join(lines)[:3900] if lines else tr(lang, "No cleanable cache targets detected.", "ไม่พบแคชที่ต้องล้าง"),
+                        "color": 0x06B6D4,
+                        "fields": [
+                            {"name": tr(lang, "Reclaimable", "ล้างได้"), "value": f"`{total_mb} MB`", "inline": True},
+                            {"name": tr(lang, "Files", "จำนวนไฟล์"), "value": f"`{total_files}`", "inline": True},
+                            {"name": tr(lang, "Targets", "รายการ"), "value": f"`{len(preview)}`", "inline": True},
+                        ],
+                        "timestamp": _utc_iso_now(),
+                    }
+                ]
+            }, None
 
         if clean_mode == "compact_vdi":
             action = "compact_vdi"
@@ -2546,17 +2310,20 @@ async def _execute_command_action(
             asyncio.create_task(refresh_bridge_console())
             state_en = "ON" if desired else "OFF"
             state_th = "เปิด" if desired else "ปิด"
-            embed = {
-                "title": f"[OK] {tr(lang, f'Auto Deep Clean: {state_en}', f'ตั้งค่าล้างขยะอัตโนมัติ: {state_th}')}",
-                "description": (
-                    f"Schedule: `{int(st.get('auto_deep_clean_hour', 4)):02d}:00` | "
-                    f"Threshold: `{st.get('auto_deep_clean_threshold_mb', 500)} MB` | "
-                    f"VDI Compact: `{'ON' if st.get('vdi_auto_compact_enabled', True) else 'OFF'}`"
-                ),
-                "color": 0x10B981 if desired else 0xF59E0B,
-                "timestamp": _utc_iso_now(),
-            }
-            return {"embeds": [embed]}, None
+            return {
+                "embeds": [
+                    {
+                        "title": f"[OK] {tr(lang, f'Auto Deep Clean: {state_en}', f'ล้างขยะอัตโนมัติ: {state_th}')}",
+                        "description": (
+                            f"Schedule: `{int(st.get('auto_deep_clean_hour', 4)):02d}:00` | "
+                            f"Threshold: `{st.get('auto_deep_clean_threshold_mb', 500)} MB` | "
+                            f"VDI Compact: `{'ON' if st.get('vdi_auto_compact_enabled', True) else 'OFF'}`"
+                        ),
+                        "color": 0x10B981 if desired else 0xF59E0B,
+                        "timestamp": _utc_iso_now(),
+                    }
+                ]
+            }, None
         else:
             res = await asyncio.to_thread(deep_clean_execute, None, "discord")
             details = res.get("details", [])
@@ -2565,20 +2332,20 @@ async def _execute_command_action(
                 for d in details
                 if d.get("deleted", 0) > 0 or d.get("freed_mb", 0) > 0
             ]
-            embed = {
-                "title": f"[OK] {tr(lang, 'Hull Deep Clean Completed', 'ล้างไฟล์ขยะทั้งระบบเสร็จสิ้น')}",
-                "description": "\n".join(summary_lines)[:3900]
-                if summary_lines
-                else tr(lang, "All tracked cache targets are already clean.", "แคชทั้งหมดสะอาดอยู่แล้ว"),
-                "color": 0x10B981,
-                "fields": [
-                    {"name": tr(lang, "Total Freed", "พื้นที่ที่ได้คืน"), "value": f"`{res.get('total_freed_mb', 0)} MB`", "inline": True},
-                    {"name": tr(lang, "Files Deleted", "จำนวนไฟล์ที่ลบ"), "value": f"`{res.get('total_deleted', 0)}`", "inline": True},
-                ],
-                "footer": {"text": f"Genesis Motherboard | Host: {socket.gethostname()}"},
-                "timestamp": _utc_iso_now(),
-            }
-            return {"embeds": [embed]}, None
+            return {
+                "embeds": [
+                    {
+                        "title": f"[OK] {tr(lang, 'Deep Clean Completed', 'ล้างขยะเสร็จสิ้น')}",
+                        "description": "\n".join(summary_lines)[:3900] if summary_lines else tr(lang, "All tracked cache targets are already clean.", "แคชสะอาดอยู่แล้ว"),
+                        "color": 0x10B981,
+                        "fields": [
+                            {"name": tr(lang, "Total Freed", "พื้นที่คืนได้"), "value": f"`{res.get('total_freed_mb', 0)} MB`", "inline": True},
+                            {"name": tr(lang, "Files Deleted", "ไฟล์ที่ลบ"), "value": f"`{res.get('total_deleted', 0)}`", "inline": True},
+                        ],
+                        "timestamp": _utc_iso_now(),
+                    }
+                ]
+            }, None
 
     if action == "compact_vdi":
         vdi_res = await asyncio.to_thread(compact_stopped_mumu_vdis, "discord")
@@ -2586,49 +2353,39 @@ async def _execute_command_action(
         for vm in vdi_res.get("vms", []):
             st = vm.get("status")
             if st == "compacted":
-                vm_lines.append(
-                    f"- **{vm['vm_name']}**: `{vm['before_mb']} -> {vm['after_mb']} MB` (freed `{vm['freed_mb']} MB`)"
-                )
+                vm_lines.append(f"- **{vm['vm_name']}**: `{vm['before_mb']} -> {vm['after_mb']} MB` (freed `{vm['freed_mb']} MB`)")
             elif st == "skipped_running":
-                vm_lines.append(f"- **{vm['vm_name']}**: `Skipped (Running)` (`{vm['before_mb']} MB`)")
+                vm_lines.append(f"- **{vm['vm_name']}**: `Skipped (Running)`")
             else:
                 vm_lines.append(f"- **{vm['vm_name']}**: `Error` ({vm.get('error', 'unknown')})")
         ok = bool(vdi_res.get("ok"))
-        embed = {
-            "title": (
-                f"[OK] {tr(lang, 'Offline VDI Compact Completed', 'บีบอัดดิสก์ VDI จอที่ปิดอยู่เสร็จสิ้น')}"
-                if ok
-                else f"[WARN] {tr(lang, 'VDI Compact Warning', 'การบีบอัด VDI พบปัญหา')}"
-            ),
-            "description": "\n".join(vm_lines)[:3900] if vm_lines else str(vdi_res.get("error") or "No VM disks found."),
-            "color": 0x10B981 if ok else 0xF59E0B,
-            "fields": [
-                {"name": tr(lang, "Total Freed", "พื้นที่ที่ได้คืน"), "value": f"`{vdi_res.get('total_freed_mb', 0)} MB`", "inline": True},
-                {"name": tr(lang, "Compacted", "บีบอัดสำเร็จ"), "value": f"`{vdi_res.get('compacted_count', 0)}`", "inline": True},
-                {"name": tr(lang, "Running Skipped", "ข้ามจอที่เปิดอยู่"), "value": f"`{vdi_res.get('skipped_count', 0)}`", "inline": True},
-            ],
-            "footer": {"text": f"Genesis Motherboard | Host: {socket.gethostname()}"},
-            "timestamp": _utc_iso_now(),
-        }
-        return {"embeds": [embed]}, None
+        return {
+            "embeds": [
+                {
+                    "title": f"[OK] {tr(lang, 'Offline VDI Compact Done', 'บีบอัด VDI เรียบร้อย')}" if ok else "[WARN] VDI Compact Warning",
+                    "description": "\n".join(vm_lines)[:3900] if vm_lines else str(vdi_res.get("error") or "No VM disks found."),
+                    "color": 0x10B981 if ok else 0xF59E0B,
+                    "fields": [
+                        {"name": tr(lang, "Freed", "คืนพื้นที่"), "value": f"`{vdi_res.get('total_freed_mb', 0)} MB`", "inline": True},
+                        {"name": tr(lang, "Compacted", "สำเร็จ"), "value": f"`{vdi_res.get('compacted_count', 0)}`", "inline": True},
+                        {"name": tr(lang, "Skipped", "ข้าม"), "value": f"`{vdi_res.get('skipped_count', 0)}`", "inline": True},
+                    ],
+                    "timestamp": _utc_iso_now(),
+                }
+            ]
+        }, None
 
     if action == "toggle_auto_clean":
         cur_st = await asyncio.to_thread(get_auto_clean_status)
         next_enabled = not bool(cur_st.get("auto_deep_clean_enabled", True))
         new_st = await asyncio.to_thread(update_auto_clean_config, {"auto_deep_clean_enabled": next_enabled})
-        if opts.get("inline_board_update"):
-            return await asyncio.to_thread(build_deck_payload, lang), None
         asyncio.create_task(refresh_bridge_console())
         state_en = "ON" if next_enabled else "OFF"
-        state_th = "เปิด" if next_enabled else "ปิด"
         return {
             "embeds": [
                 {
-                    "title": f"[OK] {tr(lang, f'Auto Deep Clean: {state_en}', f'สลับล้างขยะอัตโนมัติ: {state_th}')}",
-                    "description": (
-                        f"Schedule: `{int(new_st.get('auto_deep_clean_hour', 4)):02d}:00` | "
-                        f"Threshold: `{new_st.get('auto_deep_clean_threshold_mb', 500)} MB`"
-                    ),
+                    "title": f"[OK] Auto Deep Clean: {state_en}",
+                    "description": f"Schedule: `{int(new_st.get('auto_deep_clean_hour', 4)):02d}:00` | Threshold: `{new_st.get('auto_deep_clean_threshold_mb', 500)} MB`",
                     "color": 0x10B981 if next_enabled else 0xF59E0B,
                     "timestamp": _utc_iso_now(),
                 }
@@ -2638,175 +2395,90 @@ async def _execute_command_action(
     if action == "trim_vm":
         vm_list = await asyncio.to_thread(get_vm_disk_status)
         if not vm_list:
-            return {
-                "embeds": [
-                    {
-                        "title": f"[INFO] {tr(lang, 'Trim VM Cache', 'ลดขนาดดิสก์ VM')}",
-                        "description": tr(lang, "No active MuMu VM drones available to trim.", "ไม่มีจอ MuMu ที่เปิดอยู่"),
-                        "color": 0x64748B,
-                        "timestamp": _utc_iso_now(),
-                    }
-                ]
-            }, None
-        trimmed: list[str] = []
+            return {"embeds": [{"title": "[INFO] Trim VM Cache", "description": "No active MuMu instances.", "color": 0x64748B, "timestamp": _utc_iso_now()}]}, None
+        trimmed = []
         for vm in vm_list:
             port = int(vm.get("port", 0))
             if port > 0:
                 ok = await asyncio.to_thread(trim_vm_caches, port)
-                trimmed.append(f"Drone #{vm.get('instance')} (port {port}): `{'OK' if ok else 'Failed'}`")
+                trimmed.append(f"Slot #{vm.get('instance')} (port {port}): `{'OK' if ok else 'Failed'}`")
+        return {"embeds": [{"title": "[OK] VM Cache Trim Dispatched", "description": "\n".join(trimmed), "color": 0x3B82F6, "timestamp": _utc_iso_now()}]}, None
+
+    if action == "purge":
+        return await _purge_single_routed_channel("pc_alerts", "PC Alerts", lang, int(opts.get("limit") or 100)), None
+
+    if action == "purge_roblox_alerts":
+        return await _purge_single_routed_channel("roblox_alerts", "Roblox Alerts", lang, int(opts.get("limit") or 100)), None
+
+    if action == "purge_delta_key":
+        return await _purge_single_routed_channel("delta_key", "Delta Key", lang, int(opts.get("limit") or 100)), None
+
+    if action in ("purge_all_alerts", "clear-alerts"):
+        res = await purge_all_station_alerts(limit=int(opts.get("limit") or 200))
+        ok = bool(res.get("ok"))
         return {
             "embeds": [
                 {
-                    "title": f"[OK] {tr(lang, 'VM Cache Trim Dispatched', 'สั่งล้างแคชในจอ MuMu แล้ว')}",
-                    "description": "\n".join(trimmed),
-                    "color": 0x3B82F6,
+                    "title": f"[OK] {tr(lang, 'All Alerts Cleared', 'ล้างแจ้งเตือนทุกห้องเรียบร้อย')}" if ok else "[WARN] Alert Sweep Partial/Failed",
+                    "description": tr_block(lang, "Swept lingering alerts while keeping pinned boards safe.", "ลบข้อความแจ้งเตือนค้างแล้ว โดยเก็บกระดานปักหมุดไว้ครบ"),
+                    "color": 0x10B981 if ok else 0xF59E0B,
+                    "fields": [
+                        {"name": tr(lang, "Deleted", "ลบแล้ว"), "value": f"`{res.get('deleted_count', 0)}`", "inline": True},
+                        {"name": tr(lang, "Scanned", "สแกน"), "value": f"`{res.get('scanned', 0)}`", "inline": True},
+                        {"name": tr(lang, "Channels", "ห้อง"), "value": f"`{res.get('channels_swept', 0)}/{res.get('total_channels', 0)}`", "inline": True},
+                    ],
                     "timestamp": _utc_iso_now(),
                 }
             ]
         }, None
 
-    if action == "purge":
-        limit = int(opts.get("limit") or 100)
-        keep_latest = 0
-        res = await purge_discord_channel_messages(limit=limit, bot_only=False, keep_latest=keep_latest)
-        ok = bool(res.get("ok"))
-        embed = {
-            "title": (
-                f"[OK] {tr(lang, 'Reactor Channel Purge Completed', 'ล้างข้อความห้องแจ้งเตือนเรียบร้อย')}"
-                if ok
-                else f"[WARN] {tr(lang, 'Channel Purge Failed', 'ล้างข้อความไม่สำเร็จ')}"
-            ),
-            "color": 0x10B981 if ok else 0xEF4444,
-            "fields": [
-                {"name": tr(lang, "Deleted", "ลบแล้ว"), "value": f"`{res.get('deleted_count', 0)}`", "inline": True},
-                {"name": tr(lang, "Scanned", "สแกน"), "value": f"`{res.get('scanned', 0)}`", "inline": True},
-                {"name": tr(lang, "Kept Latest", "เก็บไว้ล่าสุด"), "value": f"`{keep_latest}`", "inline": True},
-            ],
-            "timestamp": _utc_iso_now(),
-        }
-        if not ok and res.get("error"):
-            embed["description"] = str(res["error"])
-        return {"embeds": [embed]}, None
-
-    if action in ("purge_all_alerts", "clear-alerts"):
-        limit = int(opts.get("limit") or 200)
-        res = await purge_all_station_alerts(limit=limit)
-        ok = bool(res.get("ok"))
-        embed = {
-            "title": (
-                f"[OK] {tr(lang, 'Station-Wide Alert Sweep Completed', 'ล้างข้อความแจ้งเตือนค้างทุกห้องเรียบร้อย')}"
-                if ok
-                else f"[WARN] {tr(lang, 'Station-Wide Alert Sweep Partial/Failed', 'ล้างข้อความแจ้งเตือนบางส่วนไม่สำเร็จ')}"
-            ),
-            "description": tr_block(
-                lang,
-                "All lingering notifications, breaking radar alerts, and stale popups have been purged across alert and board rooms (pinned boards preserved).",
-                "ลบข้อความแจ้งเตือนใหม่ๆ ที่ค้างอยู่ ข้อความเรดาร์ข่าว และหน้าต่างชั่วคราวในทุกห้องแจ้งเตือนและห้องบอร์ดออกทั้งหมดแล้ว (เก็บกระดานปักหมุดไว้ครบ)",
-            ),
-            "color": 0x10B981 if ok else 0xF59E0B,
-            "fields": [
-                {"name": tr(lang, "Total Deleted", "ลบทั้งหมด"), "value": f"`{res.get('deleted_count', 0)}`", "inline": True},
-                {"name": tr(lang, "Scanned", "สแกนทั้งหมด"), "value": f"`{res.get('scanned', 0)}`", "inline": True},
-                {
-                    "name": tr(lang, "Channels Swept", "จำนวนห้องที่ล้าง"),
-                    "value": f"`{res.get('channels_swept', 0)}/{res.get('total_channels', 0)}`",
-                    "inline": True,
-                },
-            ],
-            "timestamp": _utc_iso_now(),
-        }
-        return {"embeds": [embed]}, None
-
     if action == "recover" or action.startswith("recover:"):
-        target_inst: int | None = None
-        if ":" in action:
-            target_inst = int(action.split(":", 1)[1])
-        elif opts.get("instance") is not None:
-            target_inst = int(opts["instance"])
-
-        health = check_mumu_health()
-        devices = health.get("devices", [])
-        targets = []
-        if target_inst is not None:
-            port = get_adb_port_for_instance(target_inst)
-            targets.append((target_inst, f"127.0.0.1:{port}"))
-        else:
-            for d in devices:
-                idx = int(d.get("index") or d.get("instance_index") or 1)
-                port = int(d.get("adb_port") or get_adb_port_for_instance(idx))
-                targets.append((idx, f"127.0.0.1:{port}"))
-
+        target_inst = int(action.split(":", 1)[1]) if ":" in action else (int(opts["instance"]) if opts.get("instance") is not None else None)
+        devices = check_mumu_health().get("devices", [])
+        targets = (
+            [(target_inst, f"127.0.0.1:{get_adb_port_for_instance(target_inst)}")]
+            if target_inst is not None
+            else [
+                (
+                    int(d.get("index") or d.get("instance_index") or 1),
+                    f"127.0.0.1:{int(d.get('adb_port') or get_adb_port_for_instance(int(d.get('index') or 1)))}",
+                )
+                for d in devices
+            ]
+        )
         if not targets:
-            return {
-                "embeds": [
-                    {
-                        "title": f"[WARN] {tr(lang, 'No Target Drone', 'ไม่พบจอ MuMu เป้าหมาย')}",
-                        "description": tr(lang, "No running MuMu drones found.", "ไม่พบจอ MuMu ที่กำลังรันอยู่"),
-                        "color": 0xF59E0B,
-                        "timestamp": _utc_iso_now(),
-                    }
-                ]
-            }, None
-
-        lines: list[str] = []
+            return {"embeds": [{"title": "[WARN] No Target Instance", "description": "No running MuMu instances found.", "color": 0xF59E0B, "timestamp": _utc_iso_now()}]}, None
+        lines = []
         for idx, serial in targets:
             place_id = get_instance_place_id(idx, serial)
             ok = await asyncio.to_thread(recover_roblox_instance, serial, place_id, idx)
-            lines.append(f"Drone #{idx} (`{serial}`, place `{place_id}`): `{'Triggered' if ok else 'Failed'}`")
-
-        return {
-            "embeds": [
-                {
-                    "title": f"[OK] {tr(lang, 'Drone Recovery Dispatched', 'สั่งกู้คืน Roblox แล้ว')}",
-                    "description": "\n".join(lines),
-                    "color": 0x3B82F6,
-                    "timestamp": _utc_iso_now(),
-                }
-            ]
-        }, None
+            lines.append(f"Slot #{idx} (`{serial}`, place `{place_id}`): `{'Triggered' if ok else 'Failed'}`")
+        return {"embeds": [{"title": "[OK] Roblox Recovery Dispatched", "description": "\n".join(lines), "color": 0x3B82F6, "timestamp": _utc_iso_now()}]}, None
 
     if action in ("screenshot", "screenshot_mumu", "screenshot_host"):
-        target = str(opts.get("target") or "").lower()
-        if action == "screenshot_mumu":
-            target = "mumu"
-        elif action == "screenshot_host":
-            target = "host"
-        elif not target:
+        target = "mumu" if action == "screenshot_mumu" else ("host" if action == "screenshot_host" else str(opts.get("target") or "").lower())
+        if not target:
             target = "mumu" if check_mumu_health().get("count", 0) > 0 else "host"
-
         if target == "mumu":
             png_bytes, label = await asyncio.to_thread(capture_mumu_screenshot_png)
             if png_bytes is None and action == "screenshot":
                 png_bytes, label = await asyncio.to_thread(capture_host_screenshot_png)
         else:
             png_bytes, label = await asyncio.to_thread(capture_host_screenshot_png)
-
         if png_bytes is None:
-            return {
-                "embeds": [
-                    {
-                        "title": f"[WARN] {tr(lang, 'Visual Sensor Unavailable', 'ไม่สามารถจับภาพหน้าจอได้')}",
-                        "description": label,
-                        "color": 0xF59E0B,
-                        "timestamp": _utc_iso_now(),
-                    }
-                ]
-            }, None
-
+            return {"embeds": [{"title": "[WARN] Screenshot Unavailable", "description": label, "color": 0xF59E0B, "timestamp": _utc_iso_now()}]}, None
         fname = f"genesis_{target}_{int(time.time())}.png"
-        payload = {
+        return {
             "embeds": [
                 {
-                    "title": f"[SENSOR] {label}",
+                    "title": f"[SNAP] {label}",
                     "color": 0x3B82F6,
                     "image": {"url": f"attachment://{fname}"},
-                    "footer": {"text": f"Genesis Motherboard Visual Array | Host: {socket.gethostname()}"},
                     "timestamp": _utc_iso_now(),
                 }
             ],
             "attachments": [{"id": 0, "filename": fname}],
-        }
-        return payload, [("files[0]", fname, png_bytes)]
+        }, [("files[0]", fname, png_bytes)]
 
     if action in ("note", "log"):
         text = str(opts.get("text") or "").strip()
@@ -2814,23 +2486,30 @@ async def _execute_command_action(
             return {"content": "Log entry cannot be empty."}, None
         entry = await asyncio.to_thread(append_quick_note, text, author_name)
         state = load_station_state()
-        datacore_id = state.get("dropzone_channel_id")
+        vault_cid = _get_channel_id(state, "my_vault", "dropzone_channel_id")
         bot_token = str(CONFIG.get("alerts", {}).get("discord_bot_token", "") or "").strip()
-        note_embed = {
-            "title": f"[CAPTAIN LOG] Entry #{entry['id']}",
-            "description": entry["text"],
-            "color": 0x8B5CF6,
-            "footer": {"text": f"Logged by {entry['author']}"},
-            "timestamp": entry["timestamp_utc"],
-        }
-        if datacore_id and bot_token:
-            await _discord_api("POST", f"/channels/{datacore_id}/messages", bot_token, payload={"embeds": [note_embed]})
-        eid = entry["id"]
+        if vault_cid and bot_token:
+            await _discord_api(
+                "POST",
+                f"/channels/{vault_cid}/messages",
+                bot_token,
+                payload={
+                    "embeds": [
+                        {
+                            "title": f"[VAULT] Note #{entry['id']}",
+                            "description": entry["text"],
+                            "color": 0x8B5CF6,
+                            "footer": {"text": f"Saved by {entry['author']}"},
+                            "timestamp": entry["timestamp_utc"],
+                        }
+                    ]
+                },
+            )
         return {
             "embeds": [
                 {
-                    "title": f"[OK] {tr(lang, f'Captain Log Recorded (#{eid})', f'บันทึกเข้าคลัง Vault เรียบร้อย (#{eid})')}",
-                    "description": f"Stored in `Dashboard/data/discord/notes.json` and posted to <#{datacore_id}>." if datacore_id else "Stored in local vault.",
+                    "title": f"[OK] Saved Note #{entry['id']}",
+                    "description": f"Archived in <#{vault_cid}>." if vault_cid else "Archived locally.",
                     "color": 0x10B981,
                     "timestamp": _utc_iso_now(),
                 }
@@ -2840,7 +2519,61 @@ async def _execute_command_action(
     return {"content": f"Unknown command action: `{action}`"}, None
 
 
-# --- Gateway Client, Live HUD, Morning Briefing & Datacore Auto-Ingest ---
+# --- Select Menu Handlers ---
+async def _handle_self_roles_select(
+    guild_id: str,
+    user_id: str,
+    member_roles: list[str],
+    selected_keys: list[str],
+    bot_token: str,
+    lang: str,
+) -> dict:
+    state = load_station_state()
+    roles_map = state.get("roles", {}) if isinstance(state.get("roles"), dict) else {}
+    current_set = {str(r) for r in (member_roles or [])}
+    selected_set = {str(k) for k in (selected_keys or []) if k in SELF_ROLE_KEYS}
+
+    added: list[str] = []
+    removed: list[str] = []
+    label_by_key = {r["key"]: r["name"] for r in ROLE_DEFINITIONS}
+
+    for key in SELF_ROLE_KEYS:
+        rid = str(roles_map.get(key, "") or "").strip()
+        if not rid:
+            continue
+        wants_role = key in selected_set
+        has_role = rid in current_set
+        if wants_role and not has_role:
+            st, _, _ = await _discord_api("PUT", f"/guilds/{guild_id}/members/{user_id}/roles/{rid}", bot_token)
+            if st in (200, 204):
+                added.append(label_by_key.get(key, key))
+        elif not wants_role and has_role:
+            st, _, _ = await _discord_api("DELETE", f"/guilds/{guild_id}/members/{user_id}/roles/{rid}", bot_token)
+            if st in (200, 204):
+                removed.append(label_by_key.get(key, key))
+
+    active_names = [label_by_key.get(k, k) for k in SELF_ROLE_KEYS if k in selected_set]
+    lines = [
+        f"Active: {', '.join(f'`{n}`' for n in active_names) if active_names else '`None`'}"
+    ]
+    if added:
+        lines.append(f"Added: {', '.join(f'`{n}`' for n in added)}")
+    if removed:
+        lines.append(f"Removed: {', '.join(f'`{n}`' for n in removed)}")
+
+    return {
+        "embeds": [
+            {
+                "title": f"[OK] {tr(lang, 'Ping Roles Updated', 'อัปเดตยศแจ้งเตือนแล้ว')}",
+                "description": "\n".join(lines),
+                "color": 0x10B981,
+                "timestamp": _utc_iso_now(),
+            }
+        ]
+    }
+
+
+# --- Gateway Service & Background Loops ---
 class DiscordBotService:
     def __init__(
         self,
@@ -2854,6 +2587,7 @@ class DiscordBotService:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._gateway_task: asyncio.Task | None = None
         self._hud_task: asyncio.Task | None = None
+        self._roblox_board_task: asyncio.Task | None = None
         self._intel_task: asyncio.Task | None = None
         self._morning_task: asyncio.Task | None = None
         self._google_watcher_task: asyncio.Task | None = None
@@ -2874,6 +2608,8 @@ class DiscordBotService:
             self._gateway_task = running_loop.create_task(self._gateway_supervisor_loop())
         if self._hud_task is None or self._hud_task.done():
             self._hud_task = running_loop.create_task(self._hud_updater_loop())
+        if self._roblox_board_task is None or self._roblox_board_task.done():
+            self._roblox_board_task = running_loop.create_task(self._roblox_boards_loop())
         if self._intel_task is None or self._intel_task.done():
             self._intel_task = running_loop.create_task(self._intel_broadcast_loop())
         if self._morning_task is None or self._morning_task.done():
@@ -2891,6 +2627,7 @@ class DiscordBotService:
         for task in (
             self._gateway_task,
             self._hud_task,
+            self._roblox_board_task,
             self._intel_task,
             self._morning_task,
             self._google_watcher_task,
@@ -2899,12 +2636,11 @@ class DiscordBotService:
                 task.cancel()
                 try:
                     await task
-                except asyncio.CancelledError:
-                    pass
-                except Exception:
+                except (asyncio.CancelledError, Exception):
                     pass
         self._gateway_task = None
         self._hud_task = None
+        self._roblox_board_task = None
         self._intel_task = None
         self._morning_task = None
         self._google_watcher_task = None
@@ -2913,88 +2649,6 @@ class DiscordBotService:
     def _get_bot_token(self) -> str:
         cfg = self._config_provider()
         return str(cfg.get("alerts", {}).get("discord_bot_token", "") or "").strip()
-
-    async def _dismiss_active_popup(
-        self,
-        channel_id: str,
-        bot_token: str,
-        keep_board_id: str | None = None,
-    ) -> None:
-        if not channel_id:
-            return
-        old_task = self._popup_timers.pop(channel_id, None)
-        if old_task and not old_task.done():
-            old_task.cancel()
-
-        old_mid = self._active_popups.pop(channel_id, None)
-        state = load_station_state()
-        persisted_map = state.get("active_popups", {})
-        if isinstance(persisted_map, dict) and channel_id in persisted_map:
-            persisted_mid = str(persisted_map.pop(channel_id, "") or "")
-            if persisted_mid and not old_mid:
-                old_mid = persisted_mid
-            state["active_popups"] = persisted_map
-            save_station_state(state)
-
-        if old_mid and old_mid != keep_board_id:
-            await _discord_api("DELETE", f"/channels/{channel_id}/messages/{old_mid}", bot_token)
-
-    async def _register_transient_popup(
-        self,
-        channel_id: str,
-        popup_msg_id: str,
-        bot_token: str,
-        keep_board_id: str | None = None,
-    ) -> None:
-        if not channel_id or not popup_msg_id or popup_msg_id == keep_board_id:
-            return
-        old_task = self._popup_timers.pop(channel_id, None)
-        if old_task and not old_task.done():
-            old_task.cancel()
-
-        prev_mid = self._active_popups.get(channel_id)
-        if prev_mid and prev_mid != popup_msg_id and prev_mid != keep_board_id:
-            asyncio.create_task(
-                _discord_api("DELETE", f"/channels/{channel_id}/messages/{prev_mid}", bot_token)
-            )
-
-        self._active_popups[channel_id] = popup_msg_id
-        state = load_station_state()
-        persisted_map = state.get("active_popups", {})
-        if not isinstance(persisted_map, dict):
-            persisted_map = {}
-        persisted_map[channel_id] = popup_msg_id
-        state["active_popups"] = persisted_map
-        save_station_state(state)
-
-        if keep_board_id:
-            asyncio.create_task(
-                _cleanup_board_channel_clutter(
-                    bot_token,
-                    channel_id,
-                    keep_board_id,
-                    active_popup_id=popup_msg_id,
-                )
-            )
-
-        async def _expire_after_ttl() -> None:
-            try:
-                await asyncio.sleep(self._popup_ttl_sec)
-                if self._active_popups.get(channel_id) == popup_msg_id:
-                    self._active_popups.pop(channel_id, None)
-                st_now = load_station_state()
-                p_map = st_now.get("active_popups", {})
-                if isinstance(p_map, dict) and p_map.get(channel_id) == popup_msg_id:
-                    p_map.pop(channel_id, None)
-                    st_now["active_popups"] = p_map
-                    save_station_state(st_now)
-                await _discord_api("DELETE", f"/channels/{channel_id}/messages/{popup_msg_id}", bot_token)
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                pass
-
-        self._popup_timers[channel_id] = asyncio.create_task(_expire_after_ttl())
 
     async def _handle_datacore_message(self, msg: dict, bot_token: str) -> None:
         channel_id = str(msg.get("channel_id", "") or "")
@@ -3013,8 +2667,8 @@ class DiscordBotService:
 
         if is_bot:
             return
-        datacore_id = str(state.get("dropzone_channel_id", "") or "")
-        if not datacore_id or channel_id != datacore_id:
+        vault_id = _get_channel_id(state, "my_vault", "dropzone_channel_id")
+        if not vault_id or channel_id != vault_id:
             return
 
         content = str(msg.get("content", "") or "").strip()
@@ -3028,14 +2682,39 @@ class DiscordBotService:
         if not parts:
             return
 
-        username = str(author.get("username", "overlord"))
+        username = str(author.get("username", "owner"))
         entry = await asyncio.to_thread(append_quick_note, "\n".join(parts), username)
         lang = get_current_lang()
         ack_payload = {
-            "content": f"`[VAULT #{entry['id']}]` {tr(lang, 'Archived to datacore.', 'บันทึกลงคลัง Vault อัตโนมัติแล้ว')}",
+            "content": f"`[VAULT #{entry['id']}]` {tr(lang, 'Archived to vault.', 'บันทึกลง Vault อัตโนมัติแล้ว')}",
             "message_reference": {"message_id": msg_id},
         }
-        await _discord_api("POST", f"/channels/{datacore_id}/messages", bot_token, payload=ack_payload)
+        await _discord_api("POST", f"/channels/{vault_id}/messages", bot_token, payload=ack_payload)
+
+    async def _send_modal(self, int_id: str, int_token: str, custom_id: str, title: str, input_id: str, label: str, placeholder: str, style: int = 1) -> None:
+        modal_payload = {
+            "type": 9,
+            "data": {
+                "custom_id": custom_id,
+                "title": title[:45],
+                "components": [
+                    {
+                        "type": 1,
+                        "components": [
+                            {
+                                "type": 4,
+                                "custom_id": input_id,
+                                "label": label[:45],
+                                "style": style,
+                                "required": True,
+                                "placeholder": placeholder[:100],
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+        await _discord_api("POST", f"/interactions/{int_id}/{int_token}/callback", None, payload=modal_payload)
 
     async def _handle_interaction(self, data: dict, bot_token: str) -> None:
         int_id = str(data.get("id", ""))
@@ -3044,56 +2723,157 @@ class DiscordBotService:
         int_type = int(data.get("type", 0))
         payload_data = data.get("data", {}) if isinstance(data.get("data"), dict) else {}
         channel_id = str(data.get("channel_id", "") or "")
+        guild_id = str(data.get("guild_id", "") or "")
         clicked_msg = str((data.get("message") or {}).get("id", "")) if isinstance(data.get("message"), dict) else ""
 
         member = data.get("member", {}) if isinstance(data.get("member"), dict) else {}
         user = member.get("user") if isinstance(member.get("user"), dict) else data.get("user", {})
-        author_name = str(user.get("username", "overlord")) if isinstance(user, dict) else "overlord"
+        user_id = str(user.get("id", "")) if isinstance(user, dict) else ""
+        author_name = str(user.get("username", "owner")) if isinstance(user, dict) else "owner"
+        member_roles = [str(r) for r in member.get("roles", [])] if isinstance(member.get("roles"), list) else []
 
         state = load_station_state()
+        lang = get_current_lang()
         board_msg_id = get_pinned_board_msg_id_for_channel(channel_id, state)
+
+        # --- Modal Submit (type 5) ---
+        if int_type == 5:
+            modal_id = str(payload_data.get("custom_id", ""))
+            await _discord_api(
+                "POST",
+                f"/interactions/{int_id}/{int_token}/callback",
+                None,
+                payload={"type": 5, "data": {"flags": EPHEMERAL_FLAG}},
+            )
+            extracted = ""
+            for row in payload_data.get("components", []) or []:
+                for comp in row.get("components", []) or []:
+                    if isinstance(comp, dict) and comp.get("value") is not None:
+                        extracted = str(comp.get("value"))
+                        break
+            if modal_id == "modal:key_inject":
+                res = await asyncio.to_thread(inject_delta_key_adb, extracted)
+                if res.get("ok"):
+                    asyncio.create_task(refresh_delta_key_hub())
+                resp_payload = {
+                    "flags": EPHEMERAL_FLAG,
+                    "embeds": [
+                        {
+                            "title": f"[OK] {tr(lang, 'Delta Key Delivered', 'ส่งคีย์ผ่าน ADB แล้ว')}" if res.get("ok") else "[WARN] Key Delivery Failed",
+                            "description": str(res.get("detail", "")),
+                            "color": 0x10B981 if res.get("ok") else 0xF59E0B,
+                            "timestamp": _utc_iso_now(),
+                        }
+                    ],
+                }
+            elif modal_id == "modal:vault_note":
+                resp_payload, _ = await _execute_command_action("log", {"text": extracted}, author_name=author_name)
+                resp_payload["flags"] = EPHEMERAL_FLAG
+            else:
+                resp_payload = {"flags": EPHEMERAL_FLAG, "content": f"Unknown modal: `{modal_id}`"}
+            await _discord_api("PATCH", f"/webhooks/{app_id}/{int_token}/messages/@original", None, payload=resp_payload)
+            return
 
         action = ""
         opts: dict[str, object] = {}
         ack_type = 5
+        ephemeral = True
 
+        # --- Slash Command (type 2) ---
         if int_type == 2:
             action = str(payload_data.get("name", ""))
             for opt in payload_data.get("options", []) or []:
                 if isinstance(opt, dict) and "name" in opt:
                     opts[str(opt["name"])] = opt.get("value")
+
+        # --- Component Interaction (type 3: Buttons & String Select Menus) ---
         elif int_type == 3:
+            comp_type = int(payload_data.get("component_type", 2))
             custom_id = str(payload_data.get("custom_id", ""))
-            if custom_id.startswith("cmd:"):
+
+            if custom_id == "cmd:key_inject_modal":
+                await self._send_modal(
+                    int_id, int_token, "modal:key_inject",
+                    "Paste Delta Key (ADB)", "delta_key_input",
+                    "Delta Key (never echoed publicly)", "Enter your fresh Delta key", style=1,
+                )
+                return
+
+            if custom_id == "cmd:vault_note_modal":
+                await self._send_modal(
+                    int_id, int_token, "modal:vault_note",
+                    "Add Quick Note", "vault_note_input",
+                    "Note or URL", "Type your note to save into #my-vault", style=2,
+                )
+                return
+
+            if comp_type == 3 or custom_id.startswith("sel:"):
+                values = [str(v) for v in (payload_data.get("values") or [])]
+                if custom_id == "sel:self_roles":
+                    await _discord_api(
+                        "POST",
+                        f"/interactions/{int_id}/{int_token}/callback",
+                        None,
+                        payload={"type": 5, "data": {"flags": EPHEMERAL_FLAG}},
+                    )
+                    resp_payload = await _handle_self_roles_select(
+                        guild_id or str(state.get("guild_id", "")),
+                        user_id,
+                        member_roles,
+                        values,
+                        bot_token,
+                        lang,
+                    )
+                    resp_payload["flags"] = EPHEMERAL_FLAG
+                    await _discord_api("PATCH", f"/webhooks/{app_id}/{int_token}/messages/@original", None, payload=resp_payload)
+                    return
+
+                if custom_id == "sel:pc_maint":
+                    action = values[0] if values else "clean_preview"
+                    opts["from_select"] = True
+                    ephemeral = True
+                    ack_type = 5
+
+                elif custom_id == "sel:tech_tab":
+                    chosen_tab = values[0] if values else "ai"
+                    state["tech_ai_tab"] = chosen_tab
+                    save_station_state(state)
+                    await _discord_api("POST", f"/interactions/{int_id}/{int_token}/callback", None, payload={"type": 6})
+                    board_payload = await asyncio.to_thread(_build_tech_and_ai_board, chosen_tab, lang)
+                    await _discord_api("PATCH", f"/webhooks/{app_id}/{int_token}/messages/@original", None, payload=board_payload)
+                    return
+                else:
+                    return
+
+            elif custom_id.startswith("cmd:"):
                 action = custom_id[4:]
                 opts["from_button"] = True
-                if action in ("deck_refresh", "wall_refresh", "central_refresh") or action.startswith("lang_cycle:"):
+                inline_refresh_actions = {
+                    "deck_refresh",
+                    "wall_refresh",
+                    "welcome_refresh",
+                    "spts_refresh",
+                    "warnetopia_refresh",
+                    "key_refresh",
+                    "vault_refresh",
+                }
+                if action in inline_refresh_actions or action.startswith("lang_cycle:"):
                     ack_type = 6
-                elif action in ("bridge", "deck", "toggle_auto_clean") and channel_id == str(state.get("command_deck_channel_id", "")) and clicked_msg == board_msg_id:
-                    ack_type = 6
-                    if action == "toggle_auto_clean":
-                        opts["inline_board_update"] = True
-                elif action == "wall" and channel_id == str(state.get("command_wall_channel_id", "")) and clicked_msg == board_msg_id:
-                    ack_type = 6
-                elif action == "central" and channel_id == str(state.get("central_command_channel_id", "")) and clicked_msg == board_msg_id:
-                    ack_type = 6
+                    ephemeral = False
                 elif action in VALID_FEED_CATEGORIES:
                     ch_map = state.get("intel_channel_ids", {}) if isinstance(state.get("intel_channel_ids"), dict) else {}
-                    msg_map = state.get("intel_message_ids", {}) if isinstance(state.get("intel_message_ids"), dict) else {}
-                    if channel_id == str(ch_map.get(action, "")) and (not clicked_msg or clicked_msg == str(msg_map.get(action, ""))):
+                    if channel_id == str(ch_map.get(action, "")) and (not clicked_msg or clicked_msg == board_msg_id):
                         ack_type = 6
+                        ephemeral = False
+            else:
+                return
         else:
             return
 
-        await _discord_api(
-            "POST",
-            f"/interactions/{int_id}/{int_token}/callback",
-            None,
-            payload={"type": ack_type},
-        )
-
-        if ack_type == 5 and channel_id:
-            await self._dismiss_active_popup(channel_id, bot_token, keep_board_id=board_msg_id)
+        cb_payload: dict = {"type": ack_type}
+        if ack_type == 5 and ephemeral:
+            cb_payload["data"] = {"flags": EPHEMERAL_FLAG}
+        await _discord_api("POST", f"/interactions/{int_id}/{int_token}/callback", None, payload=cb_payload)
 
         try:
             resp_payload, files = await _execute_command_action(action, opts, author_name=author_name)
@@ -3102,7 +2882,7 @@ class DiscordBotService:
                 "embeds": [
                     {
                         "title": "[ERROR] Command Execution Failed",
-                        "description": sanitize_error_text(str(exc), bot_token),
+                        "description": sanitize_error_text(str(exc), bot_token=bot_token),
                         "color": 0xEF4444,
                         "timestamp": _utc_iso_now(),
                     }
@@ -3110,42 +2890,15 @@ class DiscordBotService:
             }
             files = None
 
-        if ack_type == 5 and isinstance(resp_payload, dict) and isinstance(resp_payload.get("embeds"), list):
-            ttl_mins = max(1, int(round(self._popup_ttl_sec / 60.0)))
-            for emb in resp_payload["embeds"]:
-                if isinstance(emb, dict):
-                    ftr = emb.get("footer")
-                    base_ftr = str(ftr.get("text", "")) if isinstance(ftr, dict) else "Genesis Motherboard"
-                    if "Auto-closes" not in base_ftr:
-                        emb["footer"] = {"text": f"{base_ftr} | Auto-closes in {ttl_mins}m"}
+        if ack_type == 5 and ephemeral and isinstance(resp_payload, dict):
+            resp_payload["flags"] = EPHEMERAL_FLAG
 
         patch_path = f"/webhooks/{app_id}/{int_token}/messages/@original"
         if files:
             raw_body, ctype = encode_multipart_form_data(resp_payload, files)
-            st_patch, patch_data, _ = await _discord_api("PATCH", patch_path, None, raw_body=raw_body, content_type=ctype)
+            await _discord_api("PATCH", patch_path, None, raw_body=raw_body, content_type=ctype)
         else:
-            st_patch, patch_data, _ = await _discord_api("PATCH", patch_path, None, payload=resp_payload)
-
-        if ack_type == 5 and channel_id and 200 <= st_patch < 300:
-            new_popup_id = str(patch_data.get("id", "")) if isinstance(patch_data, dict) else ""
-            if not new_popup_id:
-                st_get, orig_data, _ = await _discord_api("GET", patch_path, None)
-                if st_get == 200 and isinstance(orig_data, dict):
-                    new_popup_id = str(orig_data.get("id", ""))
-            if new_popup_id and new_popup_id != board_msg_id:
-                await self._register_transient_popup(
-                    channel_id,
-                    new_popup_id,
-                    bot_token,
-                    keep_board_id=board_msg_id,
-                )
-        elif ack_type == 6 and channel_id and clicked_msg and clicked_msg != board_msg_id:
-            await self._register_transient_popup(
-                channel_id,
-                clicked_msg,
-                bot_token,
-                keep_board_id=board_msg_id,
-            )
+            await _discord_api("PATCH", patch_path, None, payload=resp_payload)
 
     async def _run_gateway_session(self, bot_token: str) -> None:
         st, gw_data, err = await _discord_api("GET", "/gateway/bot", bot_token)
@@ -3153,17 +2906,15 @@ class DiscordBotService:
         if st == 200 and isinstance(gw_data, dict) and gw_data.get("url"):
             ws_url = f"{gw_data['url'].rstrip('/')}/?v=10&encoding=json"
         elif st in (401, 403):
-            add_event("error", f"Discord Gateway authentication rejected (HTTP {st}): {err[:120]}")
+            add_event("error", f"Discord Gateway auth rejected (HTTP {st}): {sanitize_error_text(err, bot_token=bot_token)[:120]}")
             await asyncio.sleep(60)
             return
 
         async with websockets.connect(ws_url, max_size=4 * 1024 * 1024) as ws:
-            hello_raw = await ws.recv()
-            hello = json.loads(hello_raw)
+            hello = json.loads(await ws.recv())
             if hello.get("op") != 10:
                 return
             hb_interval = max(5.0, float(hello["d"]["heartbeat_interval"]) / 1000.0)
-
             identify_payload = {
                 "op": 2,
                 "d": {
@@ -3171,12 +2922,12 @@ class DiscordBotService:
                     "intents": 1 | (1 << 9),
                     "properties": {
                         "os": "windows",
-                        "browser": "genesis_motherboard",
-                        "device": "genesis_motherboard",
+                        "browser": "genesis_gamer_hub",
+                        "device": "genesis_gamer_hub",
                     },
                     "presence": {
                         "status": "online",
-                        "activities": [{"name": "Genesis Motherboard :7700", "type": 3}],
+                        "activities": [{"name": "Genesis Gamer Hub v5.0", "type": 3}],
                     },
                 },
             }
@@ -3197,7 +2948,6 @@ class DiscordBotService:
                     op = frame.get("op")
                     t_name = frame.get("t")
                     d_body = frame.get("d")
-
                     if op == 1:
                         await ws.send(json.dumps({"op": 1, "d": self._seq}))
                     elif op == 7:
@@ -3213,7 +2963,7 @@ class DiscordBotService:
                             self._app_id = str(app_info["id"])
                         elif isinstance(d_body.get("user"), dict):
                             self._app_id = str(d_body["user"].get("id", ""))
-                        add_event("system", "Genesis Motherboard Discord Gateway online and listening")
+                        add_event("system", f"Genesis Gamer Hub v{TOPOLOGY_VERSION} Gateway online")
                     elif op == 0 and t_name == "INTERACTION_CREATE" and isinstance(d_body, dict):
                         asyncio.create_task(self._handle_interaction(d_body, bot_token))
                     elif op == 0 and t_name == "MESSAGE_CREATE" and isinstance(d_body, dict):
@@ -3235,12 +2985,11 @@ class DiscordBotService:
                     await asyncio.sleep(15)
                     continue
                 state = load_station_state()
-                intel_ch = state.get("intel_channel_ids", {})
-                if not isinstance(intel_ch, dict) or "google" not in intel_ch or not state.get("central_command_channel_id"):
+                if int(state.get("topology_version", 0) or 0) < TOPOLOGY_VERSION:
                     try:
                         await provision_guild_station(token)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        add_event("warning", f"Auto v5 migration failed: {sanitize_error_text(str(exc), bot_token=token)}")
                 await self._run_gateway_session(token)
                 backoff = 2.0
             except asyncio.CancelledError:
@@ -3269,9 +3018,7 @@ class DiscordBotService:
             new_name = names[idx]
             old_name = last_names[idx] if idx < len(last_names) else None
             if new_name != old_name:
-                st, _, _ = await _discord_api(
-                    "PATCH", f"/channels/{cid}", token, payload={"name": new_name}
-                )
+                st, _, _ = await _discord_api("PATCH", f"/channels/{cid}", token, payload={"name": new_name})
                 if 200 <= st < 300:
                     updated_any = True
 
@@ -3290,6 +3037,21 @@ class DiscordBotService:
                 break
             except Exception:
                 await asyncio.sleep(120)
+
+    async def _roblox_boards_loop(self) -> None:
+        await asyncio.sleep(25)
+        while True:
+            try:
+                token = self._get_bot_token()
+                if token:
+                    await refresh_spts_board(token)
+                    await refresh_warnetopia_board(token)
+                    await refresh_delta_key_hub(token)
+                await asyncio.sleep(90)
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                await asyncio.sleep(90)
 
     async def _intel_broadcast_loop(self) -> None:
         await asyncio.sleep(45)
@@ -3313,8 +3075,8 @@ class DiscordBotService:
                     today_str = now.strftime("%Y-%m-%d")
                     state = load_station_state()
                     token = self._get_bot_token()
-                    bridge_cid = state.get("command_deck_channel_id")
-                    if token and bridge_cid and state.get("last_morning_briefing_date") != today_str:
+                    console_cid = _get_channel_id(state, "pc_console", "command_deck_channel_id")
+                    if token and console_cid and state.get("last_morning_briefing_date") != today_str:
                         lang = get_current_lang()
                         payload = await asyncio.to_thread(
                             build_omni_briefing_payload,
@@ -3325,7 +3087,7 @@ class DiscordBotService:
                             lang,
                             True,
                         )
-                        st, _, _ = await _discord_api("POST", f"/channels/{bridge_cid}/messages", token, payload=payload)
+                        st, _, _ = await _discord_api("POST", f"/channels/{console_cid}/messages", token, payload=payload)
                         if 200 <= st < 300:
                             state["last_morning_briefing_date"] = today_str
                             save_station_state(state)
@@ -3336,15 +3098,13 @@ class DiscordBotService:
                 await asyncio.sleep(60)
 
     async def _dispatch_google_delta_alerts(self, token: str, state: dict, deltas: list[dict]) -> None:
-        intel_ch = state.get("intel_channel_ids", {})
-        google_cid = str(intel_ch.get("google", "") or "") if isinstance(intel_ch, dict) else ""
+        google_cid = _get_channel_id(state, "google_ai_radar") or str((state.get("intel_channel_ids") or {}).get("google", "") or "")
         if not google_cid:
             return
-
         await sync_intel_channels(token, categories=("google",))
         roles = state.get("roles", {}) if isinstance(state.get("roles"), dict) else {}
-        overlord_id = str(roles.get("overlord", "") or "")
-        mention_text = f"<@&{overlord_id}> " if overlord_id else ""
+        ping_role_id = str(roles.get("ping_ai") or roles.get("owner") or "")
+        mention_text = f"<@&{ping_role_id}> " if ping_role_id else ""
         lang = get_current_lang()
 
         fields = [
@@ -3355,15 +3115,14 @@ class DiscordBotService:
             }
             for d in deltas[:10]
         ]
-
         alert_payload = {
-            "content": f"{mention_text}`[GOOGLE / GEMINI / ANTIGRAVITY ALERT]` {tr(lang, 'New release or update detected.', 'ตรวจพบข่าวโมเดลหรืออัปเดตใหม่ทันที')}",
+            "content": f"{mention_text}`[GOOGLE / GEMINI / ANTIGRAVITY ALERT]` {tr(lang, 'New release or update detected.', 'ตรวจพบอัปเดตใหม่ทันที')}",
             "embeds": [
                 {
-                    "title": f"[BREAKING] {tr(lang, 'GOOGLE, GEMINI & ANTIGRAVITY UPDATE DETECTED', 'ตรวจพบอัปเดตใหม่จาก Google, Gemini หรือ Antigravity')}",
+                    "title": f"[BREAKING] {tr(lang, 'GOOGLE, GEMINI & ANTIGRAVITY UPDATE', 'ตรวจพบอัปเดตใหม่จาก Google, Gemini หรือ Antigravity')}",
                     "color": 0x4285F4,
                     "fields": fields,
-                    "footer": {"text": f"Genesis Motherboard Instant Radar | Host: {socket.gethostname()}"},
+                    "footer": {"text": f"{GUILD_HUB_NAME} Instant Radar | Host: {socket.gethostname()}"},
                     "timestamp": _utc_iso_now(),
                 }
             ],
@@ -3381,18 +3140,14 @@ class DiscordBotService:
                     all_deltas: list[dict] = []
                     changed_any = False
 
-                    agy_deltas, agy_changed = await asyncio.to_thread(
-                        check_local_antigravity_delta_sync, state
-                    )
+                    agy_deltas, agy_changed = await asyncio.to_thread(check_local_antigravity_delta_sync, state)
                     if agy_deltas:
                         all_deltas.extend(agy_deltas)
                     if agy_changed:
                         changed_any = True
 
                     if cycle % 12 == 0:
-                        ext_deltas, ext_changed = await asyncio.to_thread(
-                            check_google_external_feeds_delta_sync, state
-                        )
+                        ext_deltas, ext_changed = await asyncio.to_thread(check_google_external_feeds_delta_sync, state)
                         if ext_deltas:
                             all_deltas.extend(ext_deltas)
                         if ext_changed:

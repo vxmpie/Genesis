@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Literal
 
-from backend.core.config import CONFIG, get_masked_alerts_status, mask_secret_url
+from backend.core.config import CONFIG, DATA_DIR, get_masked_alerts_status, mask_bot_token, mask_secret_url
 from backend.core.events import add_event, broadcast_payload_threadsafe
 
 Severity = Literal["critical", "warning", "recovery", "info"]
@@ -51,18 +51,71 @@ EVENT_TOGGLE_MAP: dict[str, str] = {
     "script_dead": "notify_on_script_dead",
 }
 
+EVENT_CHANNEL_ROUTE_MAP: dict[str, str] = {
+    "delta_key_alert": "delta_key",
+    "script_dead": "roblox_alerts",
+    "mumu_crash": "roblox_alerts",
+    "watchdog_recovery": "roblox_alerts",
+    "startup": "pc_alerts",
+    "ram_critical": "pc_alerts",
+    "vm_disk_critical": "pc_alerts",
+    "drift": "pc_alerts",
+    "tunnel_change": "pc_alerts",
+    "net_outage": "pc_alerts",
+    "auto_clean": "pc_alerts",
+    "test": "pc_alerts",
+}
+
+_STATION_STATE_PATH = DATA_DIR / "discord" / "station.json"
+
+
+def _default_station_state_loader() -> dict:
+    try:
+        if _STATION_STATE_PATH.exists():
+            data = json.loads(_STATION_STATE_PATH.read_text(encoding="utf-8-sig"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _collect_pinned_board_message_ids(state: dict) -> set[str]:
+    pinned: set[str] = set()
+    if not isinstance(state, dict):
+        return pinned
+    for key in ("deck_message_id", "command_wall_message_id", "central_command_message_id"):
+        val = str(state.get(key, "") or "").strip()
+        if val:
+            pinned.add(val)
+    board_map = state.get("board_message_ids", {})
+    if isinstance(board_map, dict):
+        for val in board_map.values():
+            s = str(val or "").strip()
+            if s:
+                pinned.add(s)
+    intel_map = state.get("intel_message_ids", {})
+    if isinstance(intel_map, dict):
+        for val in intel_map.values():
+            s = str(val or "").strip()
+            if s:
+                pinned.add(s)
+    return pinned
+
 
 def _utc_iso_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def sanitize_error_text(text: str, webhook_url: str = "") -> str:
+def sanitize_error_text(text: str, webhook_url: str = "", bot_token: str = "") -> str:
     clean = str(text or "")
     if not clean:
         return ""
     if webhook_url:
         masked = mask_secret_url(webhook_url)
         clean = clean.replace(webhook_url, masked)
+    if bot_token:
+        clean = clean.replace(bot_token, mask_bot_token(bot_token))
     import re
     clean = re.sub(
         r"https?://(?:canary\.|ptb\.)?discord(?:app)?\.com/api/webhooks/[^\s\"'<>]+",
@@ -86,6 +139,7 @@ class NotificationEvent:
     timestamp_utc: str = field(default_factory=_utc_iso_now)
     attachment_png: bytes | None = None
     attachment_filename: str = ""
+    channel_route: str | None = None
 
 
 def build_embed_payload(event: NotificationEvent) -> dict:
@@ -217,6 +271,70 @@ def _extract_retry_after(headers: dict[str, str], body: str, fallback: float) ->
     return fallback
 
 
+DISCORD_API_BASE = "https://discord.com/api/v10"
+DISCORD_EPOCH_MS = 1420070400000
+BULK_DELETE_MAX_AGE_SEC = (14 * 86400) - 60
+
+
+def _default_bot_http_request(
+    method: str,
+    url: str,
+    bot_token: str,
+    payload: dict | None = None,
+) -> tuple[int, dict[str, str], str]:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {
+        "Authorization": f"Bot {bot_token}",
+        "User-Agent": "Genesis-Core/5.0",
+    }
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+            body = resp.read().decode("utf-8", errors="ignore")
+            return resp.status, resp_headers, body
+    except urllib.error.HTTPError as http_err:
+        resp_headers = {k.lower(): v for k, v in http_err.headers.items()} if http_err.headers else {}
+        body = http_err.read().decode("utf-8", errors="ignore") if http_err.fp else ""
+        return http_err.code, resp_headers, body
+    except Exception as exc:
+        return 0, {}, str(exc)
+
+
+def _default_bot_multipart_sender(
+    url: str,
+    bot_token: str,
+    payload: dict,
+    file_bytes: bytes,
+    filename: str,
+) -> tuple[int, dict[str, str], str]:
+    body, content_type = encode_webhook_multipart(payload, file_bytes, filename)
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Authorization": f"Bot {bot_token}",
+            "Content-Type": content_type,
+            "User-Agent": "Genesis-Core/5.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            resp_body = resp.read().decode("utf-8", errors="ignore")
+            return resp.status, headers, resp_body
+    except urllib.error.HTTPError as http_err:
+        headers = {k.lower(): v for k, v in http_err.headers.items()} if http_err.headers else {}
+        resp_body = http_err.read().decode("utf-8", errors="ignore") if http_err.fp else ""
+        return http_err.code, headers, resp_body
+    except Exception as exc:
+        return 0, {}, str(exc)
+
+
 class DiscordNotifier:
     def __init__(
         self,
@@ -229,10 +347,16 @@ class DiscordNotifier:
         retry_base_delay: float = 1.0,
         max_attempts: int = 3,
         multipart_sender: Callable[[str, dict, bytes, str], tuple[int, dict[str, str], str]] | None = None,
+        station_state_provider: Callable[[], dict] | None = None,
+        bot_http_fn: Callable[[str, str, str, dict | None], tuple[int, dict[str, str], str]] | None = None,
+        bot_multipart_fn: Callable[[str, str, dict, bytes, str], tuple[int, dict[str, str], str]] | None = None,
     ) -> None:
         self._config_provider = config_provider or (lambda: CONFIG)
         self._http_sender = http_sender or _default_http_sender
         self._multipart_sender = multipart_sender or _default_multipart_http_sender
+        self._station_state_provider = station_state_provider or _default_station_state_loader
+        self._bot_http_fn = bot_http_fn or _default_bot_http_request
+        self._bot_multipart_fn = bot_multipart_fn or _default_bot_multipart_sender
         self._event_logger = event_logger or add_event
         self._broadcaster = broadcaster or broadcast_payload_threadsafe
         self._clock = clock or time.time
@@ -304,17 +428,39 @@ class DiscordNotifier:
             self._broadcaster({"type": "alerts_delivery", "entry": entry})
         return entry
 
+    def _resolve_delivery_target(self, event: NotificationEvent) -> tuple[str, str, str, str]:
+        cfg = self._config_provider()
+        alerts_cfg = cfg.get("alerts", {})
+        bot_token = str(alerts_cfg.get("discord_bot_token", "") or "").strip()
+        webhook_url = str(alerts_cfg.get("discord_webhook_url", "") or "").strip()
+        route = str(event.channel_route or EVENT_CHANNEL_ROUTE_MAP.get(event.event_type) or "").strip()
+
+        if bot_token and route:
+            try:
+                station = self._station_state_provider() or {}
+            except Exception:
+                station = {}
+            ch_map = station.get("channel_ids", {}) if isinstance(station, dict) else {}
+            target_cid = str(ch_map.get(route, "") or "").strip() if isinstance(ch_map, dict) else ""
+            if target_cid and target_cid.isdigit():
+                return ("bot", target_cid, bot_token, route)
+
+        if webhook_url:
+            return ("webhook", webhook_url, "", route)
+
+        return ("none", "", "", route)
+
     def _can_send_event(self, event: NotificationEvent) -> tuple[bool, str, str]:
         cfg = self._config_provider()
         alerts_cfg = cfg.get("alerts", {})
-        webhook_url = str(alerts_cfg.get("discord_webhook_url", "") or "").strip()
-        if not webhook_url:
-            return False, "", "Webhook URL not configured"
+        mode, target, _token, _route = self._resolve_delivery_target(event)
+        if mode == "none":
+            return False, "", "No Discord route or webhook URL configured"
 
         if not event.bypass_toggle:
             toggle_key = EVENT_TOGGLE_MAP.get(event.event_type)
             if toggle_key and not bool(alerts_cfg.get(toggle_key, True)):
-                return False, webhook_url, f"Disabled by {toggle_key}"
+                return False, target, f"Disabled by {toggle_key}"
 
         if not event.bypass_cooldown:
             min_interval = max(1, int(alerts_cfg.get("min_alert_interval_seconds", 60)))
@@ -322,10 +468,10 @@ class DiscordNotifier:
             with self._lock:
                 last_ts = self._last_sent_by_key.get(event.dedupe_key)
                 if last_ts is not None and (now - last_ts) < min_interval:
-                    return False, webhook_url, f"Cooldown active for {event.dedupe_key}"
+                    return False, target, f"Cooldown active for {event.dedupe_key}"
                 self._last_sent_by_key[event.dedupe_key] = now
 
-        return True, webhook_url, ""
+        return True, target, ""
 
     def enqueue(self, event: NotificationEvent) -> bool:
         allowed, _url, reason = self._can_send_event(event)
@@ -364,18 +510,90 @@ class DiscordNotifier:
             try:
                 event = await self._queue.get()
                 try:
-                    alerts_cfg = self._config_provider().get("alerts", {})
-                    webhook_url = str(alerts_cfg.get("discord_webhook_url", "") or "").strip()
-                    if not webhook_url:
-                        self._record_entry(event, status="suppressed", error="Webhook URL not configured")
+                    mode, target, bot_token, route = self._resolve_delivery_target(event)
+                    if mode == "none":
+                        self._record_entry(event, status="suppressed", error="No Discord route or webhook URL configured")
+                    elif mode == "bot":
+                        await self._deliver_via_bot_with_retry(event, target, bot_token, route)
                     else:
-                        await self._deliver_with_retry(event, webhook_url)
+                        await self._deliver_with_retry(event, target)
                 finally:
                     self._queue.task_done()
             except asyncio.CancelledError:
                 break
             except Exception as exc:
                 self._event_logger("error", f"Discord worker error: {exc}")
+
+    async def _deliver_via_bot_with_retry(
+        self,
+        event: NotificationEvent,
+        channel_id: str,
+        bot_token: str,
+        route: str = "",
+    ) -> dict:
+        full_payload = build_embed_payload(event)
+        bot_payload = {k: v for k, v in full_payload.items() if k != "username"}
+        url = f"{DISCORD_API_BASE}/channels/{channel_id}/messages"
+        last_status = 0
+        last_error = ""
+        has_png = bool(event.attachment_png)
+        fname = (event.attachment_filename or "mumu_alert.png").replace('"', "").replace("\r", "").replace("\n", "")
+
+        for attempt in range(1, self._max_attempts + 1):
+            if has_png:
+                assert event.attachment_png is not None
+                status_code, headers, body = await asyncio.to_thread(
+                    self._bot_multipart_fn, url, bot_token, bot_payload, event.attachment_png, fname
+                )
+            else:
+                status_code, headers, body = await asyncio.to_thread(
+                    self._bot_http_fn, "POST", url, bot_token, bot_payload
+                )
+            last_status = status_code
+
+            if 200 <= status_code < 300:
+                entry = self._record_entry(
+                    event,
+                    status="delivered",
+                    http_status=status_code,
+                    attempts=attempt,
+                )
+                entry["channel_route"] = route
+                entry["channel_id"] = channel_id
+                return entry
+
+            if status_code == 429:
+                last_error = "Rate limited (HTTP 429)"
+                if attempt < self._max_attempts:
+                    wait_sec = _extract_retry_after(
+                        headers, body, self._retry_base_delay * (2 ** (attempt - 1))
+                    )
+                    await self._sleep(wait_sec)
+                    continue
+                break
+
+            if 400 <= status_code < 500:
+                safe_body = sanitize_error_text(body, bot_token=bot_token)
+                last_error = f"HTTP {status_code}: {safe_body[:140]}".strip(": ")
+                break
+
+            safe_body = sanitize_error_text(body, bot_token=bot_token)
+            last_error = safe_body[:140] if safe_body else f"HTTP {status_code or 'network error'}"
+            if attempt < self._max_attempts:
+                await self._sleep(self._retry_base_delay * (2 ** (attempt - 1)))
+
+        last_error = sanitize_error_text(last_error, bot_token=bot_token)
+        entry = self._record_entry(
+            event,
+            status="failed",
+            http_status=last_status,
+            attempts=self._max_attempts if last_status in (0, 429) or last_status >= 500 else 1,
+            error=last_error,
+        )
+        entry["channel_route"] = route
+        entry["channel_id"] = channel_id
+        self._event_logger("error", f"Discord bot delivery failed ({event.title}): {last_error}")
+        return entry
 
     async def _deliver_with_retry(self, event: NotificationEvent, webhook_url: str) -> dict:
         payload = build_embed_payload(event)
@@ -436,13 +654,11 @@ class DiscordNotifier:
         return entry
 
     async def send_test_alert(self) -> dict:
-        cfg = self._config_provider()
-        webhook_url = str(cfg.get("alerts", {}).get("discord_webhook_url", "") or "").strip()
         event = NotificationEvent(
             event_type="test",
             severity="info",
             title="Genesis Alert Pipeline Test",
-            description="Verification alert dispatched manually from Genesis Operations Core.",
+            description="Verification alert dispatched manually from Genesis Core.",
             dedupe_key=f"test:{int(self._clock())}",
             fields=[
                 {"name": "Delivery Mode", "value": "Direct Test (Cooldown Bypassed)", "inline": True},
@@ -451,11 +667,15 @@ class DiscordNotifier:
             bypass_cooldown=True,
             bypass_toggle=True,
         )
-        if not webhook_url:
+        mode, target, bot_token, route = self._resolve_delivery_target(event)
+        if mode == "none":
             entry = self._record_entry(event, status="failed", error="Webhook URL not configured")
             return {"ok": False, "error": "Webhook URL not configured", "entry": entry}
 
-        entry = await self._deliver_with_retry(event, webhook_url)
+        if mode == "bot":
+            entry = await self._deliver_via_bot_with_retry(event, target, bot_token, route)
+        else:
+            entry = await self._deliver_with_retry(event, target)
         return {
             "ok": entry["status"] == "delivered",
             "http_status": entry.get("http_status"),
@@ -500,41 +720,8 @@ async def heartbeat_loop() -> None:
 
 
 # --- Discord Bot Channel Purge (REST API v10) ---
-DISCORD_API_BASE = "https://discord.com/api/v10"
-DISCORD_EPOCH_MS = 1420070400000
-BULK_DELETE_MAX_AGE_SEC = (14 * 86400) - 60
-
-
 def snowflake_timestamp_sec(snowflake_id: str) -> float:
     return ((int(snowflake_id) >> 22) + DISCORD_EPOCH_MS) / 1000.0
-
-
-def _default_bot_http_request(
-    method: str,
-    url: str,
-    bot_token: str,
-    payload: dict | None = None,
-) -> tuple[int, dict[str, str], str]:
-    data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {
-        "Authorization": f"Bot {bot_token}",
-        "User-Agent": "Genesis-Operations-Core/3.0",
-    }
-    if data is not None:
-        headers["Content-Type"] = "application/json"
-
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-            body = resp.read().decode("utf-8", errors="ignore")
-            return resp.status, resp_headers, body
-    except urllib.error.HTTPError as http_err:
-        resp_headers = {k.lower(): v for k, v in http_err.headers.items()} if http_err.headers else {}
-        body = http_err.read().decode("utf-8", errors="ignore") if http_err.fp else ""
-        return http_err.code, resp_headers, body
-    except Exception as exc:
-        return 0, {}, str(exc)
 
 
 async def _bot_request_with_429(
@@ -694,6 +881,7 @@ async def run_auto_discord_purge(
     bot_http_fn: Callable[[str, str, str, dict | None], tuple[int, dict[str, str], str]] | None = None,
     clock: Callable[[], float] | None = None,
     sleep_fn: Callable[[float], Awaitable[None]] | None = None,
+    station_state_provider: Callable[[], dict] | None = None,
 ) -> dict | None:
     cfg = (config_provider or (lambda: CONFIG))()
     alerts_cfg = cfg.get("alerts", {})
@@ -706,6 +894,12 @@ async def run_auto_discord_purge(
     if not str(alerts_cfg.get("discord_channel_id", "") or "").strip():
         return None
 
+    state_loader = station_state_provider or _default_station_state_loader
+    try:
+        pinned_ids = _collect_pinned_board_message_ids(state_loader())
+    except Exception:
+        pinned_ids = set()
+
     keep_latest = 0 if on_startup else max(0, int(alerts_cfg.get("auto_purge_keep_latest", 15)))
     min_age = 15.0 if on_startup else 0.0
     return await purge_discord_channel_messages(
@@ -713,6 +907,7 @@ async def run_auto_discord_purge(
         bot_only=False,
         keep_latest=keep_latest,
         min_age_seconds=min_age,
+        exclude_message_ids=pinned_ids,
         config_provider=config_provider,
         bot_http_fn=bot_http_fn,
         clock=clock,
