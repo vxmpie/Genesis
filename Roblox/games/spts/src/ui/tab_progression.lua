@@ -46,8 +46,12 @@ function TabProgression.formatQuestPriorityRichText()
                 local etaTxt = (tonumber(d.etaSec) and tonumber(d.etaSec) < math.huge)
                     and State.formatDuration(tonumber(d.etaSec))
                     or "Inf"
-                local capTxt = State.formatDuration((tonumber(d.capMin) or 0) * 60)
-                table.insert(detailParts, string.format("%s (%s > %s)", qKey, etaTxt, capTxt))
+                if d.skipReason == "reset_deadline" and (tonumber(d.resetSec) or 0) > 0 then
+                    table.insert(detailParts, string.format("%s (%s > %s reset)", qKey, etaTxt, State.formatDuration(tonumber(d.resetSec))))
+                else
+                    local capTxt = State.formatDuration((tonumber(d.capMin) or 0) * 60)
+                    table.insert(detailParts, string.format("%s (%s > %s)", qKey, etaTxt, capTxt))
+                end
             end
         end
         if #detailParts > 0 then
@@ -75,11 +79,13 @@ function TabProgression.formatQuestPriorityRichText()
         line = "Goal: Loading Quest Data..."
     elseif type(eta) == "table" and eta.stat then
         local rateHr = (tonumber(eta.ratePerSec) or 0) * 3600
+        local pctVal = (tonumber(eta.req) or 0) > 0 and ((tonumber(eta.current) or 0) / tonumber(eta.req) * 100) or 0
         line = string.format(
-            "Goal: %s %s / %s | %s/h | ETA: %s",
+            "Goal: %s %s / %s (%s) | %s/h | ETA: %s",
             Theme.escapeRichText(eta.stat),
             State.formatNumber(eta.current),
             State.formatNumber(eta.req),
+            State.formatPct(pctVal),
             State.formatNumber(rateHr),
             Theme.escapeRichText(eta.etaText or "?")
         )
@@ -265,8 +271,16 @@ function TabProgression.formatRankProgressRichText()
             gLine = gLine .. " | Ready (<=56m squadmate)"
         end
     end
+    local heroOppLine = ""
+    local okRep, repSvc = pcall(require, "services/rep_service")
+    if okRep and type(repSvc) == "table" and type(repSvc.getHeroOppStatus) == "function" then
+        local okHs, hs = pcall(repSvc.getHeroOppStatus)
+        if okHs and type(hs) == "table" and type(hs.state) == "string" then
+            heroOppLine = string.format("\nHero Opp: [%s] %s", Theme.escapeRichText(hs.state), Theme.escapeRichText(tostring(hs.reason or "")))
+        end
+    end
     return string.format(
-        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d) | %s Tok/min\nRep Bonus: %s\n%s\nAlive Time: %s | Total Power: %s\nSquad: %s%s | Ticks: %s\n%s',
+        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d) | %s Tok/min\nRep Bonus: %s\n%s\nAlive Time: %s | Total Power: %s\nSquad: %s%s | Ticks: %s\n%s%s',
         Theme.escapeRichText(s.Rank),
         State.getRankNumber(),
         rankTokMin > 0 and State.formatNumber(rankTokMin) or "N/A",
@@ -277,7 +291,8 @@ function TabProgression.formatRankProgressRichText()
         Theme.escapeRichText(sq.gangName),
         Theme.escapeRichText(squadExtra),
         zoneState,
-        Theme.escapeRichText(TrainService.getNextRankETA())
+        Theme.escapeRichText(TrainService.getNextRankETA()),
+        heroOppLine
     )
 end
 
@@ -372,6 +387,8 @@ local function buildPrioritySubTab(ctx, box)
     Theme.addSlider(etaDep, "q_daily_max_eta_min", "Max Daily ETA", 15, 720, 0, " min")
     Theme.addSlider(etaDep, "q_weekly_max_eta_min", "Max Weekly ETA", 60, 2880, 0, " min")
     Theme.bindDependency(hub, etaDep, { { etaTog or "q_periodic_eta_filter", true }, { "ui_expert_mode", true } })
+    Theme.addToggle(box, "q_periodic_reset_gate", "Skip Quests Past UTC Reset", "Skip Daily/Weekly quests whose ETA exceeds time remaining until 05:00 UTC reset")
+    Theme.addToggle(box, "q_periodic_ev_routing", "EV-per-Hour Quest Routing", "Rank completable Daily and Weekly quests by estimated Tokens/hr instead of fixed bucket order")
     Theme.addToggle(box, "q_auto_periodic_mob", "Auto Periodic Mob Quests (MK1-4)", "Allow Quest Priority Router to farm Daily/Weekly Monster Kill quests (MK1-MK4) in safe zones")
 end
 
@@ -1162,7 +1179,7 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
                             sumPct = sumPct + math.clamp(((tonumber(t.current) or 0) / req) * 100, 0, 100)
                         end
                         local avgPct = sumPct / #targets
-                        pcall(ctx.questBar.setProgress, ctx.questBar, avgPct, "Sath Main Quest", string.format("%.1f%%", avgPct), avgPct >= 100 and "active" or "gold")
+                        pcall(ctx.questBar.setProgress, ctx.questBar, avgPct, "Sath Main Quest", State.formatPct(avgPct), avgPct >= 100 and "active" or "gold")
                     else
                         local okQds, qds = pcall(Registry.getQuestDataStatus)
                         local curNo = tonumber(State.getStat("MainQuestNo")) or 0
@@ -1198,7 +1215,7 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
                     if activeQ then
                         local pct = tonumber(activeQ.readinessPct) or 0
                         local qName = tostring(activeQ.name or "Event")
-                        pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, pct, qName, string.format("%.1f%%", pct), pct >= 100 and "active" or "blitz")
+                        pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, pct, qName, State.formatPct(pct), pct >= 100 and "active" or "blitz")
                     elseif #qList > 0 then
                         pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, 100, "Live Events", "All Events Complete", "active")
                     else

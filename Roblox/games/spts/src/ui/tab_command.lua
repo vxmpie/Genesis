@@ -340,7 +340,7 @@ function TabCommand.getLiveGoalSnapshot(opts)
                 snap.syncEta = syncEta
                 snap.goalLabel = "Blitz + " .. tostring(syncEta.questLabel)
                 snap.progressPct = syncEta.progressPct
-                snap.valText = string.format("%.1f%% | ETA %s", syncEta.progressPct, tostring(syncEta.etaShortText))
+                snap.valText = string.format("%s | ETA %s", State.formatPct(syncEta.progressPct), tostring(syncEta.etaShortText))
                 snap.etaText = tostring(syncEta.etaShortText)
             end
         end
@@ -376,13 +376,12 @@ function TabCommand.getLiveGoalSnapshot(opts)
         return snap
     end
 
-    local activeStat = select(1, TrainService.resolveTargetStat())
-    snap.activeStat = activeStat
     if isCompact then
         local now = os.clock()
-        local cacheKey = tostring(activeStat) .. "|" .. tostring(mode) .. "|" .. tostring(State.activeTrainReason) .. "|" .. tostring(State.currentZone)
+        local cacheKey = tostring(State.activeTrainStat) .. "|" .. tostring(mode) .. "|" .. tostring(State.activeTrainReason) .. "|" .. tostring(State.currentZone)
         local c = TabCommand._compactCache
-        if type(c) == "table" and c.key == cacheKey and (now - (c.at or 0)) < 3.0 then
+        if type(c) == "table" and c.key == cacheKey and (now - (c.at or 0)) < 4.0 then
+            snap.activeStat = c.activeStat or State.activeTrainStat
             snap.goalLabel = c.goalLabel
             snap.progressPct = c.progressPct
             snap.etaText = c.etaText
@@ -395,6 +394,8 @@ function TabCommand.getLiveGoalSnapshot(opts)
             return snap
         end
     end
+    local activeStat = select(1, TrainService.resolveTargetStat())
+    snap.activeStat = activeStat
     local roiStat = (not isCompact) and resolveAnchoredRoiStat(activeStat) or nil
     snap.roiStat = roiStat
     if not isCompact and activeStat and type(Registry.getNextTrainingBreakpoint) == "function" then
@@ -445,7 +446,7 @@ function TabCommand.getLiveGoalSnapshot(opts)
         snap.etaText = shortEta
         snap.goalLabel = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
         snap.rateText = string.format("+%s/hr", State.formatNumber(rateHr))
-        snap.valText = string.format("%.1f%% | ETA %s", pct, shortEta)
+        snap.valText = string.format("%s | ETA %s", State.formatPct(pct), shortEta)
         if not isCompact and tostring(roiStat) == tostring(eta.stat) and type(snap.roiInfo) == "table" then
             local effSec = tonumber(snap.roiInfo.effectiveEtaSec)
             local baseSec = tonumber(eta.etaSec)
@@ -530,8 +531,9 @@ function TabCommand.getLiveGoalSnapshot(opts)
     end
     if isCompact then
         TabCommand._compactCache = {
-            key = tostring(activeStat) .. "|" .. tostring(mode) .. "|" .. tostring(State.activeTrainReason) .. "|" .. tostring(State.currentZone),
+            key = tostring(State.activeTrainStat) .. "|" .. tostring(mode) .. "|" .. tostring(State.activeTrainReason) .. "|" .. tostring(State.currentZone),
             at = os.clock(),
+            activeStat = activeStat,
             goalLabel = snap.goalLabel,
             progressPct = snap.progressPct,
             etaText = snap.etaText,
@@ -665,7 +667,7 @@ function TabCommand.resolveNextBestAction(snap)
         and not string.find(s.goalLabel, "ETA-Filtered", 1, true)
         and s.goalLabel ~= "ETA Error"
     then
-        return tostring(s.goalLabel), string.format("%.0f%% | ETA %s", tonumber(s.progressPct) or 0, tostring(s.etaText or "?")), "gold"
+        return tostring(s.goalLabel), string.format("%s | ETA %s", State.formatPct(tonumber(s.progressPct) or 0), tostring(s.etaText or "?")), "gold"
     end
     return "Farm " .. tostring(s.activeStat or "Best"), tostring(s.rateText or "Active"), "active"
 end
@@ -945,13 +947,13 @@ function TabCommand.formatQuestEtaRichText(sharedSnap)
         local pct = req > 0 and math.clamp((cur / req) * 100, 0, 100) or 100
         if eta.stat then
             table.insert(lines, string.format(
-                '<font color="#60A5FA"><b>%s (%s)</b></font>%s: %s / %s (%.1f%%)',
+                '<font color="#60A5FA"><b>%s (%s)</b></font>%s: %s / %s (%s)',
                 qLabel,
                 Theme.escapeRichText(eta.stat),
                 promotedTag,
                 State.formatNumber(cur),
                 State.formatNumber(req),
-                pct
+                State.formatPct(pct)
             ))
             local rawRate = (tonumber(eta.ratePerSec) or 0) * 3600
             local rateHr = Theme.isFiniteNum(rawRate) and math.max(0, rawRate) or 0

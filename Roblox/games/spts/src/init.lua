@@ -20,6 +20,7 @@ local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local UI = require("ui")
+local okBi, BuildInfo = pcall(require, "build_info")
 
 -- --- Teardown ---
 if type(_G.GenesisUnload) == "function" then
@@ -123,7 +124,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.6.2 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS " .. tostring((okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.0") .. " initialized")
 Watcher.dumpNow()
 
 task.spawn(function()

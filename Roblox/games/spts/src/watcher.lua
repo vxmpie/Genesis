@@ -21,9 +21,9 @@ local GROWTH_LEDGER_PATH = "GenesisHub/diagnostics/spts_growth_history.json"
 local REMOTE_CMD_PATH = "GenesisHub/diagnostics/spts_cmd.json"
 local REMOTE_CMD_ACK_PATH = "GenesisHub/diagnostics/spts_cmd_ack.json"
 local AUTO_DUMP_INTERVAL = 30
-local GROWTH_SAMPLE_INTERVAL = 1800
+local GROWTH_SAMPLE_INTERVAL = 300
 local GROWTH_SETTLE_DELAY = 60
-local MAX_GROWTH_ENTRIES = 336
+local MAX_GROWTH_ENTRIES = 288
 local REMOTE_CMD_POLL_INTERVAL = 2.0
 local REMOTE_CMD_MAX_AGE_SEC = 300
 local MAX_ACTIONS = 40
@@ -816,6 +816,24 @@ function Watcher.stepRateWatchdog()
     end
 end
 
+local function computeEfficiencyTelemetry()
+    local stat = State.activeTrainStat
+    if stat == "FS" or stat == "BT" or stat == "PP" then
+        local actual = tonumber(State.getRollingRatePerSec(stat, true)) or 0
+        local theo = (type(Registry.estimateStatRatePerSec) == "function")
+            and (tonumber(Registry.estimateStatRatePerSec(stat, { useColdEstimate = true })) or 0)
+            or 0
+        local ratio = (theo > 0) and math.min(200, math.floor((actual / theo) * 1000 + 0.5) / 10) or nil
+        return {
+            stat = stat,
+            actualRatePerSec = actual,
+            theoreticalRatePerSec = theo,
+            ratioPct = ratio,
+        }
+    end
+    return nil
+end
+
 function Watcher.dumpNow()
     if type(writefile) ~= "function" then
         return false, "writefile unavailable"
@@ -949,7 +967,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -1038,6 +1056,18 @@ function Watcher.dumpNow()
         meta = (type(perfMetaProvider) == "function") and select(2, pcall(perfMetaProvider)) or nil,
         runtimeErrors = runtimeErrors,
         recentActions = recentActions,
+        nextRank = (type(State.getNextRankProgress) == "function") and State.getNextRankProgress() or nil,
+        heroOpp = (function()
+            local okRs, rs = pcall(require, "services/rep_service")
+            if okRs and type(rs) == "table" and type(rs.getHeroOppStatus) == "function" then
+                local okHs, hs = pcall(rs.getHeroOppStatus)
+                if okHs then
+                    return hs
+                end
+            end
+            return nil
+        end)(),
+        efficiency = computeEfficiencyTelemetry(),
     }
     local okEnc, json = pcall(function()
         return HttpService:JSONEncode(payload)
@@ -1585,7 +1615,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.0",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,

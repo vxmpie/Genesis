@@ -110,6 +110,8 @@ local function updateMiniHud(ctx, perf, sharedSnap)
             end
         end
 
+        local fpsBucket = math.floor((fps + 2) / 5) * 5
+        local line1Sig = string.format("%s | HP %d%% | %d FPS%s", activeLabel, snap.hpPct, fpsBucket, dkTag)
         local line1 = string.format("%s | HP %d%% | %d FPS%s", activeLabel, snap.hpPct, fps, dkTag)
         local shortZone = shortenZoneLabel(State.currentZone)
         local line2
@@ -138,17 +140,20 @@ local function updateMiniHud(ctx, perf, sharedSnap)
             and not string.find(snap.goalLabel, "ETA-Filtered", 1, true)
             and snap.goalLabel ~= "ETA Error"
         then
-            line2 = string.format("%s (%.0f%%) | %s | ETA %s", tostring(snap.activeStat or "FS"), pct, snap.rateText, snap.etaText)
+            line2 = string.format("%s (%s) | %s | ETA %s", tostring(snap.activeStat or "FS"), State.formatPct(pct), snap.rateText, snap.etaText)
         else
             line2 = string.format("%s | %s", snap.rateText, shortZone)
             pct = nil
         end
 
-        local hudSig = tostring(snap.statusState) .. "|" .. line1 .. "|" .. line2 .. "|" .. tostring(pct)
-        if ctx.lastMiniHudSig == hudSig then
+        local drawerOpen = (type(pill.isDrawerOpen) == "function") and (pill:isDrawerOpen() == true) or false
+        local nowHud = os.clock()
+        local hudSig = tostring(snap.statusState) .. "|" .. line1Sig .. "|" .. line2 .. "|" .. tostring(pct) .. "|" .. (drawerOpen and "D1" or "D0")
+        if ctx.lastMiniHudSig == hudSig and (nowHud - (ctx.lastMiniHudTextAt or 0)) < 6.0 then
             return
         end
         ctx.lastMiniHudSig = hudSig
+        ctx.lastMiniHudTextAt = nowHud
 
         if type(pill.setStatus) == "function" then
             pill:setStatus(snap.statusState)
@@ -159,7 +164,7 @@ local function updateMiniHud(ctx, perf, sharedSnap)
         if type(pill.setProgress) == "function" then
             pill:setProgress(pct)
         end
-        if type(pill.setDrawerData) == "function" then
+        if drawerOpen and type(pill.setDrawerData) == "function" then
             local actStat = tostring((syncEta and syncEta.stat) or snap.activeStat or State.activeTrainStat or "FS")
             local statSec = tonumber(State.getRollingRatePerSec(actStat)) or 0
             local statHr = (Theme.isFiniteNum(statSec) and statSec > 0) and (statSec * 3600) or 0
@@ -986,18 +991,18 @@ local function startLiveRefreshLoop(ctx)
                 end
                 if mainVisible or miniVisible or afkVisible then
                     if not mainVisible then
-                        if afkVisible and (t0 - lastAfkAt) >= 2.0 then
+                        if afkVisible and (t0 - lastAfkAt) >= 3.0 then
                             lastAfkAt = t0
                             local perf = Watcher.getPerfSnapshot()
                             local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot, { compact = true })
                             local sharedSnap = okSnap and liveSnap or nil
                             updateAfkOverlay(ctx, perf, sharedSnap)
-                            if miniVisible and (t0 - lastMiniHudAt) >= 2.0 then
+                            if miniVisible and (t0 - lastMiniHudAt) >= 3.0 then
                                 lastMiniHudAt = t0
                                 updateMiniHud(ctx, perf, sharedSnap)
                             end
                             Watcher.recordTiming("ui_refresh", os.clock() - t0)
-                        elseif miniVisible and (t0 - lastMiniHudAt) >= 2.0 then
+                        elseif miniVisible and (t0 - lastMiniHudAt) >= 3.0 then
                             lastMiniHudAt = t0
                             local perf = Watcher.getPerfSnapshot()
                             local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot, { compact = true })

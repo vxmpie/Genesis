@@ -1160,6 +1160,8 @@ function QuestService.getPeriodicFilterSummary()
                         statCode = row.statCode,
                         etaSec = tonumber(row.etaSec) or math.huge,
                         capMin = tonumber(row.capMin) or dailyCapMin,
+                        skipReason = row.skipReason,
+                        resetSec = tonumber(row.resetSec) or nil,
                     })
                 end
             end
@@ -1178,6 +1180,8 @@ function QuestService.getPeriodicFilterSummary()
                         statCode = row.statCode,
                         etaSec = tonumber(row.etaSec) or math.huge,
                         capMin = tonumber(row.capMin) or weeklyCapMin,
+                        skipReason = row.skipReason,
+                        resetSec = tonumber(row.resetSec) or nil,
                     })
                 end
             end

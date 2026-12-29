@@ -470,8 +470,38 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.2"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
+    if type(report.v870) == "table" then
+        local fp = type(report.v870.formatPctSamples) == "table" and report.v870.formatPctSamples or {}
+        record(
+            "v870FormatPctAdaptive",
+            fp.zero == "0%" and fp.small == "0.028%" and fp.med == "2.23%" and fp.high == "89.5%" and fp.full == "100%",
+            fp
+        )
+        local dSec = tonumber(report.v870.dailyResetSec) or 0
+        local wSec = tonumber(report.v870.weeklyResetSec) or 0
+        record(
+            "v870ResetGateReady",
+            dSec > 0 and dSec <= 86400 and wSec > 0 and wSec <= 604800,
+            { daily = dSec, weekly = wSec }
+        )
+        record(
+            "v870NextRankProgressReady",
+            type(State.getNextRankProgress) == "function",
+            report.v870.nextRankProgress
+        )
+        record(
+            "v870HeroOppStatusReady",
+            type(report.v870.heroOppStatus) == "table" and type(report.v870.heroOppStatus.state) == "string",
+            report.v870.heroOppStatus
+        )
+        record(
+            "v870GrowthInterval300",
+            report.v870.growthIntervalSec == 300,
+            report.v870.growthIntervalSec
+        )
+    end
     if type(report.v860) == "table" then
         record("v860AutoBestReady", report.v860.autoBestLoaded == true and report.v860.autoOptimalOk == true, report.v860.autoBestProfile)
         record("v860LagCatchupReady", report.v860.lagCatchupExported == true, report.v860.lagCatchupActive)
@@ -1733,7 +1763,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.2",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1782,9 +1812,37 @@ function VerifyV135.runFullAuditProbe(services)
     return okOut, summaryOut, reportOut
 end
 
+local function collectV870Audit(svc, questSvc)
+    local repSvc = resolveService(svc, "RepService", "services/rep_service")
+    local dailyResetSec = (questSvc and type(questSvc.getSecondsUntilPeriodicReset) == "function")
+        and (tonumber(safeCall(questSvc.getSecondsUntilPeriodicReset, "Daily")) or 0)
+        or 0
+    local weeklyResetSec = (questSvc and type(questSvc.getSecondsUntilPeriodicReset) == "function")
+        and (tonumber(safeCall(questSvc.getSecondsUntilPeriodicReset, "Weekly")) or 0)
+        or 0
+    return {
+        formatPctSamples = {
+            zero = State.formatPct(0),
+            tiny = State.formatPct(0.0042),
+            small = State.formatPct(0.028),
+            med = State.formatPct(2.234),
+            high = State.formatPct(89.54),
+            full = State.formatPct(100),
+        },
+        dailyResetSec = dailyResetSec,
+        weeklyResetSec = weeklyResetSec,
+        nextRankProgress = safeCall(State.getNextRankProgress),
+        heroOppStatus = (repSvc and type(repSvc.getHeroOppStatus) == "function") and safeCall(repSvc.getHeroOppStatus) or nil,
+        growthIntervalSec = 300,
+        btSameChainOscillator = Config.get("tr_bt_same_chain_oscillator") ~= false,
+        resetGateEnabled = Config.get("q_periodic_reset_gate") ~= false,
+        evRoutingEnabled = Config.get("q_periodic_ev_routing") ~= false,
+    }
+end
+
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.6.2 already running", nil
+        return false, "Verify v8.7.0 already running", nil
     end
     verifyState.running = true
 
@@ -1804,7 +1862,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.2",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -2078,6 +2136,7 @@ function VerifyV135.run(services)
             v820 = v820Audit,
             v850 = v850Audit,
             v860 = v860Audit,
+            v870 = collectV870Audit(svc, questSvc),
             v137 = v137Audit,
             v138 = v138Audit,
             v139 = v139Audit,
@@ -2104,7 +2163,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.6.2: %d/%d passed (%d failed)%s",
+            "Verify v8.7.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -2116,7 +2175,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.6.2 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.7.0 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end

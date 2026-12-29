@@ -65,12 +65,14 @@ function TabTraining.formatQuestEtaLine()
         return string.format("Quest Goal: [%s] %s", qType, Theme.escapeRichText(eta.etaText or "Mob Kills"))
     end
     local rateHr = (tonumber(eta.ratePerSec) or 0) * 3600
+    local pctVal = (tonumber(eta.req) or 0) > 0 and ((tonumber(eta.current) or 0) / tonumber(eta.req) * 100) or 0
     local line = string.format(
-        "Quest Goal: [%s] %s %s / %s | Rate: %s/h | ETA: %s",
+        "Quest Goal: [%s] %s %s / %s (%s) | Rate: %s/h | ETA: %s",
         qType,
         Theme.escapeRichText(eta.stat),
         State.formatNumber(eta.current),
         State.formatNumber(eta.req),
+        State.formatPct(pctVal),
         State.formatNumber(rateHr),
         Theme.escapeRichText(eta.etaText or "Calculating...")
     )
@@ -181,6 +183,7 @@ local function buildBtLadderSubTab(ctx, box)
     local retreatDep = hub:addDependencyBox(box)
     Theme.addSlider(retreatDep, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
     Theme.addSlider(retreatDep, "tr_bt_hp_return_pct", "Return Above HP %", 10, 100, 0, "%")
+    Theme.addToggle(retreatDep, "tr_bt_same_chain_oscillator", "Same-Chain Pool Oscillator", "Step down 1 BT pool on the same chain before dropping chain tier (0s swap penalty)")
     Theme.bindDependency(hub, retreatDep, { { retreatTog or "tr_bt_hp_retreat", true } })
     local retreatExpertDep = hub:addDependencyBox(box)
     Theme.addSlider(retreatExpertDep, "tr_bt_hp_deep_retreat_pct", "Tier-2 Step-Down HP %", 5, 85, 0, "%")
@@ -483,7 +486,7 @@ local function updateTrainingGoalBar(ctx)
     if okEta and type(eta) == "table" and (tonumber(eta.req) or 0) > 0 then
         local pct = math.clamp(((tonumber(eta.current) or 0) / tonumber(eta.req)) * 100, 0, 100)
         local lbl = tostring(eta.questLabel or ("Goal " .. stat))
-        local valTxt = string.format("%.1f%% | ETA %s", pct, tostring(eta.etaShortText or eta.etaText or "?"))
+        local valTxt = string.format("%s | ETA %s", State.formatPct(pct), tostring(eta.etaShortText or eta.etaText or "?"))
         pcall(ctx.trainGoalBar.setProgress, ctx.trainGoalBar, pct, lbl, valTxt, "gold")
         return
     end
@@ -493,7 +496,7 @@ local function updateTrainingGoalBar(ctx)
         local liveSec = tonumber(State.getRollingRatePerSec(stat)) or 0
         local rem = math.max(0, (tonumber(bp.req) or 0) - (tonumber(bp.current) or 0))
         local etaTxt = (Theme.isFiniteNum(liveSec) and liveSec > 0) and State.formatDuration(rem / liveSec) or ("Need " .. State.formatNumber(rem))
-        pcall(ctx.trainGoalBar.setProgress, ctx.trainGoalBar, pct, "Next BP: " .. tostring(bp.label or stat), string.format("%.1f%% | %s", pct, etaTxt), "blitz")
+        pcall(ctx.trainGoalBar.setProgress, ctx.trainGoalBar, pct, "Next BP: " .. tostring(bp.label or stat), string.format("%s | %s", State.formatPct(pct), etaTxt), "blitz")
     else
         pcall(ctx.trainGoalBar.setProgress, ctx.trainGoalBar, 100, "Training " .. stat, "Max Tier", "active")
     end

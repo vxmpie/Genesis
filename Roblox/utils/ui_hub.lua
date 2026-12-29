@@ -3725,6 +3725,10 @@ local function attachMiniHudDrawer(bar, content, actionsFrame, barSizeLimit, get
         pcall(syncDrawerHeight)
     end))
 
+    function pill:isDrawerOpen()
+        return expanded == true
+    end
+
     local lastDrawerSig = "__init__"
     function pill:setDrawerModes(modes)
         elevateIdentity()

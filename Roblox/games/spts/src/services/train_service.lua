@@ -1299,6 +1299,8 @@ function TrainService.getBtLadderTelemetry()
         nextBreakpoint = bp,
         selfHealStep = btDutyState.selfHealStepLabel or "None",
         overclockState = modeStateStr,
+        sameChainOscActive = btDutyState.sameChainOscActive == true,
+        sameChainOscCount = tonumber(btDutyState.sameChainOscCount) or 0,
         activeNetRatePerSec = activeNetRate,
         hpBtRatio = ratio,
         text = text,
@@ -1796,13 +1798,13 @@ end
 function TrainService.getActiveZonePushEta()
     local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") ~= true
-        or Config.get("tr_auto_push_next_zone") ~= true
+        or (Config.get("tr_auto_push_next_zone") ~= true and Config.get("tr_auto_snipe_breakpoint") ~= true)
         or (trMode ~= "Quest Priority Auto" and trMode ~= "Main Quest Only" and trMode ~= "Main Quest Auto" and trMode ~= "Smart Balanced")
     then
         return nil
     end
     local zp = zonePushState.activeInfo
-    if type(zp) ~= "table" and (State.activeTrainReason == "zone_push" or State.activeTrainReason == "breakpoint_push") then
+    if type(zp) ~= "table" and (State.activeTrainReason == "zone_push" or State.activeTrainReason == "breakpoint_push" or State.activeTrainReason == "breakpoint_snipe") then
         TrainService.resolveTargetStat()
         zp = zonePushState.activeInfo
     end
@@ -1835,17 +1837,18 @@ function TrainService.getActiveZonePushEta()
             nextJumpMult = pwInfo.nextJumpMult
         end
     end
-    local etaText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    local etaShortText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    local etaText = etaShortText
     if etaSec and jumpCount > 0 and nextJumpLabel and nextJumpMult then
         local jTag = string.format(" (via %s x%.0f)", tostring(nextJumpLabel), nextJumpMult)
         if (#etaText + #jTag) <= 44 then
             etaText = etaText .. jTag
         end
     end
-    if zp.kind == "breakpoint" then
+    if zp.kind == "breakpoint" or zp.kind == "breakpoint_snipe" then
         return {
             stat = stat,
-            questType = "BreakpointPush",
+            questType = (zp.kind == "breakpoint_snipe") and "BreakpointSnipe" or "BreakpointPush",
             questLabel = string.format("%s (x%.1f)", tostring(zp.label or (stat .. " Breakpoint")), tonumber(zp.jumpMult) or 1),
             current = cur,
             req = req,
@@ -1856,6 +1859,7 @@ function TrainService.getActiveZonePushEta()
             jumpCount = jumpCount,
             nextJumpLabel = nextJumpLabel,
             nextJumpMult = nextJumpMult,
+            etaShortText = etaShortText,
             etaText = etaText,
         }
     end
@@ -1872,6 +1876,7 @@ function TrainService.getActiveZonePushEta()
         jumpCount = jumpCount,
         nextJumpLabel = nextJumpLabel,
         nextJumpMult = nextJumpMult,
+        etaShortText = etaShortText,
         etaText = etaText,
     }
 end
@@ -2029,7 +2034,9 @@ function TrainService.resolveTargetStat()
         end
         return nil
     end
-    if Config.get("tr_auto_snipe_breakpoint") ~= true then
+    if (mode ~= "Quest Priority Auto" and mode ~= "Main Quest Auto" and mode ~= "Smart Balanced")
+        or Config.get("tr_auto_snipe_breakpoint") ~= true
+    then
         tsState.breakpointSnipe = nil
     else
         local snipeStat = evaluateCliffBreakpointSnipe()
