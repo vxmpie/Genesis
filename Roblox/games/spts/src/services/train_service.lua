@@ -116,6 +116,7 @@ local tsState = {
     lastGuardSquadCheckAt = 0,
     lastGuardSquadFireAt = 0,
     breakpointSnipe = nil,
+    lagCatchup = nil,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -1760,6 +1761,10 @@ function TrainService.getActiveBreakpointSnipe()
     return tsState.breakpointSnipe
 end
 
+function TrainService.getActiveLagCatchup()
+    return tsState.lagCatchup
+end
+
 function TrainService.getActiveZonePushEta()
     local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") ~= true
@@ -1808,6 +1813,23 @@ function TrainService.getActiveZonePushEta()
         if (#etaText + #jTag) <= 44 then
             etaText = etaText .. jTag
         end
+    end
+    if zp.kind == "lag_catchup" then
+        return {
+            stat = stat,
+            questType = "LagCatchUp",
+            questLabel = string.format("Lag Catch-Up: %s (x%.0f)", tostring(zp.label or (stat .. " Next Tier")), tonumber(zp.jumpMult) or 1),
+            current = cur,
+            req = req,
+            remaining = remaining,
+            ratePerSec = ratePerSec,
+            etaSec = etaSec,
+            linearEtaSec = linearEtaSec,
+            jumpCount = jumpCount,
+            nextJumpLabel = nextJumpLabel,
+            nextJumpMult = nextJumpMult,
+            etaText = etaText,
+        }
     end
     if zp.kind == "breakpoint" then
         return {
@@ -1920,6 +1942,108 @@ function TrainService.resolveTargetStat()
                 req = best.targetReq,
             }
             return best.stat, "breakpoint_snipe"
+        end
+    end
+    do
+        if Config.get("tr_auto_catchup_lag_stat") ~= true then
+            tsState.lagCatchup = nil
+        elseif Config.get("tr_enabled") == true
+            and State.paused ~= true
+            and State.updateGuardPaused ~= true
+            and State.isEvading ~= true
+            and State.isCombatRetreating ~= true
+            and State.isQuestTalking ~= true
+            and State.isRollingPack ~= true
+            and Config.get("event_xmas_auto_enabled") ~= true
+        then
+            if type(tsState.lagCatchup) == "table" then
+                local curCatch = tonumber(State.getStat(tsState.lagCatchup.stat)) or 0
+                if curCatch >= (tonumber(tsState.lagCatchup.targetReq) or math.huge) then
+                    Watcher.recordAction(
+                        "CATCHUP",
+                        string.format(
+                            "Reached %s lag catch-up %s (%s)",
+                            tostring(tsState.lagCatchup.stat),
+                            tostring(tsState.lagCatchup.label or "Next Tier"),
+                            State.formatNumber(curCatch)
+                        )
+                    )
+                    tsState.lagCatchup = nil
+                end
+            end
+            local fsVal = tonumber(State.getStat("FS")) or 0
+            local btVal = tonumber(State.getStat("BT")) or 0
+            local ppVal = tonumber(State.getStat("PP")) or 0
+            local coreVals = { FS = fsVal, BT = btVal, PP = ppVal }
+            local maxCore = math.max(fsVal, btVal, ppVal)
+            local lagRatio = tonumber(Config.get("tr_catchup_lag_ratio")) or 500
+            local minJump = tonumber(Config.get("tr_catchup_min_jump")) or 20
+            local maxEtaSec = (tonumber(Config.get("tr_catchup_max_eta_min")) or 720) * 60
+            local picked = nil
+            if maxCore > 0 and type(Registry.getNextTrainingBreakpoint) == "function" then
+                local prevStat = type(tsState.lagCatchup) == "table" and tsState.lagCatchup.stat or nil
+                for _, stat in ipairs({ "PP", "FS", "BT" }) do
+                    local val = coreVals[stat] or 0
+                    if val > 0 and (maxCore / val) >= lagRatio then
+                        local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
+                        if okBp and type(bp) == "table" and bp.unlocked ~= false then
+                            local jm = tonumber(bp.jumpMult) or 0
+                            local req = tonumber(bp.req) or 0
+                            if jm >= minJump and req > val then
+                                local rate = tonumber(State.getRollingRatePerSec(stat)) or 0
+                                if rate <= 0 and type(Registry.estimateStatRatePerSec) == "function" then
+                                    local okCold, coldRate = pcall(Registry.estimateStatRatePerSec, stat)
+                                    if okCold and tonumber(coldRate) and tonumber(coldRate) > 0 then
+                                        rate = tonumber(coldRate)
+                                    end
+                                end
+                                if rate ~= rate or rate == math.huge or rate < 0 then
+                                    rate = 0
+                                end
+                                local etaSec = (rate > 0) and ((req - val) / rate) or nil
+                                local etaOk = (etaSec == nil) or (etaSec <= maxEtaSec)
+                                if etaOk then
+                                    local cand = {
+                                        stat = stat,
+                                        targetReq = req,
+                                        label = tostring(bp.label or (stat .. " Next Tier")),
+                                        jumpMult = jm,
+                                        ratio = math.floor(maxCore / val),
+                                        pct = tonumber(bp.progressPct) or 0,
+                                        etaSec = etaSec,
+                                    }
+                                    if prevStat ~= nil and stat == prevStat then
+                                        picked = cand
+                                        break
+                                    elseif picked == nil then
+                                        picked = cand
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            if picked then
+                tsState.lagCatchup = {
+                    stat = picked.stat,
+                    targetReq = picked.targetReq,
+                    label = picked.label,
+                    jumpMult = picked.jumpMult,
+                    ratio = picked.ratio,
+                }
+                zonePushState.activeInfo = {
+                    kind = "lag_catchup",
+                    stat = picked.stat,
+                    label = picked.label,
+                    jumpMult = picked.jumpMult,
+                    pct = picked.pct,
+                    current = coreVals[picked.stat] or 0,
+                    req = picked.targetReq,
+                }
+                return picked.stat, "lag_catchup"
+            end
+            tsState.lagCatchup = nil
         end
     end
     local preTarget = nil

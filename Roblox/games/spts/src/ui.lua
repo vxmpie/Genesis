@@ -4,6 +4,7 @@ local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
+local AutoBest = require("services/auto_best")
 local CombatService = require("services/combat_service")
 local GearService = require("services/gear_service")
 local KillLogService = require("services/killlog_service")
@@ -431,6 +432,10 @@ local function registerQuickCommands(hub, ctx)
         { id = "go_system", title = "Go: System Tab", subtitle = "Switch to System Health Console", category = "Navigate", keywords = "go tab system perf diag watchdog", run = function() if ctx.systemTab then hub:selectTab(ctx.systemTab) end end },
         { id = "act_toggle_radar", title = "Toggle 2D Tactical Radar", subtitle = "Show or hide floating spatial minimap", category = "Action", keywords = "radar minimap spatial toggle zone", run = function() local nextVal = not (Config.get("ui_tactical_radar") == true); Config.set("ui_tactical_radar", nextVal); local tog = hub.Toggles and hub.Toggles.ui_tactical_radar; if tog and type(tog.SetValue) == "function" then pcall(tog.SetValue, tog, nextVal) end; if ctx.tacticalRadar and type(ctx.tacticalRadar.setVisible) == "function" then ctx.tacticalRadar:setVisible(nextVal) end; hub:notify("Radar", nextVal and "2D Tactical Radar ON" or "2D Tactical Radar OFF", 2, "compass") end },
         { id = "act_toggle_ar", title = "Toggle 3D World AR Beacons", subtitle = "Show or hide floating 3D zone beacons", category = "Action", keywords = "ar beacons 3d world billboard toggle", run = function() local nextVal = not (Config.get("ui_ar_beacons") == true); Config.set("ui_ar_beacons", nextVal); local tog = hub.Toggles and hub.Toggles.ui_ar_beacons; if tog and type(tog.SetValue) == "function" then pcall(tog.SetValue, tog, nextVal) end; if ctx.tacticalRadar and type(ctx.tacticalRadar.setArEnabled) == "function" then ctx.tacticalRadar:setArEnabled(nextVal) end; hub:notify("AR Beacons", nextVal and "3D World AR Beacons ON" or "3D World AR Beacons OFF", 2, "compass") end },
+        { id = "act_auto_best", title = "Auto Best Setting (Optimal)", subtitle = "Apply adaptive optimal profile with Dumbbell+Blitz sync", category = "Action", keywords = "auto best setting optimal optimizer phase 10", run = function() local res = AutoBest.apply(hub, ctx, "auto_optimal"); hub:notify("Auto Best", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle") end },
+        { id = "act_auto_best_shards", title = "Auto Best: Max Shards", subtitle = "Focus on Shard Blitz + Dumbbell Sync without lag catch-up", category = "Action", keywords = "auto best max shards blitz", run = function() local res = AutoBest.apply(hub, ctx, "max_shards"); hub:notify("Auto Best", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle") end },
+        { id = "act_auto_best_2x", title = "Auto Best: Pure 2x Grind", subtitle = "Enable Weekend/XMAS x2 stat pivot and pause Blitz", category = "Action", keywords = "auto best pure 2x grind xmas weekend", run = function() local res = AutoBest.apply(hub, ctx, "pure_2x_grind"); hub:notify("Auto Best", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle") end },
+        { id = "act_auto_best_stealth", title = "Auto Best: Ultra Stealth", subtitle = "Ghost-Step travel, Extreme AFK, and strict stealth", category = "Action", keywords = "auto best ultra stealth ghost afk", run = function() local res = AutoBest.apply(hub, ctx, "ultra_stealth"); hub:notify("Auto Best", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle") end },
         { id = "act_oracle_best", title = "Execute Top Oracle Recommendation", subtitle = "Run highest-leverage Strategy Oracle move", category = "Action", keywords = "oracle best recommend execute strategy", run = function() local recs = Oracle.getRecommendations(TabCommand.getLiveGoalSnapshot(), ctx); if type(recs) == "table" and recs[1] then local okExec, msg = Oracle.execute(recs[1], hub, ctx); hub:notify("Oracle", tostring(msg or (okExec and "Executed" or "Skipped")), 3, okExec and "check" or "alert-triangle") else hub:notify("Oracle", "No actionable recommendation right now", 2, "info") end end },
     }
     pcall(function()
@@ -974,6 +979,14 @@ local function startLiveRefreshLoop(ctx)
                 KillLogService.setUiActive(mainVisible and activeTab == "Survival")
                 local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
                 local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
+                local anyFloatVisible = (Config.get("ui_mini_hud") == true)
+                    or (Config.get("ui_tactical_radar") == true)
+                    or (Config.get("ui_ar_beacons") == true)
+                    or (Config.get("perf_extreme_afk") == true)
+                    or (afkVisible == true)
+                if not mainVisible and not anyFloatVisible then
+                    return
+                end
                 if mainVisible or miniVisible or afkVisible then
                     if not mainVisible then
                         if afkVisible and (t0 - lastAfkAt) >= 2.0 then

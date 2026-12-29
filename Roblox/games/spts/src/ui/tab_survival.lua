@@ -41,21 +41,43 @@ local function buildStealthBootSubTab(ctx, box)
         end
     end)
     Theme.addToggle(box, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
+    local ghostDepRef = nil
+    local function isGhostTravelMode(val)
+        local mode = tostring(val or Config.get("surv_travel_mode") or "")
+        return mode == "Ghost-Step (Safe)" or mode == "Hybrid (Fast Short / Ghost Long)"
+    end
     local travelModeDd = box:AddDropdown("surv_travel_mode", {
-        Values = { "Ghost-Step (Safe)", "Instant (Fast)" },
+        Values = { "Hybrid (Fast Short / Ghost Long)", "Ghost-Step (Safe)", "Instant (Fast)" },
         Default = Config.get("surv_travel_mode") or "Ghost-Step (Safe)",
         Text = "Travel Mode",
-        Tooltip = "Ghost-Step prioritizes native teleport and fly glide to reduce raw CFrame jumps",
+        Tooltip = "Hybrid uses fast direct hops (<=350 studs) and Ghost-Step for long travel (>350 studs)",
         Callback = function(val)
             Config.set("surv_travel_mode", tostring(val))
+            if ghostDepRef and type(ghostDepRef.Update) == "function" then
+                pcall(ghostDepRef.Update, ghostDepRef)
+            end
         end,
     })
     local ghostDep = hub:addDependencyBox(box)
+    ghostDepRef = ghostDep
     Theme.addToggle(ghostDep, "surv_native_skill_tp", "Native Skill_Teleport Movement", "Route mid/long travel through SPTS Skill_Teleport remote when ready, with CFrame fallback")
     Theme.addToggle(ghostDep, "surv_ghost_temp_unequip_weight", "Ghost Unequip Weight", "Temporarily unequip leg weights during Ghost-Step travel")
     Theme.addToggle(ghostDep, "surv_ghost_fly_glide", "Ghost Fly Glide", "Use fly glide on eligible mid-range Ghost-Step legs")
     Theme.addToggle(ghostDep, "surv_ghost_comet_sleigh", "Ghost CometSleigh Cruiser", "Use owned CometSleigh for eligible non-emergency Ghost-Step travel within ServerSpeedTolerance")
-    Theme.bindDependency(hub, ghostDep, { { travelModeDd or "surv_travel_mode", "Ghost-Step (Safe)" } })
+    if ghostDep and ghostDep ~= box then
+        ghostDep.Update = function(self)
+            local show = isGhostTravelMode()
+            if self.Holder then
+                self.Holder.Visible = show
+            end
+            if type(self.Resize) == "function" then
+                pcall(self.Resize, self)
+            end
+        end
+        pcall(ghostDep.Update, ghostDep)
+    else
+        Theme.bindDependency(hub, ghostDep, { { travelModeDd or "surv_travel_mode", "Ghost-Step (Safe)" } })
+    end
     Theme.addToggle(box, "surv_auto_guard_squad", "Auto-Guard Squadmate (Mission 2)", "Automatically guard a nearby squadmate to advance Guardian Mission 2")
     Theme.addToggle(box, "surv_auto_power_sense", "Auto PowerSense Intel", "Automatically activate PowerSense once unlocked and feed intel into RadarService")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")

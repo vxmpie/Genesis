@@ -4,6 +4,7 @@ local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
+local AutoBest = require("services/auto_best")
 local CombatService = require("services/combat_service")
 local GearService = require("services/gear_service")
 local PerfService = require("services/perf_service")
@@ -145,6 +146,12 @@ local function resolveDecisionTraceBase()
             local snipe = TrainService.getActiveBreakpointSnipe()
             if type(snipe) == "table" and snipe.stat then
                 return string.format("Breakpoint Snipe: %s -> %s", tostring(snipe.stat), tostring(snipe.label or (snipe.stat .. " Next Tier")))
+            end
+        end
+        if type(TrainService.getActiveLagCatchup) == "function" then
+            local catch = TrainService.getActiveLagCatchup()
+            if type(catch) == "table" and catch.stat then
+                return string.format("Lag Catch-Up: %s -> %s (x%.0f)", tostring(catch.stat), tostring(catch.label or (catch.stat .. " Next Tier")), tonumber(catch.jumpMult) or 1)
             end
         end
         if State.activeTrainReason == "zone_push" then
@@ -1300,6 +1307,20 @@ local function buildHeroAndControls(ctx, tab)
     updateKpiGrid(ctx, initSnap)
 
     local ctrlBox = hub:addLeftGroupbox(tab, "Quick Controls", "sliders")
+    ctrlBox:AddButton({
+        Text = "Auto Best Setting",
+        Tooltip = "Apply adaptive optimal profile (keeps Dumbbell+Blitz sync during X2 events)",
+        Func = function()
+            local res = AutoBest.apply(hub, ctx, "auto_optimal")
+            if ctx and ctx.cmdPresetGrid and type(ctx.cmdPresetGrid.setActive) == "function" then
+                ctx.cmdPresetGrid:setActive("auto_best")
+            end
+            if ctx and ctx.cmdSpecialPresetGrid and type(ctx.cmdSpecialPresetGrid.setActive) == "function" then
+                ctx.cmdSpecialPresetGrid:setActive(nil)
+            end
+            hub:notify("Auto Best Setting", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle")
+        end,
+    })
     hub:addSectionHeader(ctrlBox, "MASTER LOOPS")
     local pauseTog = Theme.addToggle(ctrlBox, "pause_all", "Pause All", "Pause all training, combat, quest, and upgrade loops", function(val)
         State.setPaused(val == true or State.updateGuardPaused == true)
@@ -1724,6 +1745,21 @@ local function detectActiveBasePreset()
 end
 
 function TabCommand.applyPreset(hub, ctx, presetId)
+    if presetId == "auto_best" then
+        local res = AutoBest.apply(hub, ctx, "auto_optimal")
+        if ctx then
+            if ctx.cmdPresetGrid and type(ctx.cmdPresetGrid.setActive) == "function" then
+                ctx.cmdPresetGrid:setActive("auto_best")
+            end
+            if ctx.cmdSpecialPresetGrid and type(ctx.cmdSpecialPresetGrid.setActive) == "function" then
+                ctx.cmdSpecialPresetGrid:setActive(nil)
+            end
+        end
+        if hub and type(hub.notify) == "function" then
+            hub:notify("Auto Best Setting", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle")
+        end
+        return res.ok == true
+    end
     local def = PRESET_PATCHES[presetId]
     if not def then
         return false
@@ -1755,6 +1791,7 @@ local function buildPresetSwitcher(ctx, tab)
     local isCore = (activeBase == "best_afk_farm" or activeBase == "quest_pilot" or activeBase == "shard_blitz" or activeBase == "bt_death")
     hub:addSectionHeader(presetBox, "CORE FARM MODES")
     local corePresets = {
+        { id = "auto_best", label = "Auto Best", accent = "active", onClick = function() TabCommand.applyPreset(hub, ctx, "auto_best") end },
         { id = "best_afk_farm", label = "Best AFK Farm", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "best_afk_farm") end },
         { id = "quest_pilot", label = "Quest Pilot", accent = "active", onClick = function() TabCommand.applyPreset(hub, ctx, "quest_pilot") end },
         { id = "shard_blitz", label = "Shard Blitz", accent = "blitz", onClick = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },

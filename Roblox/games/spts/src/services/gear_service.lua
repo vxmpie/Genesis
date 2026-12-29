@@ -26,6 +26,10 @@ local lastEquippedPresence = nil
 local lastSmartSwapAt = 0
 local lastSmartContext = "Idle"
 local lastSmartEquipped = {}
+local lastSmartScanSeq = -1
+local lastSmartScanContext = nil
+local lastSmartScanAt = 0
+local SMART_SCAN_REFRESH_SEC = 15.0
 local VERIFIED_SMART_SLOTS = { "Helmet", "Body", "Shoulder", "Hand", "Leg", "Wing" }
 local VERIFIED_SMART_SLOT_SET = {
     Helmet = true,
@@ -876,6 +880,15 @@ local function stepSmartLoadout(now)
     if (now - lastSmartSwapAt) < SMART_SWAP_DEBOUNCE_SEC then
         return false
     end
+    local context = resolveSmartLoadoutContext()
+    lastSmartContext = context
+    if lastSmartScanSeq == lastInvDeltaSeq
+        and lastSmartScanContext == context
+        and lastSmartScanAt > 0
+        and (now - lastSmartScanAt) < SMART_SCAN_REFRESH_SEC
+    then
+        return false
+    end
     local data = State.getClientData()
     local itemCfg = Registry.getItemConfig()
     local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
@@ -883,9 +896,9 @@ local function stepSmartLoadout(now)
     if not items or not cfgItems or next(cfgItems) == nil then
         return false
     end
-
-    local context = resolveSmartLoadoutContext()
-    lastSmartContext = context
+    lastSmartScanSeq = lastInvDeltaSeq
+    lastSmartScanContext = context
+    lastSmartScanAt = now
     local currentBySlot = getEquippedNonAuraBySlot(data, cfgItems)
     local bestBySlot = {}
     for itemId, rawQty in pairs(items) do
@@ -1177,6 +1190,9 @@ function GearService.destroy()
     lastSmartSwapAt = 0
     lastSmartContext = "Idle"
     lastSmartEquipped = {}
+    lastSmartScanSeq = -1
+    lastSmartScanContext = nil
+    lastSmartScanAt = 0
 end
 
 return GearService

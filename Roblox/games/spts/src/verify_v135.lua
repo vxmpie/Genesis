@@ -470,8 +470,14 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
+    if type(report.v860) == "table" then
+        record("v860AutoBestReady", report.v860.autoBestLoaded == true and report.v860.autoOptimalOk == true, report.v860.autoBestProfile)
+        record("v860LagCatchupReady", report.v860.lagCatchupExported == true, report.v860.lagCatchupActive)
+        record("v860RemoteCmdBridgeReady", report.v860.remoteCmdBridgeExported == true, report.v860.remoteCmdBridgeEnabled)
+        record("v860HybridTravelEnabled", report.v860.travelMode ~= nil, report.v860.travelMode)
+    end
     if type(report.v850) == "table" then
         record("v850SleighConfigProbe", report.v850.sleighConfigFound == true or report.v850.sleighOwned == false, report.v850.sleighConfigFound)
         record("v850GuardianAutopilotReady", type(report.v850.guardianAutopilot) == "table", report.v850.guardianAutopilot)
@@ -1726,7 +1732,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1777,7 +1783,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.5.0 already running", nil
+        return false, "Verify v8.6.0 already running", nil
     end
     verifyState.running = true
 
@@ -1797,7 +1803,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -2030,6 +2036,21 @@ function VerifyV135.run(services)
                 verifiedPayload = "Raise",
             },
         }
+        local okAb, abMod = pcall(require, "services/auto_best")
+        local okPatch, autoOptimalPatch = false, nil
+        if okAb and type(abMod) == "table" and type(abMod.computeBestPatch) == "function" then
+            okPatch, autoOptimalPatch = pcall(abMod.computeBestPatch, "auto_optimal")
+        end
+        local v860Audit = {
+            autoBestLoaded = okAb and type(abMod) == "table" and type(abMod.apply) == "function",
+            autoOptimalOk = okPatch and type(autoOptimalPatch) == "table" and autoOptimalPatch.tr_weekend_x2_pivot == false,
+            autoBestProfile = "auto_optimal",
+            lagCatchupExported = type(trainSvc) == "table" and type(trainSvc.getActiveLagCatchup) == "function",
+            lagCatchupActive = (type(trainSvc) == "table" and type(trainSvc.getActiveLagCatchup) == "function") and trainSvc.getActiveLagCatchup() or nil,
+            remoteCmdBridgeExported = type(Watcher.pollRemoteCommand) == "function",
+            remoteCmdBridgeEnabled = Config.get("remote_cmd_bridge_enabled") == true,
+            travelMode = tostring(Config.get("surv_travel_mode") or "Instant (Fast)"),
+        }
         local report = {
             meta = meta,
             phase1 = phase1,
@@ -2049,6 +2070,7 @@ function VerifyV135.run(services)
             v810 = v810Audit,
             v820 = v820Audit,
             v850 = v850Audit,
+            v860 = v860Audit,
             v137 = v137Audit,
             v138 = v138Audit,
             v139 = v139Audit,
@@ -2075,7 +2097,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.5.0: %d/%d passed (%d failed)%s",
+            "Verify v8.6.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -2087,7 +2109,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.5.0 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.6.0 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end

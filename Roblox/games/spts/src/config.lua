@@ -46,6 +46,10 @@ local DEFAULTS = {
     tr_zone_push_min_pct = 80,
     tr_auto_snipe_breakpoint = true,
     tr_auto_snipe_min_pct = 90,
+    tr_auto_catchup_lag_stat = true,
+    tr_catchup_lag_ratio = 500,
+    tr_catchup_min_jump = 20,
+    tr_catchup_max_eta_min = 720,
     tr_weekend_x2_pivot = false,
 
     -- --- Respawn & Anti-PvP ---
@@ -257,6 +261,7 @@ local DEFAULTS = {
     wh_stall_drop_pct = 60,
     wh_stall_min_sec = 300,
     wh_auto_recover = true,
+    remote_cmd_bridge_enabled = true,
     ui_expert_mode = false,
     pause_all = false,
     ui_mini_hud = true,

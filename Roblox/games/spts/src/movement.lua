@@ -531,7 +531,9 @@ function Movement.tpTo(targetCFrame, opts)
         return true
     end
 
-    local useGhostStep = Config.get("surv_travel_mode") ~= "Instant (Fast)"
+    local travelMode = tostring(Config.get("surv_travel_mode") or "Instant (Fast)")
+    local isHybridTravel = (travelMode == "Hybrid (Fast Short / Ghost Long)")
+    local useGhostStep = (travelMode == "Ghost-Step (Safe)" or (isHybridTravel and dist > 350))
         and Config.get("surv_native_skill_tp") == true
         and (type(opts) ~= "table" or opts.allowNativeSkillTp ~= false)
     local nonBlocking = type(opts) == "table" and opts.nonBlocking == true

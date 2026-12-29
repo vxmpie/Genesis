@@ -8,6 +8,7 @@ local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
+local AutoBest = require("services/auto_best")
 local CombatService = require("services/combat_service")
 local DodgeService = require("services/dodge_service")
 local GearService = require("services/gear_service")
@@ -122,7 +123,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.5.0 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.6.0 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -137,6 +138,117 @@ task.spawn(function()
         pcall(TrainService.syncOptimalGameSettingsIfNeeded)
     end
 end)
+
+local function syncPatchToUi(patch)
+    local hub = UI.hub
+    local ctx = UI.ctx
+    if type(hub) ~= "table" then
+        return
+    end
+    local prevSup = type(ctx) == "table" and ctx.suppressDynamicCallback or false
+    if type(ctx) == "table" then
+        ctx.suppressDynamicCallback = true
+    end
+    pcall(function()
+        for k, v in pairs(patch) do
+            if type(v) == "boolean" then
+                local tog = hub.Toggles and hub.Toggles[k]
+                if tog and type(tog.SetValue) == "function" then
+                    pcall(tog.SetValue, tog, v)
+                end
+            elseif type(v) == "string" or type(v) == "number" then
+                local opt = hub.Options and hub.Options[k]
+                if opt and type(opt.SetValue) == "function" then
+                    pcall(opt.SetValue, opt, v)
+                end
+            end
+        end
+        if hub.Toggles then
+            if patch.tr_enabled ~= nil and hub.Toggles.dash_tr_enabled and type(hub.Toggles.dash_tr_enabled.SetValue) == "function" then
+                pcall(hub.Toggles.dash_tr_enabled.SetValue, hub.Toggles.dash_tr_enabled, patch.tr_enabled == true)
+            end
+            if patch.cb_enabled ~= nil and hub.Toggles.dash_cb_enabled and type(hub.Toggles.dash_cb_enabled.SetValue) == "function" then
+                pcall(hub.Toggles.dash_cb_enabled.SetValue, hub.Toggles.dash_cb_enabled, patch.cb_enabled == true)
+            end
+        end
+    end)
+    if type(ctx) == "table" then
+        ctx.suppressDynamicCallback = prevSup == true
+    end
+end
+
+local REMOTE_SET_MODE_PATCHES = {
+    blitz = { tr_enabled = false, cb_enabled = true, cb_zone_mode = "Shard Blitz (All Safe)", cb_prioritize_mob_over_train = true },
+    train_fs = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "FS" },
+    train_bt = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "BT" },
+    train_pp = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "PP" },
+    quest_auto = { tr_enabled = true, cb_enabled = false, tr_mode = "Quest Priority Auto" },
+}
+
+local function handleRemoteCommand(action, args)
+    local a = type(args) == "table" and args or {}
+    if action == "auto_best" then
+        local profile = (type(a.profile) == "string" and #a.profile > 0) and a.profile or "auto_optimal"
+        local res = AutoBest.apply(UI.hub, UI.ctx, profile)
+        return res.ok == true, tostring(res.summary or res.error or "auto_best")
+    elseif action == "set_mode" then
+        local modeKey = tostring(a.mode or "")
+        local patch = REMOTE_SET_MODE_PATCHES[modeKey]
+        if not patch then
+            return false, "invalid_mode:" .. modeKey
+        end
+        for k, v in pairs(patch) do
+            Config.set(k, v)
+        end
+        syncPatchToUi(patch)
+        Config.flushIfDirty(true)
+        return true, "mode=" .. modeKey
+    elseif action == "toggle_pause" then
+        local nextVal = (type(a.paused) == "boolean") and a.paused or (not (Config.get("pause_all") == true))
+        Config.set("pause_all", nextVal)
+        State.setPaused(nextVal or State.updateGuardPaused == true)
+        syncPatchToUi({ pause_all = nextVal })
+        Config.flushIfDirty(true)
+        return true, "paused=" .. tostring(nextVal)
+    elseif action == "toggle_extreme_afk" then
+        local nextVal = (type(a.enabled) == "boolean") and a.enabled or (not (Config.get("perf_extreme_afk") == true))
+        Config.set("perf_extreme_afk", nextVal)
+        PerfService.applyExtremeAfk(nextVal)
+        syncPatchToUi({ perf_extreme_afk = nextVal })
+        Config.flushIfDirty(true)
+        return true, "extreme_afk=" .. tostring(nextVal)
+    elseif action == "toggle_3d" then
+        local nextVal = (type(a.disabled) == "boolean") and a.disabled or (not (Config.get("perf_3d_disabled") == true))
+        Config.set("perf_3d_disabled", nextVal)
+        PerfService.set3dRenderDisabled(nextVal)
+        syncPatchToUi({ perf_3d_disabled = nextVal })
+        if UI.ctx and UI.ctx.afkOverlay and type(UI.ctx.afkOverlay.setVisible) == "function" then
+            pcall(UI.ctx.afkOverlay.setVisible, UI.ctx.afkOverlay, nextVal == true)
+        end
+        Config.flushIfDirty(true)
+        return true, "3d_disabled=" .. tostring(nextVal)
+    elseif action == "run_selftest" then
+        local okSt, summary = Watcher.runSelfTest({
+            State = State,
+            Registry = Registry,
+            Config = Config,
+            TrainService = TrainService,
+            CombatService = CombatService,
+            RepService = RepService,
+            QuestService = QuestService,
+            UpgradeService = UpgradeService,
+            GearService = GearService,
+            KillLogService = KillLogService,
+            RadarService = RadarService,
+            PerfService = PerfService,
+            getChromeDiagnostics = (UI.hub and type(UI.hub.getChromeDiagnostics) == "function") and function()
+                return UI.hub:getChromeDiagnostics()
+            end or nil,
+        })
+        return okSt == true, tostring(summary or "selftest_done")
+    end
+    return false, "action_not_allowlisted:" .. tostring(action)
+end
 
 local function profileCall(bucket, fn)
     local t0 = os.clock()
@@ -172,6 +284,9 @@ task.spawn(function()
             State.sampleRollingStats(false)
         end)
         profileCall("rate_watchdog", Watcher.stepRateWatchdog)
+        profileCall("remote_cmd", function()
+            Watcher.pollRemoteCommand(handleRemoteCommand)
+        end)
         profileCall("watcher_dump", Watcher.stepAutoDump)
         profileCall("config_flush", function()
             Config.flushIfDirty(false)

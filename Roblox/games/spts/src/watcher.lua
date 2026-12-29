@@ -17,7 +17,15 @@ local DIAG_DIR = "GenesisHub/diagnostics"
 local DIAG_PATH = "GenesisHub/diagnostics/spts_diag.json"
 local SELFTEST_PATH = "GenesisHub/diagnostics/spts_selftest.json"
 local DEATH_REPORT_PATH = "GenesisHub/diagnostics/last_death.json"
+local GROWTH_LEDGER_PATH = "GenesisHub/diagnostics/spts_growth_history.json"
+local REMOTE_CMD_PATH = "GenesisHub/diagnostics/spts_cmd.json"
+local REMOTE_CMD_ACK_PATH = "GenesisHub/diagnostics/spts_cmd_ack.json"
 local AUTO_DUMP_INTERVAL = 30
+local GROWTH_SAMPLE_INTERVAL = 1800
+local GROWTH_SETTLE_DELAY = 60
+local MAX_GROWTH_ENTRIES = 336
+local REMOTE_CMD_POLL_INTERVAL = 2.0
+local REMOTE_CMD_MAX_AGE_SEC = 300
 local MAX_ACTIONS = 40
 local MAX_HIGH_SIGNAL = 30
 local FPS_SLOTS = 60
@@ -49,6 +57,15 @@ local deathForensicsState = {
 local trendState = {
     lastSampleAt = 0,
     entries = {},
+}
+local growthLedgerState = {
+    loaded = false,
+    lastSampleAt = 0,
+    entries = {},
+}
+local remoteCmdState = {
+    lastPollAt = 0,
+    lastProcessedCmdId = nil,
 }
 
 local rateWatchdog = {
@@ -830,6 +847,7 @@ function Watcher.dumpNow()
     local remotesPerMin = math.floor(((State.remoteCount or 0) / elapsedMin) * 10) / 10
     local btRetreat = nil
     local btLadder = nil
+    local lagCatchup = nil
     local okTs, ts = pcall(require, "services/train_service")
     if okTs and type(ts) == "table" then
         if type(ts.getBtRetreatState) == "function" then
@@ -842,6 +860,12 @@ function Watcher.dumpNow()
             local okLad, lad = pcall(ts.getBtLadderTelemetry)
             if okLad then
                 btLadder = lad
+            end
+        end
+        if type(ts.getActiveLagCatchup) == "function" then
+            local okLc, lc = pcall(ts.getActiveLagCatchup)
+            if okLc then
+                lagCatchup = lc
             end
         end
     end
@@ -933,7 +957,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.5.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -982,6 +1006,7 @@ function Watcher.dumpNow()
         remotesPerMin = remotesPerMin,
         btRetreat = btRetreat,
         btLadder = btLadder,
+        lagCatchup = lagCatchup,
         rateHealth = Watcher.getRateHealth(),
         presenceAura = presenceAura,
         tokenRoi = tokenRoi,
@@ -1095,8 +1120,147 @@ function Watcher.getTrendHistory()
     return copy
 end
 
+local function writeJsonAtomic(path, tbl)
+    if type(writefile) ~= "function" then
+        return false, "writefile unavailable"
+    end
+    ensureDirs()
+    local okEnc, json = pcall(function()
+        return HttpService:JSONEncode(tbl)
+    end)
+    if not okEnc or type(json) ~= "string" then
+        return false, "JSONEncode failed"
+    end
+    local tmpPath = path .. ".tmp"
+    local okTmp = pcall(writefile, tmpPath, json)
+    local okWrite, err = pcall(writefile, path, json)
+    if okTmp and type(delfile) == "function" then
+        pcall(delfile, tmpPath)
+    end
+    if okWrite then
+        return true, path
+    end
+    return false, tostring(err)
+end
+
+local function loadGrowthLedgerOnce()
+    if growthLedgerState.loaded then
+        return
+    end
+    growthLedgerState.loaded = true
+    growthLedgerState.entries = {}
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return
+    end
+    local okEx, exists = pcall(isfile, GROWTH_LEDGER_PATH)
+    if not okEx or not exists then
+        return
+    end
+    local okRead, raw = pcall(readfile, GROWTH_LEDGER_PATH)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then
+        return
+    end
+    local okDec, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if okDec and type(decoded) == "table" then
+        growthLedgerState.entries = decoded
+    end
+end
+
+local function sampleGrowthLedger()
+    local now = os.clock()
+    local uptimeSec = math.max(0, now - (State.startedAt or now))
+    if growthLedgerState.lastSampleAt == 0 then
+        if uptimeSec < GROWTH_SETTLE_DELAY then
+            return
+        end
+    elseif (now - growthLedgerState.lastSampleAt) < GROWTH_SAMPLE_INTERVAL then
+        return
+    end
+    growthLedgerState.lastSampleAt = now
+    loadGrowthLedgerOnce()
+    local stats = State.getAllStats() or {}
+    local entry = {
+        ts = os.date("%Y-%m-%d %H:%M:%S"),
+        epoch = os.time(),
+        fs = tonumber(stats.FS) or 0,
+        bt = tonumber(stats.BT) or 0,
+        pp = tonumber(stats.PP) or 0,
+        tp = tonumber(stats.TP) or 0,
+        tokens = tonumber(stats.Tokens) or 0,
+        shards = tonumber(stats.Shards) or 0,
+        kills = tonumber(State.mobKills) or 0,
+        rank = tostring(stats.Rank or State.getRankName() or "Unknown"),
+    }
+    table.insert(growthLedgerState.entries, entry)
+    while #growthLedgerState.entries > MAX_GROWTH_ENTRIES do
+        table.remove(growthLedgerState.entries, 1)
+    end
+    writeJsonAtomic(GROWTH_LEDGER_PATH, growthLedgerState.entries)
+end
+
+function Watcher.pollRemoteCommand(handler)
+    if Config.get("remote_cmd_bridge_enabled") ~= true then
+        return false
+    end
+    if type(handler) ~= "function" then
+        return false
+    end
+    local now = os.clock()
+    if (now - remoteCmdState.lastPollAt) < REMOTE_CMD_POLL_INTERVAL then
+        return false
+    end
+    remoteCmdState.lastPollAt = now
+    if type(isfile) ~= "function" or type(readfile) ~= "function" or type(writefile) ~= "function" then
+        return false
+    end
+    local okEx, exists = pcall(isfile, REMOTE_CMD_PATH)
+    if not okEx or not exists then
+        return false
+    end
+    local okRead, raw = pcall(readfile, REMOTE_CMD_PATH)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then
+        return false
+    end
+    local okDec, cmd = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not okDec or type(cmd) ~= "table" then
+        return false
+    end
+    local cmdId = cmd.id
+    local action = cmd.action
+    if type(cmdId) ~= "string" or #cmdId == 0 or type(action) ~= "string" or #action == 0 then
+        return false
+    end
+    if cmdId == remoteCmdState.lastProcessedCmdId then
+        return false
+    end
+    local issuedAt = tonumber(cmd.issuedAt)
+    if issuedAt and (os.time() - issuedAt) > REMOTE_CMD_MAX_AGE_SEC then
+        remoteCmdState.lastProcessedCmdId = cmdId
+        return false
+    end
+    remoteCmdState.lastProcessedCmdId = cmdId
+    local args = type(cmd.args) == "table" and cmd.args or {}
+    local okCall, okRes, detail = pcall(handler, action, args, cmd)
+    local ackOk = okCall and (okRes == true)
+    local ackDetail = okCall and tostring(detail or "") or tostring(okRes or "handler_error")
+    writeJsonAtomic(REMOTE_CMD_ACK_PATH, {
+        id = cmdId,
+        action = action,
+        ok = ackOk,
+        detail = ackDetail,
+        processedAt = os.time(),
+    })
+    Watcher.recordAction("REMOTE_CMD", string.format("%s [%s] %s", action, ackOk and "OK" or "FAIL", ackDetail))
+    return ackOk, ackDetail
+end
+
 function Watcher.stepAutoDump()
     sampleTrendHistory()
+    sampleGrowthLedger()
     if (not autoDumpInFlight) and (os.clock() - lastDumpAt) >= AUTO_DUMP_INTERVAL then
         autoDumpInFlight = true
         task.spawn(function()
@@ -1427,7 +1591,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.4.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.0",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
@@ -1468,6 +1632,9 @@ function Watcher.destroy()
     deathForensicsState.lastDodgeReason = "None"
     trendState.lastSampleAt = 0
     trendState.entries = {}
+    growthLedgerState.loaded = false
+    growthLedgerState.lastSampleAt = 0
+    remoteCmdState.lastPollAt = 0
     perfMetaProvider = nil
     recoveryHandlers = nil
     rateWatchdog.peakWindow = {}
