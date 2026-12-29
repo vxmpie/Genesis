@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v8.3.0",
-    commit = "88061d3",
-    builtAt = "2026-12-29 09:40",
+    commit = "f57942a",
+    builtAt = "2026-12-29 10:22",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "f57942a", date = "2026-12-29", message = "feat(spts): Phase 5A v8.3.0 Tactical Flight Deck widgets, drawer, and telemetry" },
+        { hash = "61b66b1", date = "2026-12-29", message = "chore(spts): rebuild main.lua v8.3.0 at 88061d3" },
         { hash = "88061d3", date = "2026-12-29", message = "feat(spts): Phase 5A v8.3.0 Obsidian Sovereign 2.0 dashboard and widgets" },
         { hash = "f4b2fd1", date = "2026-12-29", message = "build(spts): rebuild main.lua for v8.2.5 (601d2c9)" },
         { hash = "601d2c9", date = "2026-12-29", message = "fix(spts): v8.2.5 Phase 4 NPC locks, TimeCoin handshake, KillLog UI and telemetry" },
         { hash = "0141a59", date = "2026-12-29", message = "build(spts): rebuild main.lua for v8.2.4 (f530397)" },
         { hash = "f530397", date = "2026-12-29", message = "fix(spts): v8.2.4 cold periodic ETA, dumbbell chain guard & self-tp block" },
         { hash = "b583d33", date = "2026-12-29", message = "build(spts): rebuild main.lua for v8.2.3 (b93382c)" },
-        { hash = "b93382c", date = "2026-12-29", message = "feat(spts): v8.2.3 Phase 3 ETA filter, Rep safety, FrostWraith, BT ladder & ROI fixes" },
-        { hash = "977fbdb", date = "2026-12-29", message = "build(spts): rebuild v8.2.2 main.lua bundle (84cac42)" },
     },
 }
 end
@@ -2577,7 +2577,7 @@ local function buildStatusChips(box, opts)
     opts = type(opts) == "table" and opts or {}
     local maxChips = math.clamp(math.floor(sanitizeFiniteNumber(opts.maxChips, 6)), 1, 18)
     local columns = math.clamp(math.floor(sanitizeFiniteNumber(opts.columns, 3)), 1, 6)
-    local chipHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.chipHeight, 22)), 18, 36)
+    local chipHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.chipHeight, 24)), 18, 36)
     local gapPx = math.clamp(math.floor(sanitizeFiniteNumber(opts.gap, 4)), 2, 10)
     local container = resolveGroupContainer(box)
     if not container then
@@ -2624,6 +2624,8 @@ local function buildStatusChips(box, opts)
 
     local rowFrames = table.create(initRows)
     local chips = table.create(maxChips)
+    local chipCallbacks = table.create(maxChips)
+    local conns = {}
     local boldFont = Font.fromEnum(Enum.Font.GothamBold)
     local colGap = gapPx
     local colFrac = 1 / columns
@@ -2642,13 +2644,21 @@ local function buildStatusChips(box, opts)
         for c = 1, columns do
             local idx = ((r - 1) * columns) + c
             if idx <= maxChips then
-                local pill = Instance.new("Frame")
+                local pill = Instance.new("TextButton")
                 pill.Name = "Chip_" .. tostring(idx)
                 pill.Size = UDim2.new(colFrac, -padRight, 1, 0)
                 pill.Position = UDim2.new((c - 1) * colFrac, (c - 1) * (colGap - padRight), 0, 0)
                 pill.BackgroundColor3 = Color3.fromHex("0E1017")
                 pill.BorderSizePixel = 0
+                pill.AutoButtonColor = false
                 pill.ClipsDescendants = true
+                pill.FontFace = boldFont
+                pill.TextSize = 9
+                pill.TextColor3 = Color3.fromHex("94A3B8")
+                pill.TextXAlignment = Enum.TextXAlignment.Center
+                pill.TextTruncate = Enum.TextTruncate.AtEnd
+                pill.TextWrapped = false
+                pill.Text = "--"
                 pill.Visible = true
                 pill.Parent = row
 
@@ -2662,20 +2672,28 @@ local function buildStatusChips(box, opts)
                 stroke.Transparency = 0.25
                 stroke.Parent = pill
 
-                local lbl = Instance.new("TextLabel")
-                lbl.Size = UDim2.new(1, -8, 1, 0)
-                lbl.Position = UDim2.fromOffset(4, 0)
-                lbl.BackgroundTransparency = 1
-                lbl.FontFace = boldFont
-                lbl.TextSize = 9
-                lbl.TextColor3 = Color3.fromHex("94A3B8")
-                lbl.TextXAlignment = Enum.TextXAlignment.Center
-                lbl.TextTruncate = Enum.TextTruncate.AtEnd
-                lbl.TextWrapped = false
-                lbl.Text = "--"
-                lbl.Parent = pill
+                local pad = Instance.new("UIPadding")
+                pad.PaddingLeft = UDim.new(0, 4)
+                pad.PaddingRight = UDim.new(0, 4)
+                pad.Parent = pill
 
-                chips[idx] = { frame = pill, stroke = stroke, label = lbl }
+                table.insert(conns, pill.MouseEnter:Connect(function()
+                    if type(chipCallbacks[idx]) == "function" then
+                        pill.BackgroundColor3 = Color3.fromHex("1A1D27")
+                    end
+                end))
+                table.insert(conns, pill.MouseLeave:Connect(function()
+                    pill.BackgroundColor3 = Color3.fromHex("0E1017")
+                end))
+                table.insert(conns, pill.MouseButton1Click:Connect(function()
+                    elevateIdentity()
+                    local cb = chipCallbacks[idx]
+                    if type(cb) == "function" then
+                        pcall(cb)
+                    end
+                end))
+
+                chips[idx] = { frame = pill, stroke = stroke }
             end
         end
     end
@@ -2692,8 +2710,10 @@ local function buildStatusChips(box, opts)
             local item = list[i]
             if type(item) == "table" then
                 visCount = visCount + 1
+                chipCallbacks[i] = item.onTap
                 sigParts[i] = tostring(item.label or "") .. "|" .. tostring(item.value or "") .. "|" .. tostring(item.color or "")
             else
+                chipCallbacks[i] = nil
                 sigParts[i] = ""
             end
         end
@@ -2711,8 +2731,8 @@ local function buildStatusChips(box, opts)
                     local lab = string.upper(tostring(item.label or ""))
                     local val = tostring(item.value or "")
                     local col = resolveSemanticColor(item.color or "muted", "94A3B8")
-                    slot.label.Text = (val ~= "") and (lab .. ": " .. val) or lab
-                    slot.label.TextColor3 = col
+                    slot.frame.Text = (val ~= "") and (lab .. ": " .. val) or lab
+                    slot.frame.TextColor3 = col
                     slot.stroke.Color = col
                     slot.stroke.Transparency = (item.color == nil or item.color == "muted" or item.color == "idle") and 0.45 or 0.25
                     slot.frame.Visible = true
@@ -2733,6 +2753,13 @@ local function buildStatusChips(box, opts)
         end)
     end
     function ctrl:destroy()
+        for _, conn in ipairs(conns) do
+            pcall(function()
+                conn:Disconnect()
+            end)
+        end
+        conns = {}
+        chipCallbacks = {}
         elevateIdentity()
         pcall(function()
             if root and root.Parent then
@@ -2747,7 +2774,7 @@ end
 local function buildMetricTable(box, opts)
     opts = type(opts) == "table" and opts or {}
     local maxRows = math.clamp(math.floor(sanitizeFiniteNumber(opts.maxRows, 6)), 1, 20)
-    local rowHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.rowHeight, 28)), 20, 48)
+    local rowHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.rowHeight, 30)), 20, 48)
     local showBars = opts.showBars ~= false
     local container = resolveGroupContainer(box)
     if not container then
@@ -2800,8 +2827,8 @@ local function buildMetricTable(box, opts)
     stroke.Parent = root
 
     local pad = Instance.new("UIPadding")
-    pad.PaddingLeft = UDim.new(0, 7)
-    pad.PaddingRight = UDim.new(0, 7)
+    pad.PaddingLeft = UDim.new(0, 6)
+    pad.PaddingRight = UDim.new(0, 6)
     pad.PaddingTop = UDim.new(0, 3)
     pad.PaddingBottom = UDim.new(0, 3)
     pad.Parent = root
@@ -2815,17 +2842,31 @@ local function buildMetricTable(box, opts)
     local medFont = Font.fromEnum(DEFAULT_FONT_ENUM)
     local boldFont = Font.fromEnum(Enum.Font.GothamBold)
     local rowSlots = table.create(maxRows)
+    local rowCallbacks = table.create(maxRows)
+    local conns = {}
 
     for i = 1, maxRows do
-        local row = Instance.new("Frame")
+        local row = Instance.new("TextButton")
         row.Name = "MetricRow_" .. tostring(i)
         row.Size = UDim2.new(1, 0, 0, rowHeight)
+        row.BackgroundColor3 = Color3.fromHex("0E1017")
         row.BackgroundTransparency = 1
         row.BorderSizePixel = 0
+        row.AutoButtonColor = false
+        row.Text = ""
         row.LayoutOrder = i
         row.ClipsDescendants = true
         row.Visible = false
         row.Parent = root
+
+        local activeStripe = Instance.new("Frame")
+        activeStripe.Name = "ActiveStripe"
+        activeStripe.Size = UDim2.new(0, 2, 1, -6)
+        activeStripe.Position = UDim2.fromOffset(0, 3)
+        activeStripe.BackgroundColor3 = resolveSemanticColor("gold", "F5B82E")
+        activeStripe.BorderSizePixel = 0
+        activeStripe.Visible = false
+        activeStripe.Parent = row
 
         local divider = Instance.new("Frame")
         divider.Name = "Divider"
@@ -2837,11 +2878,11 @@ local function buildMetricTable(box, opts)
         divider.Parent = row
 
         local topH = (rowHeight >= 26) and 13 or math.max(12, rowHeight - 4)
-        local topY = (rowHeight >= 26) and 1 or math.floor((rowHeight - topH) / 2)
+        local topY = (rowHeight >= 26) and 2 or math.floor((rowHeight - topH) / 2)
 
         local leftLbl = Instance.new("TextLabel")
-        leftLbl.Size = UDim2.new(0.24, -2, 0, topH)
-        leftLbl.Position = UDim2.fromOffset(0, topY)
+        leftLbl.Size = UDim2.new(0.24, -4, 0, topH)
+        leftLbl.Position = UDim2.fromOffset(5, topY)
         leftLbl.BackgroundTransparency = 1
         leftLbl.FontFace = boldFont
         leftLbl.TextSize = 10
@@ -2853,8 +2894,8 @@ local function buildMetricTable(box, opts)
         leftLbl.Parent = row
 
         local midLbl = Instance.new("TextLabel")
-        midLbl.Size = UDim2.new(0.46, -4, 0, topH)
-        midLbl.Position = UDim2.new(0.24, 2, 0, topY)
+        midLbl.Size = UDim2.new(0.46, -6, 0, topH)
+        midLbl.Position = UDim2.new(0.24, 3, 0, topY)
         midLbl.BackgroundTransparency = 1
         midLbl.FontFace = medFont
         midLbl.TextSize = 10
@@ -2866,7 +2907,7 @@ local function buildMetricTable(box, opts)
         midLbl.Parent = row
 
         local rightLbl = Instance.new("TextLabel")
-        rightLbl.Size = UDim2.new(0.30, 0, 0, topH)
+        rightLbl.Size = UDim2.new(0.30, -2, 0, topH)
         rightLbl.Position = UDim2.new(0.70, 0, 0, topY)
         rightLbl.BackgroundTransparency = 1
         rightLbl.FontFace = medFont
@@ -2879,8 +2920,8 @@ local function buildMetricTable(box, opts)
         rightLbl.Parent = row
 
         local subLbl = Instance.new("TextLabel")
-        subLbl.Size = UDim2.new(1, 0, 0, 10)
-        subLbl.Position = UDim2.fromOffset(0, topY + topH)
+        subLbl.Size = UDim2.new(1, -6, 0, 10)
+        subLbl.Position = UDim2.fromOffset(5, topY + topH)
         subLbl.BackgroundTransparency = 1
         subLbl.FontFace = medFont
         subLbl.TextSize = 9
@@ -2894,8 +2935,8 @@ local function buildMetricTable(box, opts)
 
         local barTrack = Instance.new("Frame")
         barTrack.Name = "BarTrack"
-        barTrack.Size = UDim2.new(1, 0, 0, 3)
-        barTrack.Position = UDim2.new(0, 0, 1, -4)
+        barTrack.Size = UDim2.new(1, -6, 0, 3)
+        barTrack.Position = UDim2.new(0, 5, 1, -4)
         barTrack.BackgroundColor3 = Color3.fromHex("1E2433")
         barTrack.BorderSizePixel = 0
         barTrack.Visible = false
@@ -2916,8 +2957,26 @@ local function buildMetricTable(box, opts)
         fillCorner.CornerRadius = UDim.new(1, 0)
         fillCorner.Parent = barFill
 
+        table.insert(conns, row.MouseEnter:Connect(function()
+            if type(rowCallbacks[i]) == "function" then
+                row.BackgroundColor3 = Color3.fromHex("1A1D27")
+                row.BackgroundTransparency = 0
+            end
+        end))
+        table.insert(conns, row.MouseLeave:Connect(function()
+            row.BackgroundTransparency = 1
+        end))
+        table.insert(conns, row.MouseButton1Click:Connect(function()
+            elevateIdentity()
+            local cb = rowCallbacks[i]
+            if type(cb) == "function" then
+                pcall(cb)
+            end
+        end))
+
         rowSlots[i] = {
             frame = row,
+            stripe = activeStripe,
             divider = divider,
             left = leftLbl,
             mid = midLbl,
@@ -2939,6 +2998,7 @@ local function buildMetricTable(box, opts)
         for i = 1, maxRows do
             local r = list[i]
             if type(r) == "table" then
+                rowCallbacks[i] = r.onTap
                 sigParts[i] = table.concat({
                     tostring(r.left or ""),
                     tostring(r.mid or ""),
@@ -2946,8 +3006,10 @@ local function buildMetricTable(box, opts)
                     tostring(r.sub or ""),
                     tostring(r.pct or ""),
                     tostring(r.color or ""),
+                    r.active == true and "1" or "0",
                 }, "|")
             else
+                rowCallbacks[i] = nil
                 sigParts[i] = ""
             end
         end
@@ -2974,6 +3036,8 @@ local function buildMetricTable(box, opts)
                     local hasSub = (rowHeight >= 26) and subStr ~= ""
                     slot.sub.Text = subStr
                     slot.sub.Visible = hasSub
+                    slot.stripe.Visible = (r.active == true)
+                    slot.stripe.BackgroundColor3 = hasColor and col or resolveSemanticColor("gold", "F5B82E")
                     local rawPct = tonumber(r.pct)
                     local validPct = showBars and type(rawPct) == "number" and rawPct == rawPct and math.abs(rawPct) ~= math.huge
                     if validPct then
@@ -3000,6 +3064,314 @@ local function buildMetricTable(box, opts)
         end)
     end
     function ctrl:destroy()
+        for _, conn in ipairs(conns) do
+            pcall(function()
+                conn:Disconnect()
+            end)
+        end
+        conns = {}
+        rowCallbacks = {}
+        elevateIdentity()
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
+local function buildSegmentedTabs(box, items, opts)
+    opts = type(opts) == "table" and opts or {}
+    local list = type(items) == "table" and items or {}
+    local count = math.clamp(#list, 1, 6)
+    local barHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.height, 24)), 20, 34)
+    local gapPx = math.clamp(math.floor(sanitizeFiniteNumber(opts.gap, 3)), 2, 8)
+    local onSelect = opts.onSelect
+    local activeId = opts.activeId or (type(list[1]) == "table" and list[1].id or nil)
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, "VIEW: " .. tostring(activeId or "--"))
+        local ctrl = {}
+        function ctrl:setActive(id)
+            activeId = id
+            setFallbackLabelText(lbl, "VIEW: " .. tostring(activeId or "--"))
+        end
+        function ctrl:getActive()
+            return activeId
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    elevateIdentity()
+    local root = Instance.new("Frame")
+    root.Name = "GenesisSegmentedTabs"
+    root.Size = UDim2.new(1, 0, 0, barHeight)
+    root.BackgroundColor3 = Color3.fromHex("0E1017")
+    root.BorderSizePixel = 0
+    root.ClipsDescendants = true
+    root.Parent = container
+
+    local rc = Instance.new("UICorner")
+    rc.CornerRadius = UDim.new(0, 5)
+    rc.Parent = root
+
+    local rs = Instance.new("UIStroke")
+    rs.Color = Color3.fromHex("222633")
+    rs.Thickness = 1
+    rs.Parent = root
+
+    local rPad = Instance.new("UIPadding")
+    rPad.PaddingLeft = UDim.new(0, 2)
+    rPad.PaddingRight = UDim.new(0, 2)
+    rPad.PaddingTop = UDim.new(0, 2)
+    rPad.PaddingBottom = UDim.new(0, 2)
+    rPad.Parent = root
+
+    local slots = table.create(count)
+    local conns = {}
+    local boldFont = Font.fromEnum(Enum.Font.GothamBold)
+    local frac = 1 / count
+    local padRight = math.floor(((count - 1) * gapPx) / count)
+
+    local function paintActive()
+        local gold = resolveSemanticColor("gold", "F5B82E")
+        for i = 1, count do
+            local slot = slots[i]
+            local isAct = (slot.id == activeId)
+            slot.btn.BackgroundColor3 = isAct and Color3.fromHex("1C2232") or Color3.fromHex("0E1017")
+            slot.btn.BackgroundTransparency = isAct and 0 or 1
+            slot.btn.TextColor3 = isAct and gold or Color3.fromHex("94A3B8")
+            slot.stroke.Color = isAct and gold or Color3.fromHex("252B3B")
+            slot.stroke.Transparency = isAct and 0.15 or 1
+        end
+    end
+
+    for i = 1, count do
+        local spec = type(list[i]) == "table" and list[i] or { id = tostring(i), label = tostring(i) }
+        local segId = spec.id
+        local btn = Instance.new("TextButton")
+        btn.Name = "Seg_" .. tostring(segId)
+        btn.Size = UDim2.new(frac, -padRight, 1, 0)
+        btn.Position = UDim2.new((i - 1) * frac, (i - 1) * (gapPx - padRight), 0, 0)
+        btn.BackgroundColor3 = Color3.fromHex("0E1017")
+        btn.BackgroundTransparency = 1
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.FontFace = boldFont
+        btn.TextSize = 9
+        btn.TextColor3 = Color3.fromHex("94A3B8")
+        btn.TextTruncate = Enum.TextTruncate.AtEnd
+        btn.TextWrapped = false
+        btn.Text = tostring(spec.label or segId)
+        btn.Parent = root
+
+        local bc = Instance.new("UICorner")
+        bc.CornerRadius = UDim.new(0, 4)
+        bc.Parent = btn
+
+        local bs = Instance.new("UIStroke")
+        bs.Color = Color3.fromHex("252B3B")
+        bs.Thickness = 1
+        bs.Transparency = 1
+        bs.Parent = btn
+
+        table.insert(conns, btn.MouseButton1Click:Connect(function()
+            elevateIdentity()
+            if activeId ~= segId then
+                activeId = segId
+                paintActive()
+            end
+            if type(onSelect) == "function" then
+                pcall(onSelect, segId)
+            end
+        end))
+
+        slots[i] = { id = segId, btn = btn, stroke = bs }
+    end
+
+    paintActive()
+    resizeGroupContainer(box)
+    local ctrl = {}
+    function ctrl:setActive(id)
+        if activeId == id then
+            return
+        end
+        activeId = id
+        elevateIdentity()
+        pcall(paintActive)
+    end
+    function ctrl:getActive()
+        return activeId
+    end
+    function ctrl:destroy()
+        for _, conn in ipairs(conns) do
+            pcall(function()
+                conn:Disconnect()
+            end)
+        end
+        conns = {}
+        elevateIdentity()
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
+local function buildPipelineBar(box, opts)
+    opts = type(opts) == "table" and opts or {}
+    local maxStages = math.clamp(math.floor(sanitizeFiniteNumber(opts.maxStages, 4)), 1, 6)
+    local barHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.height, 24)), 20, 34)
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, "FLOW: Loading...")
+        local lastSig = ""
+        local ctrl = {}
+        function ctrl:setStages(stages)
+            local list = type(stages) == "table" and stages or {}
+            local parts = {}
+            local count = math.min(#list, maxStages)
+            for i = 1, count do
+                local st = list[i]
+                if type(st) == "table" then
+                    table.insert(parts, string.format("%s: %s", string.upper(tostring(st.tag or "")), tostring(st.value or "--")))
+                end
+            end
+            local text = (#parts > 0) and table.concat(parts, " > ") or "FLOW: Idle"
+            if text == lastSig then
+                return
+            end
+            lastSig = text
+            setFallbackLabelText(lbl, text)
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    elevateIdentity()
+    local root = Instance.new("Frame")
+    root.Name = "GenesisPipelineBar"
+    root.Size = UDim2.new(1, 0, 0, barHeight)
+    root.BackgroundColor3 = Color3.fromHex("0E1017")
+    root.BorderSizePixel = 0
+    root.ClipsDescendants = true
+    root.Parent = container
+
+    local rc = Instance.new("UICorner")
+    rc.CornerRadius = UDim.new(0, 5)
+    rc.Parent = root
+
+    local rs = Instance.new("UIStroke")
+    rs.Color = Color3.fromHex("222633")
+    rs.Thickness = 1
+    rs.Parent = root
+
+    local rPad = Instance.new("UIPadding")
+    rPad.PaddingLeft = UDim.new(0, 5)
+    rPad.PaddingRight = UDim.new(0, 5)
+    rPad.Parent = root
+
+    local layout = Instance.new("UIListLayout")
+    layout.FillDirection = Enum.FillDirection.Horizontal
+    layout.VerticalAlignment = Enum.VerticalAlignment.Center
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Padding = UDim.new(0, 2)
+    layout.Parent = root
+
+    local boldFont = Font.fromEnum(Enum.Font.GothamBold)
+    local chevW = 8
+    local stageSlots = table.create(maxStages)
+    local stagePct = 1 / maxStages
+    local chevDeduction = math.ceil(((maxStages - 1) * (chevW + 4)) / maxStages)
+
+    for i = 1, maxStages do
+        local stLbl = Instance.new("TextLabel")
+        stLbl.Name = "Stage_" .. tostring(i)
+        stLbl.Size = UDim2.new(stagePct, -chevDeduction, 1, 0)
+        stLbl.BackgroundTransparency = 1
+        stLbl.FontFace = boldFont
+        stLbl.TextSize = 9
+        stLbl.TextColor3 = Color3.fromHex("94A3B8")
+        stLbl.TextXAlignment = Enum.TextXAlignment.Center
+        stLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        stLbl.TextWrapped = false
+        stLbl.LayoutOrder = (i * 2) - 1
+        stLbl.Text = "--"
+        stLbl.Parent = root
+
+        local chev = nil
+        if i < maxStages then
+            chev = Instance.new("TextLabel")
+            chev.Name = "Chev_" .. tostring(i)
+            chev.Size = UDim2.new(0, chevW, 1, 0)
+            chev.BackgroundTransparency = 1
+            chev.FontFace = boldFont
+            chev.TextSize = 9
+            chev.TextColor3 = Color3.fromHex("475569")
+            chev.TextXAlignment = Enum.TextXAlignment.Center
+            chev.LayoutOrder = i * 2
+            chev.Text = ">"
+            chev.Parent = root
+        end
+
+        stageSlots[i] = { label = stLbl, chev = chev }
+    end
+
+    resizeGroupContainer(box)
+    local lastSig = "__init__"
+    local ctrl = {}
+    function ctrl:setStages(stages)
+        local list = type(stages) == "table" and stages or {}
+        local count = math.min(#list, maxStages)
+        local sigParts = table.create(maxStages)
+        for i = 1, maxStages do
+            local st = list[i]
+            if type(st) == "table" then
+                sigParts[i] = tostring(st.tag or "") .. "|" .. tostring(st.value or "") .. "|" .. tostring(st.color or "")
+            else
+                sigParts[i] = ""
+            end
+        end
+        local sig = table.concat(sigParts, ";")
+        if sig == lastSig then
+            return
+        end
+        lastSig = sig
+        elevateIdentity()
+        pcall(function()
+            for i = 1, maxStages do
+                local slot = stageSlots[i]
+                local st = list[i]
+                if type(st) == "table" then
+                    local col = resolveSemanticColor(st.color or "muted", "94A3B8")
+                    local tag = string.upper(tostring(st.tag or ""))
+                    local val = tostring(st.value or "--")
+                    slot.label.Text = (tag ~= "") and (tag .. ": " .. val) or val
+                    slot.label.TextColor3 = col
+                    slot.label.Visible = true
+                    if slot.chev then
+                        slot.chev.Visible = i < count
+                    end
+                else
+                    slot.label.Visible = false
+                    if slot.chev then
+                        slot.chev.Visible = false
+                    end
+                end
+            end
+        end)
+    end
+    function ctrl:destroy()
         elevateIdentity()
         pcall(function()
             if root and root.Parent then
@@ -3012,6 +3384,227 @@ local function buildMetricTable(box, opts)
 end
 
 -- ================= TACTICAL MINI-HUD BAR =================
+local function attachMiniHudDrawer(bar, content, actionsFrame, barSizeLimit, getMaxW, conns, pill)
+    local COLLAPSED_H = 44
+    local DRAWER_H = 114
+    local expanded = false
+
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = "DrawerToggleBtn"
+    toggleBtn.Size = UDim2.fromOffset(22, 30)
+    toggleBtn.BackgroundColor3 = Color3.fromHex("161923")
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.AutoButtonColor = false
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 10
+    toggleBtn.TextColor3 = Color3.fromHex("F5B82E")
+    toggleBtn.Text = "v"
+    toggleBtn.LayoutOrder = 5
+    toggleBtn.Parent = content
+
+    local tCorner = Instance.new("UICorner")
+    tCorner.CornerRadius = UDim.new(0, 5)
+    tCorner.Parent = toggleBtn
+
+    local tStroke = Instance.new("UIStroke")
+    tStroke.Color = Color3.fromHex("252B3B")
+    tStroke.Thickness = 1
+    tStroke.Parent = toggleBtn
+
+    local drawer = Instance.new("Frame")
+    drawer.Name = "MiniHudDrawer"
+    drawer.Size = UDim2.new(1, 0, 0, DRAWER_H)
+    drawer.Position = UDim2.fromOffset(0, COLLAPSED_H)
+    drawer.BackgroundColor3 = Color3.fromHex("0E1017")
+    drawer.BorderSizePixel = 0
+    drawer.ClipsDescendants = true
+    drawer.Visible = false
+    drawer.Parent = bar
+
+    local topBorder = Instance.new("Frame")
+    topBorder.Size = UDim2.new(1, 0, 0, 1)
+    topBorder.BackgroundColor3 = Color3.fromHex("222633")
+    topBorder.BorderSizePixel = 0
+    topBorder.Parent = drawer
+
+    local dPad = Instance.new("UIPadding")
+    dPad.PaddingLeft = UDim.new(0, 10)
+    dPad.PaddingRight = UDim.new(0, 10)
+    dPad.PaddingTop = UDim.new(0, 6)
+    dPad.PaddingBottom = UDim.new(0, 6)
+    dPad.Parent = drawer
+
+    local boldFont = Font.fromEnum(Enum.Font.GothamBold)
+    local medFont = Font.fromEnum(DEFAULT_FONT_ENUM)
+
+    local goalLbl = Instance.new("TextLabel")
+    goalLbl.Size = UDim2.new(1, 0, 0, 13)
+    goalLbl.Position = UDim2.fromOffset(0, 0)
+    goalLbl.BackgroundTransparency = 1
+    goalLbl.FontFace = boldFont
+    goalLbl.TextSize = 10
+    goalLbl.TextColor3 = Color3.fromHex("F5B82E")
+    goalLbl.TextXAlignment = Enum.TextXAlignment.Left
+    goalLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    goalLbl.Text = "Goal: --"
+    goalLbl.Parent = drawer
+
+    local dTrack = Instance.new("Frame")
+    dTrack.Size = UDim2.new(1, 0, 0, 3)
+    dTrack.Position = UDim2.fromOffset(0, 15)
+    dTrack.BackgroundColor3 = Color3.fromHex("1E2433")
+    dTrack.BorderSizePixel = 0
+    dTrack.Parent = drawer
+    local dFill = Instance.new("Frame")
+    dFill.Size = UDim2.new(0, 0, 1, 0)
+    dFill.BackgroundColor3 = Color3.fromHex("F5B82E")
+    dFill.BorderSizePixel = 0
+    dFill.Parent = dTrack
+
+    local kpiRow = Instance.new("Frame")
+    kpiRow.Size = UDim2.new(1, 0, 0, 14)
+    kpiRow.Position = UDim2.fromOffset(0, 21)
+    kpiRow.BackgroundTransparency = 1
+    kpiRow.Parent = drawer
+    local kpiLabels = table.create(3)
+    for k = 1, 3 do
+        local kl = Instance.new("TextLabel")
+        kl.Size = UDim2.new(1 / 3, -2, 1, 0)
+        kl.Position = UDim2.new((k - 1) / 3, 0, 0, 0)
+        kl.BackgroundTransparency = 1
+        kl.FontFace = medFont
+        kl.TextSize = 9
+        kl.TextColor3 = Color3.fromHex("CBD5E1")
+        kl.TextXAlignment = (k == 1) and Enum.TextXAlignment.Left or ((k == 3) and Enum.TextXAlignment.Right or Enum.TextXAlignment.Center)
+        kl.TextTruncate = Enum.TextTruncate.AtEnd
+        kl.Text = "--"
+        kl.Parent = kpiRow
+        kpiLabels[k] = kl
+    end
+
+    local pipeLbl = Instance.new("TextLabel")
+    pipeLbl.Size = UDim2.new(1, 0, 0, 12)
+    pipeLbl.Position = UDim2.fromOffset(0, 37)
+    pipeLbl.BackgroundTransparency = 1
+    pipeLbl.FontFace = medFont
+    pipeLbl.TextSize = 9
+    pipeLbl.TextColor3 = Color3.fromHex("94A3B8")
+    pipeLbl.TextXAlignment = Enum.TextXAlignment.Left
+    pipeLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    pipeLbl.Text = "SURV: -- > GOAL: --"
+    pipeLbl.Parent = drawer
+
+    local modeGrid = Instance.new("Frame")
+    modeGrid.Size = UDim2.new(1, 0, 0, 48)
+    modeGrid.Position = UDim2.fromOffset(0, 52)
+    modeGrid.BackgroundTransparency = 1
+    modeGrid.Parent = drawer
+
+    local modeSlots = table.create(4)
+    local modeCallbacks = table.create(4)
+    for m = 1, 4 do
+        local rowIdx = math.floor((m - 1) / 2)
+        local colIdx = (m - 1) % 2
+        local btn = Instance.new("TextButton")
+        btn.Name = "DrawerMode_" .. tostring(m)
+        btn.Size = UDim2.new(0.5, -2, 0, 22)
+        btn.Position = UDim2.new(colIdx * 0.5, colIdx * 2, 0, rowIdx * 26)
+        btn.BackgroundColor3 = Color3.fromHex("141821")
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.FontFace = boldFont
+        btn.TextSize = 9
+        btn.TextColor3 = Color3.fromHex("F1F5F9")
+        btn.TextTruncate = Enum.TextTruncate.AtEnd
+        btn.Text = ""
+        btn.Visible = false
+        btn.Parent = modeGrid
+
+        local mc = Instance.new("UICorner")
+        mc.CornerRadius = UDim.new(0, 4)
+        mc.Parent = btn
+        local ms = Instance.new("UIStroke")
+        ms.Color = Color3.fromHex("252B3B")
+        ms.Thickness = 1
+        ms.Parent = btn
+
+        table.insert(conns, btn.MouseButton1Click:Connect(function()
+            elevateIdentity()
+            local cb = modeCallbacks[m]
+            if type(cb) == "function" then
+                pcall(cb)
+            end
+        end))
+        modeSlots[m] = { button = btn, stroke = ms }
+    end
+
+    local function syncDrawerHeight()
+        local maxW = getMaxW()
+        local targetH = expanded and (COLLAPSED_H + DRAWER_H) or COLLAPSED_H
+        barSizeLimit.MaxSize = Vector2.new(maxW, targetH + 4)
+        bar.Size = UDim2.fromOffset(0, targetH)
+        drawer.Visible = expanded
+        toggleBtn.Text = expanded and "^" or "v"
+        content.Size = UDim2.new(0, 0, 0, COLLAPSED_H - 3)
+    end
+
+    table.insert(conns, toggleBtn.MouseButton1Click:Connect(function()
+        elevateIdentity()
+        expanded = not expanded
+        pcall(syncDrawerHeight)
+    end))
+
+    local lastDrawerSig = "__init__"
+    function pill:setDrawerModes(modes)
+        elevateIdentity()
+        pcall(function()
+            local list = type(modes) == "table" and modes or {}
+            for m = 1, 4 do
+                local spec = list[m]
+                local slot = modeSlots[m]
+                if type(spec) == "table" then
+                    slot.button.Text = tostring(spec.label or "Mode")
+                    slot.stroke.Color = spec.accent and resolveSemanticColor(spec.accent, "252B3B") or Color3.fromHex("252B3B")
+                    modeCallbacks[m] = spec.onClick
+                    slot.button.Visible = true
+                else
+                    slot.button.Visible = false
+                    modeCallbacks[m] = nil
+                end
+            end
+        end)
+    end
+
+    function pill:setDrawerData(data)
+        local d = type(data) == "table" and data or {}
+        local sig = table.concat({
+            tostring(d.goalText or ""),
+            tostring(d.progressPct or ""),
+            tostring(d.kpi1 or ""),
+            tostring(d.kpi2 or ""),
+            tostring(d.kpi3 or ""),
+            tostring(d.pipelineText or ""),
+        }, "|")
+        if sig == lastDrawerSig then
+            return
+        end
+        lastDrawerSig = sig
+        elevateIdentity()
+        pcall(function()
+            goalLbl.Text = tostring(d.goalText or "Goal: --")
+            local pNum = tonumber(d.progressPct)
+            local pct = (type(pNum) == "number" and pNum == pNum and math.abs(pNum) ~= math.huge) and math.clamp(pNum, 0, 100) or 0
+            dFill.Size = UDim2.new(pct / 100, 0, 1, 0)
+            kpiLabels[1].Text = tostring(d.kpi1 or "--")
+            kpiLabels[2].Text = tostring(d.kpi2 or "--")
+            kpiLabels[3].Text = tostring(d.kpi3 or "--")
+            pipeLbl.Text = tostring(d.pipelineText or "")
+        end)
+    end
+
+    return syncDrawerHeight
+end
+
 local function buildMiniHudPill(hub, text, _icon)
     local parentGui = CoreGui
     if type(gethui) == "function" then
@@ -3050,12 +3643,14 @@ local function buildMiniHudPill(hub, text, _icon)
 
     local barSizeLimit = Instance.new("UISizeConstraint")
     barSizeLimit.MinSize = Vector2.new(180, 44)
-    local function updateMiniHudMaxWidth()
+    local function getMiniHudMaxW()
         local ws = game:GetService("Workspace")
         local cam = ws and ws.CurrentCamera
         local vpX = (cam and cam.ViewportSize and cam.ViewportSize.X) or 960
-        local maxW = math.max(260, math.floor(vpX - 24))
-        barSizeLimit.MaxSize = Vector2.new(maxW, 48)
+        return math.max(260, math.floor(vpX - 24))
+    end
+    local function updateMiniHudMaxWidth()
+        barSizeLimit.MaxSize = Vector2.new(getMiniHudMaxW(), math.max(48, barSizeLimit.MaxSize.Y))
     end
     updateMiniHudMaxWidth()
     barSizeLimit.Parent = bar
@@ -3316,6 +3911,8 @@ local function buildMiniHudPill(hub, text, _icon)
         raw = bar,
         screenGui = gui,
     }
+    local syncDrawerHeight = attachMiniHudDrawer(bar, content, actionsFrame, barSizeLimit, getMiniHudMaxW, conns, pill)
+    syncDrawerHeight()
     function pill:setText(line1, line2)
         elevateIdentity()
         pcall(function()
@@ -4885,6 +5482,11 @@ local function makeFallbackHub(fallbackGui, Library)
             end,
             setRows = function()
             end,
+            getActive = function()
+                return nil
+            end,
+            setStages = function()
+            end,
             destroy = function()
             end,
         }
@@ -4953,6 +5555,12 @@ local function makeFallbackHub(fallbackGui, Library)
             return noopWidget()
         end,
         addMetricTable = function()
+            return noopWidget()
+        end,
+        addSegmentedTabs = function()
+            return noopWidget()
+        end,
+        addPipelineBar = function()
             return noopWidget()
         end,
         addDropdown = function()
@@ -5539,6 +6147,20 @@ function UIHub.create(opts)
     function hub:addMetricTable(box, tableOpts)
         self:ensureIdentity()
         local ctrl = buildMetricTable(box, tableOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addSegmentedTabs(box, items, segOpts)
+        self:ensureIdentity()
+        local ctrl = buildSegmentedTabs(box, items, segOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addPipelineBar(box, pipeOpts)
+        self:ensureIdentity()
+        local ctrl = buildPipelineBar(box, pipeOpts)
         table.insert(self._widgets, ctrl)
         return ctrl
     end
@@ -42125,10 +42747,12 @@ local State = require("state")
 local Watcher = require("watcher")
 local CombatService = require("services/combat_service")
 local GearService = require("services/gear_service")
+local PerfService = require("services/perf_service")
 local QuestService = require("services/quest_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local Theme = require("ui/theme")
+local Telemetry = require("ui/telemetry")
 
 -- --- Module ---
 local TabCommand = {
@@ -42136,24 +42760,8 @@ local TabCommand = {
 }
 
 -- --- Helpers ---
-local STAT_CODES = { "FS", "BT", "PP", "MS", "JF" }
-local STAT_COLORS = {
-    FS = "danger",
-    BT = "gold",
-    PP = "blitz",
-    MS = "active",
-    JF = "info",
-}
-
 local function stripZoneDetail(zoneStr)
-    local s = tostring(zoneStr or "")
-    s = string.gsub(s, "%s*%(TP:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(BT:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(FS:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(PP:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(x[^)]*%)", "")
-    s = string.gsub(s, "%s+$", "")
-    return s
+    return Telemetry.shortenZoneLabel(zoneStr)
 end
 
 local function buildSyncEtaSnapshot()
@@ -42809,24 +43417,155 @@ local function isAuraHiddenSafe()
     return Config.get("surv_auto_conceal_aura") == true
 end
 
+local function syncToggleAndConfig(hub, key, nextVal)
+    Config.set(key, nextVal == true)
+    local tog = hub and hub.Toggles and hub.Toggles[key]
+    if tog and type(tog.SetValue) == "function" then
+        pcall(tog.SetValue, tog, nextVal == true)
+    end
+end
+
 local function updateStatusChips(ctx, _sharedSnap)
     if not ctx or not ctx.cmdStatusChips or type(ctx.cmdStatusChips.setChips) ~= "function" then
         return
     end
+    local hub = ctx.hub
     local invisOn = type(State.isLocalInvisible) == "function" and State.isLocalInvisible() == true
     local auraHidden = isAuraHiddenSafe()
     local f2pSafe = Config.get("surv_f2p_guard") == true
-    local hookOk = State.rejoinHookActive == true
-    local syncOn = State.isDumbbellMobSync == true
+    local syncOn = Config.get("tr_dumbbell_farm_mobs") == true
     local strictStealth = Config.get("surv_strict_stealth") == true
+    local renderOff = Config.get("perf_3d_disabled") == true
     pcall(ctx.cmdStatusChips.setChips, ctx.cmdStatusChips, {
-        { label = "INVIS", value = invisOn and "ON" or "OFF", color = invisOn and "active" or "muted" },
-        { label = "AURA", value = auraHidden and "HID" or "VIS", color = auraHidden and "active" or "gold" },
-        { label = "F2P", value = f2pSafe and "SAFE" or "OPEN", color = f2pSafe and "active" or "danger" },
-        { label = "HOOK", value = hookOk and "OK" or "FB", color = hookOk and "active" or "gold" },
-        { label = "SYNC", value = syncOn and "DB+MOB" or "OFF", color = syncOn and "blitz" or "muted" },
-        { label = "STEALTH", value = strictStealth and "STRICT" or "STD", color = strictStealth and "active" or "muted" },
+        {
+            label = "INVIS",
+            value = invisOn and "ON" or "OFF",
+            color = invisOn and "active" or "muted",
+            onTap = function()
+                local nextVal = not (Config.get("surv_auto_invis") == true)
+                syncToggleAndConfig(hub, "surv_auto_invis", nextVal)
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Stealth", "Auto-Invis: " .. (nextVal and "ON" or "OFF"), 2, "shield")
+                end
+            end,
+        },
+        {
+            label = "AURA",
+            value = auraHidden and "HID" or "VIS",
+            color = auraHidden and "active" or "gold",
+            onTap = function()
+                local ok = TrainService.toggleConcealAuraNow()
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Aura", ok and "Toggled aura visibility" or "Aura toggle failed", 2, ok and "check" or "alert-triangle")
+                end
+            end,
+        },
+        {
+            label = "F2P",
+            value = f2pSafe and "SAFE" or "OPEN",
+            color = f2pSafe and "active" or "danger",
+            onTap = function()
+                local nextVal = not (Config.get("surv_f2p_guard") == true)
+                syncToggleAndConfig(hub, "surv_f2p_guard", nextVal)
+                if type(TrainService.applyF2pGiftGuard) == "function" then
+                    pcall(TrainService.applyF2pGiftGuard, nextVal)
+                end
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("F2P Guard", nextVal and "Gift block enabled" or "Gifts allowed", 2, "shield")
+                end
+            end,
+        },
+        {
+            label = "SYNC",
+            value = (State.isDumbbellMobSync == true) and "DB+MOB" or (syncOn and "ARMED" or "OFF"),
+            color = (State.isDumbbellMobSync == true) and "blitz" or (syncOn and "active" or "muted"),
+            onTap = function()
+                local nextVal = not (Config.get("tr_dumbbell_farm_mobs") == true)
+                syncToggleAndConfig(hub, "tr_dumbbell_farm_mobs", nextVal)
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Dual-Sync", "Dumbbell Mob Sync: " .. (nextVal and "ON" or "OFF"), 2, "zap")
+                end
+            end,
+        },
+        {
+            label = "STEALTH",
+            value = strictStealth and "STRICT" or "STD",
+            color = strictStealth and "active" or "muted",
+            onTap = function()
+                local nextVal = not (Config.get("surv_strict_stealth") == true)
+                syncToggleAndConfig(hub, "surv_strict_stealth", nextVal)
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Stealth", "Strict Stealth: " .. (nextVal and "ON" or "OFF"), 2, "shield")
+                end
+            end,
+        },
+        {
+            label = "3D",
+            value = renderOff and "OFF" or "ON",
+            color = renderOff and "gold" or "active",
+            onTap = function()
+                local nextVal = not (Config.get("perf_3d_disabled") == true)
+                syncToggleAndConfig(hub, "perf_3d_disabled", nextVal)
+                if type(PerfService.set3dRenderDisabled) == "function" then
+                    pcall(PerfService.set3dRenderDisabled, nextVal)
+                end
+                if ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then
+                    ctx.afkOverlay:setVisible(nextVal)
+                end
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Render", nextVal and "3D Disabled (AFK Overlay)" or "3D Restored", 2, "cpu")
+                end
+            end,
+        },
     })
+end
+
+local function updatePipelineBar(ctx, sharedSnap)
+    if not ctx or not ctx.cmdPipelineBar or type(ctx.cmdPipelineBar.setStages) ~= "function" then
+        return
+    end
+    local ok, stages = pcall(Telemetry.getDecisionPipeline, sharedSnap)
+    if ok and type(stages) == "table" then
+        pcall(ctx.cmdPipelineBar.setStages, ctx.cmdPipelineBar, stages)
+    end
+end
+
+local function updateRoadmapTable(ctx, sharedSnap)
+    if not ctx or not ctx.cmdRoadmapTable or type(ctx.cmdRoadmapTable.setRows) ~= "function" then
+        return
+    end
+    local ok, rows = pcall(Telemetry.getMilestoneRoadmapRows, sharedSnap)
+    if ok and type(rows) == "table" then
+        pcall(ctx.cmdRoadmapTable.setRows, ctx.cmdRoadmapTable, rows)
+    end
+end
+
+local function applyChartSample(ctx, sharedSnap, forceSeries, now, lastRefreshAt)
+    if not ctx or not ctx.cmdSparkChart then
+        return
+    end
+    local metricId = (ctx.cmdChartTabs and type(ctx.cmdChartTabs.getActive) == "function" and ctx.cmdChartTabs:getActive())
+        or ctx.cmdChartMetricId
+        or "AUTO"
+    local sample = Telemetry.getChartMetricSample(metricId, sharedSnap)
+    if type(sample) ~= "table" then
+        return
+    end
+    pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, sample.color or "gold")
+    if type(ctx.cmdSparkChart.setTitle) == "function" and sample.title then
+        pcall(ctx.cmdSparkChart.setTitle, ctx.cmdSparkChart, sample.title)
+    end
+    local key = tostring(metricId) .. ":" .. tostring(sharedSnap and sharedSnap.metricKey or "")
+    if forceSeries or ctx.cmdSparkMetricKey ~= key then
+        ctx.cmdSparkMetricKey = key
+        if lastRefreshAt then
+            lastRefreshAt["cmdSparkPush"] = now or os.clock()
+        end
+        pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, sample.series or { sample.value or 0 }, sample.readout or "0")
+    elseif lastRefreshAt and ((now or os.clock()) - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
+        lastRefreshAt["cmdSparkPush"] = now or os.clock()
+        pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, sample.value or 0, sample.readout or "0")
+    end
 end
 
 local function updateKpiGrid(ctx, sharedSnap)
@@ -43229,67 +43968,27 @@ function TabCommand.formatActivityHeaderRichText()
     )
 end
 
-local function resolveActivityTagColor(tag)
-    local t = string.upper(tostring(tag or ""))
-    if string.find(t, "UPGRADE", 1, true) or string.find(t, "PACK", 1, true) or string.find(t, "QUEST", 1, true) or string.find(t, "PRESET", 1, true) then
-        return "gold"
-    end
-    if string.find(t, "KILL", 1, true) or string.find(t, "BLITZ", 1, true) then
-        return "blitz"
-    end
-    if string.find(t, "ERR", 1, true) or string.find(t, "DEATH", 1, true) or string.find(t, "WATCHDOG", 1, true) then
-        return "danger"
-    end
-    if string.find(t, "WARP", 1, true) or string.find(t, "BOOT", 1, true) then
-        return "active"
-    end
-    return "muted"
-end
-
 local function updatePowerTable(ctx, sharedSnap)
     if not ctx or not ctx.cmdPowerTable or type(ctx.cmdPowerTable.setRows) ~= "function" then
         return
     end
     local snap = sharedSnap or {}
-    local stats = (type(snap.stats) == "table") and snap.stats or (State.getAllStats() or {})
-    local gains = State.getSessionGains() or {}
-    local elapsedHr = math.max(1, tonumber(gains.elapsedSec) or 1) / 3600
-    local activeStat = tostring(snap.activeStat or State.activeTrainStat or "")
-    local rows = {}
-    for _, code in ipairs(STAT_CODES) do
-        local curVal = tonumber(stats[code]) or 0
-        local liveSec = tonumber(State.getRollingRatePerSec(code)) or 0
-        local rateHr = (Theme.isFiniteNum(liveSec) and liveSec > 0) and (liveSec * 3600) or 0
-        local rateLabel
-        if rateHr > 0 then
-            rateLabel = "+" .. State.formatNumber(rateHr) .. "/h"
-        else
-            local avgHr = (tonumber(gains[code]) or 0) / elapsedHr
-            rateLabel = (Theme.isFiniteNum(avgHr) and avgHr > 0) and ("~" .. State.formatNumber(avgHr) .. "/h") or "--"
-        end
-        local multi = tonumber(State.getMultiplier(code)) or 1
-        local bpSub = "Max tier"
-        local bpPct = 100
-        if type(Registry.getNextTrainingBreakpoint) == "function" then
-            local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, code)
-            if okBp and type(bp) == "table" then
-                bpPct = tonumber(bp.progressPct) or 0
-                bpSub = string.format("x%s | Next: %s (%.0f%%)", State.formatNumber(multi), tostring(bp.label or code), bpPct)
-            else
-                bpSub = string.format("x%s | Max tier", State.formatNumber(multi))
+    local selectedStat = (ctx.cmdChartTabs and type(ctx.cmdChartTabs.getActive) == "function" and ctx.cmdChartTabs:getActive()) or ""
+    local ok, rows = pcall(Telemetry.getPowerMatrixRows, snap.activeStat or State.activeTrainStat, selectedStat, snap.isCombat == true)
+    if not ok or type(rows) ~= "table" then
+        return
+    end
+    for _, r in ipairs(rows) do
+        local statCode = tostring(r.code or r.left or "")
+        if statCode == "FS" or statCode == "BT" then
+            r.onTap = function()
+                ctx.cmdChartMetricId = statCode
+                if ctx.cmdChartTabs and type(ctx.cmdChartTabs.setActive) == "function" then
+                    ctx.cmdChartTabs:setActive(statCode)
+                end
+                applyChartSample(ctx, TabCommand.getLiveGoalSnapshot(), true, os.clock(), nil)
             end
-        else
-            bpSub = string.format("x%s", State.formatNumber(multi))
         end
-        local rowColor = (code == activeStat) and ((snap.isCombat == true) and "blitz" or "gold") or (STAT_COLORS[code] or "muted")
-        table.insert(rows, {
-            left = code,
-            mid = State.formatNumber(curVal),
-            right = rateLabel,
-            sub = bpSub,
-            pct = bpPct,
-            color = rowColor,
-        })
     end
     pcall(ctx.cmdPowerTable.setRows, ctx.cmdPowerTable, rows)
 end
@@ -43298,40 +43997,16 @@ local function updateActivityTable(ctx)
     if not ctx or not ctx.cmdActivityTable or type(ctx.cmdActivityTable.setRows) ~= "function" then
         return
     end
-    local items = {}
-    if type(Watcher.getHighSignalActions) == "function" then
-        local ok, res = pcall(Watcher.getHighSignalActions, 6)
-        if ok and type(res) == "table" then
-            items = res
-        end
+    local ok, rows = pcall(Telemetry.getActivityFeedRows, 6)
+    if ok and type(rows) == "table" then
+        pcall(ctx.cmdActivityTable.setRows, ctx.cmdActivityTable, rows)
     end
-    local rows = {}
-    for _, entry in ipairs(items) do
-        if type(entry) == "table" then
-            local tag = tostring(entry.tag or "SYS")
-            table.insert(rows, {
-                left = "[" .. tag .. "]",
-                mid = tostring(entry.detail or ""),
-                right = tostring(entry.t or ""),
-                color = resolveActivityTagColor(tag),
-            })
-        end
-    end
-    if #rows == 0 then
-        table.insert(rows, {
-            left = "[SYS]",
-            mid = "No high-signal events recorded yet.",
-            right = "--:--",
-            color = "muted",
-        })
-    end
-    pcall(ctx.cmdActivityTable.setRows, ctx.cmdActivityTable, rows)
 end
 
 -- --- Section Builders ---
 local function buildHeroAndControls(ctx, tab)
     local hub = ctx.hub
-    local opsBox = hub:addLeftGroupbox(tab, "Live Operations", "activity")
+    local opsBox = hub:addLeftGroupbox(tab, "Flight Deck Operations", "activity")
     local initSnap = TabCommand.getLiveGoalSnapshot()
     local heroInit = resolveHeroState(initSnap)
     if type(hub.ensureIdentity) == "function" then
@@ -43344,7 +44019,9 @@ local function buildHeroAndControls(ctx, tab)
         accent = heroInit.accent,
         metrics = heroInit.metrics,
     })
-    ctx.cmdStatusChips = hub:addStatusChips(opsBox, { maxChips = 6, columns = 3, chipHeight = 22 })
+    ctx.cmdPipelineBar = hub:addPipelineBar(opsBox, { maxStages = 4, height = 24 })
+    updatePipelineBar(ctx, initSnap)
+    ctx.cmdStatusChips = hub:addStatusChips(opsBox, { maxChips = 6, columns = 3, chipHeight = 24 })
     updateStatusChips(ctx, initSnap)
     ctx.cmdKpiGrid = hub:addKpiGrid(opsBox, {})
     updateKpiGrid(ctx, initSnap)
@@ -43400,7 +44077,7 @@ local function buildHeroAndControls(ctx, tab)
 
     Theme.addToggle(ctrlBox, "ui_expert_mode", "Expert Mode (All Tuning)", "Show advanced low-level sliders and tuning knobs across tabs")
 
-    hub:addSectionHeader(ctrlBox, "ACTIONS")
+    hub:addSectionHeader(ctrlBox, "QUICK ACTIONS")
     local _, panicBtn = hub:addPairedButtons(ctrlBox, {
         Text = "Reset",
         Tooltip = "Reset session baseline counters and telemetry",
@@ -43788,7 +44465,7 @@ end
 
 local function buildPresetSwitcher(ctx, tab)
     local hub = ctx.hub
-    local presetBox = hub:addLeftGroupbox(tab, "1-Click Mode Switcher", "zap")
+    local presetBox = hub:addLeftGroupbox(tab, "Mode Deck", "zap")
     local activeBase = detectActiveBasePreset()
     local isCore = (activeBase == "best_afk_farm" or activeBase == "quest_pilot" or activeBase == "shard_blitz" or activeBase == "bt_death")
     hub:addSectionHeader(presetBox, "CORE FARM MODES")
@@ -43812,12 +44489,29 @@ end
 
 local function buildGoalAndTelemetry(ctx, tab)
     local hub = ctx.hub
-    local goalBox = hub:addRightGroupbox(tab, "Goal & Live Rate", "target")
+    local initSnap = TabCommand.getLiveGoalSnapshot()
+    local goalBox = hub:addRightGroupbox(tab, "Telemetry & Goal", "target")
     ctx.cmdGoalBar = hub:addProgressBar(goalBox, {
         label = "Active Goal",
         valueText = "0%",
         progress = 0,
         state = "gold",
+    })
+    ctx.cmdChartMetricId = "AUTO"
+    ctx.cmdChartTabs = hub:addSegmentedTabs(goalBox, {
+        { id = "AUTO", label = "AUTO" },
+        { id = "FS", label = "FS" },
+        { id = "BT", label = "BT" },
+        { id = "SHD", label = "SHD" },
+        { id = "KILLS", label = "KILLS" },
+        { id = "FPS", label = "FPS" },
+    }, {
+        height = 24,
+        activeId = "AUTO",
+        onSelect = function(segId)
+            ctx.cmdChartMetricId = segId
+            applyChartSample(ctx, TabCommand.getLiveGoalSnapshot(), true, os.clock(), nil)
+        end,
     })
     ctx.cmdSparkChart = hub:addSparkChart(goalBox, {
         title = "Live Rate",
@@ -43826,7 +44520,8 @@ local function buildGoalAndTelemetry(ctx, tab)
         height = 42,
         color = "gold",
     })
-    local questInitText = TabCommand.formatQuestEtaRichText()
+    applyChartSample(ctx, initSnap, true, os.clock(), nil)
+    local questInitText = TabCommand.formatQuestEtaRichText(initSnap)
     if type(hub.ensureIdentity) == "function" then
         hub:ensureIdentity()
     end
@@ -43835,10 +44530,14 @@ local function buildGoalAndTelemetry(ctx, tab)
         DoesWrap = true,
     }))
 
+    local roadBox = hub:addRightGroupbox(tab, "Progression Roadmap", "compass")
+    ctx.cmdRoadmapTable = hub:addMetricTable(roadBox, { maxRows = 4, rowHeight = 30, showBars = true })
+    updateRoadmapTable(ctx, initSnap)
+
     local charBox = hub:addRightGroupbox(tab, "5-Stat Power Matrix & Wallet", "user")
     ctx.cmdPowerTable = hub:addMetricTable(charBox, { maxRows = 5, rowHeight = 28, showBars = true })
-    updatePowerTable(ctx, TabCommand.getLiveGoalSnapshot())
-    local charInitText = TabCommand.formatCharacterRichText()
+    updatePowerTable(ctx, initSnap)
+    local charInitText = TabCommand.formatCharacterRichText(initSnap)
     if type(hub.ensureIdentity) == "function" then
         hub:ensureIdentity()
     end
@@ -43857,7 +44556,7 @@ local function buildGoalAndTelemetry(ctx, tab)
         DoesWrap = true,
     }))
 
-    local actBox = hub:addRightGroupbox(tab, "Recent Activity", "terminal")
+    local actBox = hub:addRightGroupbox(tab, "Live Activity Feed", "terminal")
     local actHdrInitText = TabCommand.formatActivityHeaderRichText()
     if type(hub.ensureIdentity) == "function" then
         hub:ensureIdentity()
@@ -43904,20 +44603,13 @@ function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
             ctx.cmdHeroCard:setMetrics(h.metrics)
         end)
     end
+    updatePipelineBar(ctx, snap)
     updateStatusChips(ctx, snap)
     updateKpiGrid(ctx, snap)
 
     if ctx.cmdGoalBar and ctx.cmdSparkChart then
         pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, snap.progressPct, snap.goalLabel, snap.valText, snap.barColor)
-        pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, snap.barColor)
-        if ctx.cmdSparkMetricKey ~= snap.metricKey then
-            ctx.cmdSparkMetricKey = snap.metricKey
-            lastRefreshAt["cmdSparkPush"] = now
-            pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { snap.sampleVal }, snap.readout)
-        elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
-            lastRefreshAt["cmdSparkPush"] = now
-            pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, snap.sampleVal, snap.readout)
-        end
+        applyChartSample(ctx, snap, false, now, lastRefreshAt)
     end
 
     if ctx.cmdActivityHeaderLabel and Theme.isLabelVisible(ctx.cmdActivityHeaderLabel) then
@@ -43930,6 +44622,7 @@ function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
 
     if (now - (lastRefreshAt["cmdTier2"] or 0)) >= 2.0 then
         lastRefreshAt["cmdTier2"] = now
+        updateRoadmapTable(ctx, snap)
         updatePowerTable(ctx, snap)
         if ctx.cmdQuestLabel and Theme.isLabelVisible(ctx.cmdQuestLabel) then
             local ok, txt = pcall(TabCommand.formatQuestEtaRichText, snap)
@@ -46801,6 +47494,541 @@ end
 return TabTraining
 end
 
+-- ================= MODULE: ui/telemetry =================
+__modules["ui/telemetry"] = function(require)
+-- --- Modules ---
+local Config = require("config")
+local Registry = require("registry")
+local State = require("state")
+local Watcher = require("watcher")
+local GearService = require("services/gear_service")
+local QuestService = require("services/quest_service")
+local TrainService = require("services/train_service")
+local UpgradeService = require("services/upgrade_service")
+local Theme = require("ui/theme")
+
+-- --- Constants ---
+local STAT_CODES = { "FS", "BT", "PP", "MS", "JF" }
+local STAT_COLORS = {
+    FS = "danger",
+    BT = "gold",
+    PP = "blitz",
+    MS = "active",
+    JF = "info",
+}
+
+-- --- Module ---
+local Telemetry = {}
+
+-- --- Zone Formatting ---
+function Telemetry.shortenZoneLabel(zoneStr)
+    local s = tostring(zoneStr or "")
+    s = string.gsub(s, "^%s+", "")
+    s = string.gsub(s, "%s+$", "")
+    if s == "" then
+        return "None"
+    end
+    s = string.gsub(s, "^%[[%w_]+%]%s*", "")
+    s = string.gsub(s, "%s*%(TP:[^)]*%)", "")
+    s = string.gsub(s, "%s*%(BT:[^)]*%)", "")
+    s = string.gsub(s, "%s*%(FS:[^)]*%)", "")
+    s = string.gsub(s, "%s*%(PP:[^)]*%)", "")
+    s = string.gsub(s, "%s*%(x[^)]*%)", "")
+    local zNum, zName = string.match(s, "^Zone%s+(%d+)%s*:%s*([^%-]+)")
+    if zNum and zName then
+        zName = string.gsub(zName, "%s+$", "")
+        return "Z" .. zNum .. " " .. zName
+    end
+    s = string.gsub(s, "%s+%-%s+.*$", "")
+    s = string.gsub(s, "%s+$", "")
+    return s ~= "" and s or "None"
+end
+
+-- --- Decision Pipeline ---
+local function resolveGearBadge()
+    local auraName = nil
+    local okAura, auraInfo = pcall(GearService.getActivePresenceInfo)
+    if okAura and type(auraInfo) == "table" and type(auraInfo.itemName) == "string" then
+        local nm = auraInfo.itemName
+        if nm ~= "" and nm ~= "None" then
+            nm = string.gsub(nm, "^SPTS_InvAcc_", "")
+            nm = string.gsub(nm, "%s+Aura$", "")
+            if #nm > 10 then
+                nm = string.sub(nm, 1, 10)
+            end
+            auraName = nm
+        end
+    end
+    if auraName then
+        return auraName
+    end
+    local okCd, cdText = pcall(TrainService.getChainDumbbellStatus)
+    if okCd and type(cdText) == "string" then
+        local dbTier = string.match(cdText, "Dumbbell:%s*#(%d+)")
+        if dbTier then
+            return "DB#" .. dbTier
+        end
+        local chTier = string.match(cdText, "Live Chain:%s*#(%d+)")
+        if chTier then
+            return "C#" .. chTier
+        end
+    end
+    return "Base"
+end
+
+function Telemetry.getDecisionPipeline(snap)
+    local s = type(snap) == "table" and snap or {}
+    local dk = type(s.deltaKey) == "table" and s.deltaKey or {}
+
+    local survVal, survCol = "OK", "active"
+    if State.updateGuardPaused == true or State.paused == true then
+        survVal, survCol = "PAUSED", "danger"
+    elseif dk.locked == true then
+        survVal, survCol = "LOCKED", "danger"
+    elseif State.isEvading == true or State.isCombatRetreating == true or s.mode == "Evade" then
+        survVal, survCol = "EVADE", "gold"
+    elseif dk.state == "WARNING" then
+        survVal, survCol = "WARN", "gold"
+    end
+
+    local goalVal, goalCol = "FB:" .. tostring(s.activeStat or Config.get("tr_fallback_stat") or "FS"), "muted"
+    if Config.get("event_xmas_auto_enabled") == true then
+        goalVal, goalCol = "XMAS", "blitz"
+    elseif type(s.syncEta) == "table" and type(s.syncEta.questKey) == "string" and #s.syncEta.questKey > 0 then
+        goalVal, goalCol = tostring(s.syncEta.questKey), "gold"
+    elseif type(s.eta) == "table" and type(s.eta.questLabel) == "string" then
+        local ql = s.eta.questLabel
+        local paren = string.match(ql, "%(([^%)]+)%)")
+        local mq = string.match(ql, "#(%d+)")
+        if string.find(ql, "Main", 1, true) and mq then
+            goalVal, goalCol = "MQ#" .. mq, "gold"
+        elseif paren then
+            local pSum = type(s.eta.periodicFilter) == "table" and s.eta.periodicFilter or nil
+            local isPromoted = pSum and tostring(pSum.promotedDailyKey or "") == paren
+            goalVal = paren .. (isPromoted and "*" or "")
+            goalCol = isPromoted and "active" or "gold"
+        elseif string.find(ql, "Breakpoint", 1, true) then
+            goalVal, goalCol = "BP:" .. tostring(s.eta.stat or s.activeStat or "FS"), "info"
+        elseif #ql > 0 and ql ~= "Loading Quest Data" then
+            goalVal, goalCol = (#ql > 8) and string.sub(ql, 1, 8) or ql, "gold"
+        end
+    end
+
+    local engVal, engCol = "IDLE", "muted"
+    if State.isDumbbellMobSync == true then
+        engVal, engCol = "DB+BLITZ", "blitz"
+    elseif s.isCombat == true then
+        engVal, engCol = "BLITZ", "blitz"
+    elseif string.sub(tostring(s.mode or ""), 1, 5) == "Train" then
+        if tostring(s.activeStat or "") == "BT" and string.find(tostring(Config.get("tr_bt_mode") or ""), "Death", 1, true) then
+            engVal, engCol = "BT-DT", "gold"
+        else
+            engVal, engCol = "TRAIN", "active"
+        end
+    end
+
+    local gearVal = resolveGearBadge()
+    return {
+        { tag = "SURV", value = survVal, color = survCol },
+        { tag = "GOAL", value = goalVal, color = goalCol },
+        { tag = "ENGINE", value = engVal, color = engCol },
+        { tag = "GEAR", value = gearVal, color = "info" },
+    }
+end
+
+-- --- Power Matrix ---
+function Telemetry.getPowerMatrixRows(activeStat, selectedStat, isCombat)
+    local stats = State.getAllStats() or {}
+    local gains = State.getSessionGains() or {}
+    local elapsedHr = math.max(1, tonumber(gains.elapsedSec) or 1) / 3600
+    local act = tostring(activeStat or State.activeTrainStat or "")
+    local sel = tostring(selectedStat or "")
+    local rows = {}
+    for _, code in ipairs(STAT_CODES) do
+        local curVal = tonumber(stats[code]) or 0
+        local liveSec = tonumber(State.getRollingRatePerSec(code)) or 0
+        local rateHr = (Theme.isFiniteNum(liveSec) and liveSec > 0) and (liveSec * 3600) or 0
+        local rateLabel
+        if rateHr > 0 then
+            rateLabel = "+" .. State.formatNumber(rateHr) .. "/h"
+        else
+            local avgHr = (tonumber(gains[code]) or 0) / elapsedHr
+            rateLabel = (Theme.isFiniteNum(avgHr) and avgHr > 0) and ("~" .. State.formatNumber(avgHr) .. "/h") or "--"
+        end
+        local multi = tonumber(State.getMultiplier(code)) or 1
+        local bpSub = string.format("x%s", State.formatNumber(multi))
+        local bpPct = 100
+        if type(Registry.getNextTrainingBreakpoint) == "function" then
+            local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, code)
+            if okBp and type(bp) == "table" then
+                bpPct = tonumber(bp.progressPct) or 0
+                bpSub = string.format("x%s | Next: %s (%.0f%%)", State.formatNumber(multi), tostring(bp.label or code), bpPct)
+            else
+                bpSub = string.format("x%s | Max tier", State.formatNumber(multi))
+            end
+        end
+        local isActive = (code == act) or (sel ~= "" and code == sel)
+        local rowColor = (code == act) and ((isCombat == true) and "blitz" or "gold") or (STAT_COLORS[code] or "muted")
+        table.insert(rows, {
+            code = code,
+            left = code,
+            mid = State.formatNumber(curVal),
+            right = rateLabel,
+            sub = bpSub,
+            pct = bpPct,
+            color = rowColor,
+            active = isActive,
+        })
+    end
+    return rows
+end
+
+-- --- Milestone Roadmap ---
+function Telemetry.getMilestoneRoadmapRows(snap)
+    local s = type(snap) == "table" and snap or {}
+    local rows = {}
+    local actStat = tostring(s.activeStat or State.activeTrainStat or "FS")
+
+    local bp = type(s.nextBreakpoint) == "table" and s.nextBreakpoint or nil
+    if not bp and type(Registry.getNextTrainingBreakpoint) == "function" then
+        local okBp, fetched = pcall(Registry.getNextTrainingBreakpoint, actStat)
+        if okBp and type(fetched) == "table" then
+            bp = fetched
+        end
+    end
+    if bp and (tonumber(bp.req) or 0) > 0 then
+        local bpPct = math.clamp(tonumber(bp.progressPct) or 0, 0, 100)
+        local rem = math.max(0, (tonumber(bp.req) or 0) - (tonumber(bp.current) or 0))
+        local liveSec = tonumber(State.getRollingRatePerSec(actStat)) or 0
+        local rightTxt = (Theme.isFiniteNum(liveSec) and liveSec > 0)
+            and State.formatDuration(rem / liveSec)
+            or ("Need " .. State.formatNumber(rem))
+        table.insert(rows, {
+            left = "BP " .. actStat,
+            mid = tostring(bp.label or "Next Tier"),
+            right = rightTxt,
+            sub = string.format("%.1f%% | x%s jump", bpPct, State.formatNumber(tonumber(bp.jumpMult) or 1)),
+            pct = bpPct,
+            color = "blitz",
+        })
+    else
+        table.insert(rows, {
+            left = "BP " .. actStat,
+            mid = "Max unlocked tier",
+            right = "DONE",
+            sub = "100% unlocked",
+            pct = 100,
+            color = "active",
+        })
+    end
+
+    local roiStat = tostring(s.roiStat or actStat)
+    local tokens = tonumber(State.getStat("Tokens")) or 0
+    local okUp, upPrice, upNext = pcall(UpgradeService.getUpgradeInfo, roiStat)
+    if okUp and (tonumber(upPrice) or 0) > 0 then
+        local p = tonumber(upPrice)
+        local pct = math.clamp((tokens / p) * 100, 0, 100)
+        local tokMin = tonumber(s.rankTokMin) or (type(State.getRankTokenPerMin) == "function" and tonumber(State.getRankTokenPerMin()) or 0)
+        local rightTxt
+        if tokens >= p then
+            rightTxt = "READY"
+        elseif tokMin > 0 then
+            rightTxt = State.formatDuration(((p - tokens) / tokMin) * 60)
+        else
+            rightTxt = string.format("%.0f%%", pct)
+        end
+        table.insert(rows, {
+            left = "ROI " .. roiStat,
+            mid = "Next x" .. State.formatNumber(tonumber(upNext) or 1),
+            right = rightTxt,
+            sub = string.format("%s / %s Tok", State.formatNumber(tokens), State.formatNumber(p)),
+            pct = pct,
+            color = (tokens >= p) and "active" or "gold",
+        })
+    else
+        table.insert(rows, {
+            left = "ROI " .. roiStat,
+            mid = "Max multi reached",
+            right = "MAX",
+            sub = State.formatNumber(tokens) .. " Tok banked",
+            pct = 100,
+            color = "active",
+        })
+    end
+
+    local okNr, nextRank = pcall(State.getNextRankReqs)
+    if okNr and type(nextRank) == "table" then
+        local req = type(nextRank.req) == "table" and nextRank.req or {}
+        local tpReq = tonumber(req.TotalPower or req.TP) or 0
+        local aliveReq = tonumber(req.AliveTime) or 0
+        local tpPct = (tpReq > 0) and math.clamp(((tonumber(State.getStat("TP")) or 0) / tpReq) * 100, 0, 100) or 100
+        local alivePct = (aliveReq > 0) and math.clamp(((tonumber(State.getStat("AliveTime")) or 0) / aliveReq) * 100, 0, 100) or 100
+        local rankPct = math.min(tpPct, alivePct)
+        local etaTxt = "Ready"
+        local okEta, rawEta = pcall(TrainService.getNextRankETA)
+        if okEta and type(rawEta) == "string" then
+            etaTxt = string.gsub(rawEta, "^Next Rank%s*%b():%s*", "")
+            if #etaTxt > 18 then
+                etaTxt = string.sub(etaTxt, 1, 18)
+            end
+        end
+        table.insert(rows, {
+            left = "RANK",
+            mid = tostring(nextRank.nickname or ("#" .. tostring(nextRank.nextRankNum or "?"))),
+            right = string.format("%.0f%%", rankPct),
+            sub = string.format("TP %.0f%% | Alive %.0f%% | %s", tpPct, alivePct, etaTxt),
+            pct = rankPct,
+            color = (rankPct >= 100) and "active" or "gold",
+        })
+    else
+        table.insert(rows, {
+            left = "RANK",
+            mid = "Max / Syncing",
+            right = "--",
+            sub = "Current: " .. tostring(State.getStat("Rank") or "?"),
+            pct = 100,
+            color = "muted",
+        })
+    end
+
+    local tc = (type(State.getTimeCoinInfo) == "function") and (State.getTimeCoinInfo() or {}) or {}
+    if tc.loaded == true then
+        local coins = tonumber(tc.coins) or 0
+        local x2 = type(tc.x2SkillSpeed) == "table" and tc.x2SkillSpeed or {}
+        if x2.owned == true then
+            table.insert(rows, {
+                left = "TC SHOP",
+                mid = "x2 Skill Speed",
+                right = "OWNED",
+                sub = State.formatNumber(coins) .. " TC available",
+                pct = 100,
+                color = "active",
+            })
+        else
+            local target = tonumber(x2.price) or 799
+            if target <= 0 then
+                target = 799
+            end
+            local pct = math.clamp((coins / target) * 100, 0, 100)
+            local rightTxt = (coins >= target) and "BUY" or string.format("%s/%s", State.formatNumber(coins), State.formatNumber(target))
+            table.insert(rows, {
+                left = "TC SHOP",
+                mid = "x2 Skill Speed",
+                right = rightTxt,
+                sub = string.format("+%d TC/hr | %.0f%%", tonumber(tc.coinsPerHour) or 0, pct),
+                pct = pct,
+                color = (coins >= target) and "active" or "info",
+            })
+        end
+    else
+        table.insert(rows, {
+            left = "TC SHOP",
+            mid = "Time Coins",
+            right = "SYNC",
+            sub = "Waiting for TimeCoinRemote...",
+            pct = 0,
+            color = "muted",
+        })
+    end
+
+    return rows
+end
+
+-- --- Activity Feed ---
+local function resolveActivityColor(tag)
+    local t = string.upper(tostring(tag or ""))
+    if string.find(t, "UPGRADE", 1, true) or string.find(t, "PACK", 1, true) or string.find(t, "QUEST", 1, true) or string.find(t, "PRESET", 1, true) then
+        return "gold"
+    end
+    if string.find(t, "KILL", 1, true) or string.find(t, "BLITZ", 1, true) then
+        return "blitz"
+    end
+    if string.find(t, "ERR", 1, true) or string.find(t, "DEATH", 1, true) or string.find(t, "HOP", 1, true) or string.find(t, "WATCHDOG", 1, true) then
+        return "danger"
+    end
+    if string.find(t, "WARP", 1, true) or string.find(t, "BOOT", 1, true) or string.find(t, "SELFTEST", 1, true) then
+        return "active"
+    end
+    return "muted"
+end
+
+function Telemetry.getActivityFeedRows(limit)
+    local maxRows = tonumber(limit) or 6
+    local items = {}
+    if type(Watcher.getHighSignalActions) == "function" then
+        local ok, res = pcall(Watcher.getHighSignalActions, maxRows)
+        if ok and type(res) == "table" then
+            items = res
+        end
+    end
+    local rows = {}
+    for _, entry in ipairs(items) do
+        if type(entry) == "table" then
+            local tag = tostring(entry.tag or "SYS")
+            table.insert(rows, {
+                left = "[" .. tag .. "]",
+                mid = tostring(entry.detail or ""),
+                right = tostring(entry.t or ""),
+                color = resolveActivityColor(tag),
+            })
+        end
+    end
+    if #rows == 0 then
+        table.insert(rows, {
+            left = "[SYS]",
+            mid = "No high-signal events recorded yet.",
+            right = "--:--",
+            color = "muted",
+        })
+    end
+    return rows
+end
+
+-- --- Chart Series & Samples ---
+local function buildTrendDeltaSeries(field, maxBars)
+    local ok, hist = pcall(Watcher.getTrendHistory)
+    if not ok or type(hist) ~= "table" or #hist == 0 then
+        return nil
+    end
+    local out = {}
+    if field == "fps" then
+        local startIdx = math.max(1, #hist - maxBars + 1)
+        for i = startIdx, #hist do
+            table.insert(out, math.max(0, tonumber(hist[i].fps) or 0))
+        end
+        return out
+    end
+    if #hist >= 2 then
+        local startIdx = math.max(2, #hist - maxBars + 1)
+        for i = startIdx, #hist do
+            local prev = hist[i - 1]
+            local cur = hist[i]
+            local dtMin = math.max(0.1, (tonumber(cur.tMin) or 0) - (tonumber(prev.tMin) or 0))
+            local dv = math.max(0, (tonumber(cur[field]) or 0) - (tonumber(prev[field]) or 0))
+            table.insert(out, (dv / dtMin) * 60)
+        end
+    end
+    return (#out > 0) and out or nil
+end
+
+function Telemetry.getChartMetricSample(metricId, snap)
+    local id = string.upper(tostring(metricId or "AUTO"))
+    local s = type(snap) == "table" and snap or {}
+    if id == "FS" or id == "BT" then
+        local liveSec = tonumber(State.getRollingRatePerSec(id)) or 0
+        local rateHr = (Theme.isFiniteNum(liveSec) and liveSec > 0) and (liveSec * 3600) or 0
+        return {
+            value = rateHr,
+            readout = string.format("%s +%s/hr", id, State.formatNumber(rateHr)),
+            color = (id == "FS") and "danger" or "gold",
+            title = id .. " Rate",
+            series = { rateHr },
+        }
+    end
+    if id == "SHD" then
+        local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
+        local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or (tonumber(s.shardHr) or 0)
+        local hist = buildTrendDeltaSeries("shards", 14)
+        if hist then
+            table.insert(hist, shardHr)
+        end
+        return {
+            value = shardHr,
+            readout = string.format("+%s Shd/hr", State.formatNumber(shardHr)),
+            color = "blitz",
+            title = "Shard Yield",
+            series = hist or { shardHr },
+        }
+    end
+    if id == "KILLS" then
+        local gains = State.getSessionGains() or {}
+        local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
+        local killHr = (tonumber(s.killHr) or 0)
+        if killHr <= 0 then
+            killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
+        end
+        local hist = buildTrendDeltaSeries("kills", 14)
+        if hist then
+            table.insert(hist, killHr)
+        end
+        return {
+            value = killHr,
+            readout = string.format("%s K/hr", State.formatNumber(killHr)),
+            color = "blitz",
+            title = "Kills Rate",
+            series = hist or { killHr },
+        }
+    end
+    if id == "FPS" then
+        local perf = Watcher.getPerfSnapshot() or {}
+        local fps = math.floor(tonumber(perf.fps) or 0)
+        local hist = buildTrendDeltaSeries("fps", 14)
+        if hist then
+            table.insert(hist, fps)
+        end
+        return {
+            value = fps,
+            readout = string.format("%d FPS", fps),
+            color = (fps >= 45) and "active" or ((fps >= 25) and "gold" or "danger"),
+            title = "FPS History",
+            series = hist or { fps },
+        }
+    end
+    local val = tonumber(s.sampleVal) or 0
+    return {
+        value = val,
+        readout = tostring(s.readout or "0/hr"),
+        color = tostring(s.barColor or "gold"),
+        title = "Live Rate",
+        series = { val },
+    }
+end
+
+-- --- Contextual Alert Banner ---
+function Telemetry.resolveAlertBanner(snap)
+    if State.updateGuardPaused == true then
+        return {
+            visible = true,
+            title = "UPDATE GUARD PAUSED",
+            text = "Game PlaceVersion changed. Automation paused for safety; review Universal tab.",
+        }
+    end
+    local dk = (type(snap) == "table" and type(snap.deltaKey) == "table") and snap.deltaKey
+        or ((type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil)
+    if type(dk) == "table" then
+        if dk.locked == true then
+            return {
+                visible = true,
+                title = "DELTA KEY-LOCK ACTIVE",
+                text = "Delta key expired or locked. Renew key and click Sync Key.",
+            }
+        elseif dk.state == "WARNING" then
+            local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
+            return {
+                visible = true,
+                title = "DELTA KEY EXPIRING SOON",
+                text = string.format("Key expires in ~%dm. Renew before lock engages.", wm),
+            }
+        end
+    end
+    local wd = (type(Watcher.getRateHealth) == "function") and Watcher.getRateHealth() or nil
+    if type(wd) == "table" and (wd.status == "STALLED" or wd.status == "DEGRADED") then
+        return {
+            visible = true,
+            title = "WATCHDOG ALERT",
+            text = string.format("%s: %s", tostring(wd.status), tostring(wd.reason or "Yield dropped")),
+        }
+    end
+    return {
+        visible = false,
+        title = "",
+        text = "",
+    }
+end
+
+return Telemetry
+end
+
 -- ================= MODULE: ui/theme =================
 __modules["ui/theme"] = function(require)
 -- --- Services ---
@@ -47218,6 +48446,7 @@ local UIHub = require("ui_hub")
 local UniversalDumper = require("universal_dumper")
 local UniversalTab = require("universal_tab")
 local Theme = require("ui/theme")
+local Telemetry = require("ui/telemetry")
 local TabCommand = require("ui/tab_command")
 local TabTraining = require("ui/tab_training")
 local TabCombat = require("ui/tab_combat")
@@ -47263,26 +48492,7 @@ local TAB_REFRESHERS = {
 
 -- --- Mini-HUD Helpers ---
 local function shortenZoneLabel(zoneStr)
-    local s = tostring(zoneStr or "")
-    s = string.gsub(s, "^%s+", "")
-    s = string.gsub(s, "%s+$", "")
-    if s == "" then
-        return "None"
-    end
-    s = string.gsub(s, "^%[[%w_]+%]%s*", "")
-    s = string.gsub(s, "%s*%(TP:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(BT:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(FS:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(PP:[^)]*%)", "")
-    s = string.gsub(s, "%s*%(x[^)]*%)", "")
-    local zNum, zName = string.match(s, "^Zone%s+(%d+)%s*:%s*([^%-]+)")
-    if zNum and zName then
-        zName = string.gsub(zName, "%s+$", "")
-        return "Z" .. zNum .. " " .. zName
-    end
-    s = string.gsub(s, "%s+%-%s+.*$", "")
-    s = string.gsub(s, "%s+$", "")
-    return s ~= "" and s or "None"
+    return Telemetry.shortenZoneLabel(zoneStr)
 end
 
 UI.shortenZoneLabel = shortenZoneLabel
@@ -47375,10 +48585,28 @@ local function updateMiniHud(ctx, perf, sharedSnap)
         if type(pill.setProgress) == "function" then
             pill:setProgress(pct)
         end
+        if type(pill.setDrawerData) == "function" then
+            local actStat = tostring((syncEta and syncEta.stat) or snap.activeStat or State.activeTrainStat or "FS")
+            local statSec = tonumber(State.getRollingRatePerSec(actStat)) or 0
+            local statHr = (Theme.isFiniteNum(statSec) and statSec > 0) and (statSec * 3600) or 0
+            local pipeParts = {}
+            local stages = Telemetry.getDecisionPipeline(snap)
+            for _, st in ipairs(stages) do
+                table.insert(pipeParts, tostring(st.tag or "") .. ":" .. tostring(st.value or "--"))
+            end
+            pill:setDrawerData({
+                goalText = string.format("%s | %s", tostring(snap.goalLabel or "Active Goal"), tostring(snap.valText or "")),
+                progressPct = pct or 0,
+                kpi1 = string.format("K %s/h", State.formatNumber(snap.killHr)),
+                kpi2 = string.format("S +%s/h", State.formatNumber(snap.shardHr)),
+                kpi3 = string.format("%s +%s/h", actStat, State.formatNumber(statHr)),
+                pipelineText = table.concat(pipeParts, " > "),
+            })
+        end
     end)
 end
 
-local function setupMiniHud(hub)
+local function setupMiniHud(hub, ctx)
     local pill = hub:addDraggablePill("GENESIS SPTS | Booting...", "activity")
     if not pill then
         return nil
@@ -47429,6 +48657,38 @@ local function setupMiniHud(hub)
                     if tog and type(tog.SetValue) == "function" then
                         pcall(tog.SetValue, tog, true)
                     end
+                end,
+            },
+        })
+    end
+    if type(pill.setDrawerModes) == "function" then
+        pill:setDrawerModes({
+            {
+                label = "Best AFK",
+                accent = "gold",
+                onClick = function()
+                    TabCommand.applyPreset(hub, ctx or UI.ctx, "best_afk_farm")
+                end,
+            },
+            {
+                label = "Quest",
+                accent = "active",
+                onClick = function()
+                    TabCommand.applyPreset(hub, ctx or UI.ctx, "quest_pilot")
+                end,
+            },
+            {
+                label = "Blitz",
+                accent = "blitz",
+                onClick = function()
+                    TabCommand.applyPreset(hub, ctx or UI.ctx, "shard_blitz")
+                end,
+            },
+            {
+                label = "BT Death",
+                accent = "gold",
+                onClick = function()
+                    TabCommand.applyPreset(hub, ctx or UI.ctx, "bt_death")
                 end,
             },
         })
@@ -48043,24 +49303,8 @@ local function resolveTabObject(ctx, tabName)
 end
 
 local function resolveActiveBannerState(sharedSnap)
-    if State.updateGuardPaused == true then
-        return true, "UPDATE GUARD PAUSED", "Game PlaceVersion changed. Automation paused for safety; review Universal tab."
-    end
-    local dk = (type(sharedSnap) == "table" and type(sharedSnap.deltaKey) == "table") and sharedSnap.deltaKey
-        or ((type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil)
-    if type(dk) == "table" then
-        if dk.locked == true then
-            return true, "DELTA KEY-LOCK ACTIVE", "Delta key expired or locked. Renew key and click Sync Key."
-        elseif dk.state == "WARNING" then
-            local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
-            return true, "DELTA KEY EXPIRING SOON", string.format("Key expires in ~%dm. Renew before lock engages.", wm)
-        end
-    end
-    local wd = (type(Watcher.getRateHealth) == "function") and Watcher.getRateHealth() or nil
-    if type(wd) == "table" and (wd.status == "STALLED" or wd.status == "DEGRADED") then
-        return true, "WATCHDOG ALERT", string.format("%s: %s", tostring(wd.status), tostring(wd.reason or "Yield dropped"))
-    end
-    return false, "", ""
+    local b = Telemetry.resolveAlertBanner(sharedSnap)
+    return b.visible == true, tostring(b.title or ""), tostring(b.text or "")
 end
 
 local function syncActiveTabBanner(ctx, activeTab, sharedSnap)
@@ -48245,7 +49489,6 @@ function UI.init(onUnload)
         hub = hub,
         lastBtnTexts = {},
         dynamicRefreshers = {},
-        miniHudPill = setupMiniHud(hub),
         afkOverlay = setupAfkOverlay(hub),
         setLabelIfChanged = function(key, lbl, txt)
             if not lbl or type(lbl.SetText) ~= "function" or lastTexts[key] == txt then
@@ -48255,6 +49498,7 @@ function UI.init(onUnload)
             pcall(lbl.SetText, lbl, txt)
         end,
     }
+    ctx.miniHudPill = setupMiniHud(hub, ctx)
     UI.ctx = ctx
 
     local function safeBuildTab(tabName, fn)
