@@ -795,6 +795,78 @@ local function findPeriodicReq(info, dataKey, qKey)
     return 0
 end
 
+function QuestService.getSecondsUntilPeriodicReset(questType, nowUtcEpoch)
+    local epoch = tonumber(nowUtcEpoch) or os.time()
+    local t = os.date("!*t", epoch)
+    local secOfDay = (t.hour * 3600) + (t.min * 60) + t.sec
+    local targetSec = 5 * 3600
+    if questType == "Weekly" then
+        local daysUntilSat = (7 - t.wday) % 7
+        if daysUntilSat == 0 and secOfDay >= targetSec then
+            daysUntilSat = 7
+        end
+        return math.max(1, (daysUntilSat * 86400) + (targetSec - secOfDay))
+    end
+    if secOfDay < targetSec then
+        return math.max(1, targetSec - secOfDay)
+    end
+    return math.max(1, (86400 - secOfDay) + targetSec)
+end
+
+local function parsePeriodicRewardValue(val)
+    if type(val) == "number" then
+        return (val > 0 and val == val and val ~= math.huge) and val or 0
+    elseif type(val) == "string" then
+        local parsed = (type(State.parseShorthand) == "function") and State.parseShorthand(val) or (tonumber(val) or 0)
+        return (type(parsed) == "number" and parsed > 0 and parsed == parsed and parsed ~= math.huge) and parsed or 0
+    elseif type(val) == "table" then
+        local nested = val.Token or val.Tokens
+        if nested ~= nil then
+            return parsePeriodicRewardValue(nested)
+        end
+    end
+    return 0
+end
+
+local function readRewardFromMeta(meta)
+    if type(meta) ~= "table" then
+        return 0
+    end
+    for _, field in ipairs({ "Reward", "Token", "Tokens", "RewardToken", "RewardTokens" }) do
+        local v = parsePeriodicRewardValue(meta[field])
+        if v > 0 then
+            return v
+        end
+    end
+    return 0
+end
+
+local function extractPeriodicRewardTokens(info, dataKey, qKey, questType)
+    if type(info) == "table" then
+        local qKeyStr = tostring(qKey)
+        for _, statBucket in pairs(info) do
+            if type(statBucket) == "table" then
+                local sub = statBucket[dataKey]
+                if type(sub) == "table" then
+                    local meta = sub[qKey] or sub[qKeyStr]
+                    local reward = readRewardFromMeta(meta)
+                    if reward > 0 then
+                        return reward
+                    end
+                end
+            end
+        end
+        local topReward = readRewardFromMeta(info[qKey] or info[qKeyStr])
+        if topReward > 0 then
+            return topReward
+        end
+    end
+    local tier = tonumber(string.match(tostring(qKey or ""), "(%d+)$")) or 1
+    local exp = math.clamp(tier - 1, 0, 8)
+    local base = (questType == "Weekly") and 50000 or 10000
+    return base * (3 ^ exp)
+end
+
 local function claimPeriodic(remoteTag, dataKey)
     if isClaimingPeriodic[dataKey] == true then
         return 0
@@ -892,6 +964,8 @@ local function collectPeriodicTargets(questType, dataKey)
         meta.metadataLoading = true
     end
     local etaFilter = Config.get("q_periodic_eta_filter") ~= false
+    local resetGateEnabled = Config.get("q_periodic_reset_gate") ~= false
+    local resetSec = QuestService.getSecondsUntilPeriodicReset(questType)
     local maxEtaMin = (questType == "Weekly")
         and (tonumber(Config.get("q_weekly_max_eta_min")) or 720)
         or (tonumber(Config.get("q_daily_max_eta_min")) or 120)
@@ -911,7 +985,7 @@ local function collectPeriodicTargets(questType, dataKey)
                 if req > 0 then
                     local met = prog >= req
                     local remaining = math.max(0, req - prog)
-                    local pct = math.min(100, math.floor((prog / req) * 1000) / 10)
+                    local pct = math.clamp((prog / req) * 100, 0, 100)
                     if not met then
                         meta.alivePending = meta.alivePending + 1
                     end
@@ -925,6 +999,7 @@ local function collectPeriodicTargets(questType, dataKey)
                         req = req,
                         remaining = remaining,
                         etaSec = remaining * 60,
+                        resetSec = resetSec,
                         met = met,
                         inProgress = not met,
                         eligible = false,
@@ -945,7 +1020,7 @@ local function collectPeriodicTargets(questType, dataKey)
                     local met = prog >= req
                     local remaining = math.max(0, req - prog)
                     local estSec = remaining * 2.5
-                    local pct = math.min(100, math.floor((prog / req) * 1000) / 10)
+                    local pct = math.clamp((prog / req) * 100, 0, 100)
                     table.insert(out, {
                         questType = questType,
                         kind = "extra",
@@ -956,6 +1031,7 @@ local function collectPeriodicTargets(questType, dataKey)
                         req = req,
                         remaining = remaining,
                         etaSec = estSec,
+                        resetSec = resetSec,
                         met = met,
                         eligible = not met,
                         infeasible = false,
@@ -994,8 +1070,13 @@ local function collectPeriodicTargets(questType, dataKey)
                             etaSec = pwSec
                         end
                     end
-                    local feasible = (not etaFilter) or (maxEtaMin <= 0) or (etaSec <= (maxEtaMin * 60))
-                    local pct = math.min(100, math.floor((prog / req) * 1000) / 10)
+                    local etaCapFeasible = (not etaFilter) or (maxEtaMin <= 0) or (etaSec <= (maxEtaMin * 60))
+                    local resetFeasible = (not resetGateEnabled) or (etaSec <= (resetSec * 0.92))
+                    local feasible = etaCapFeasible and resetFeasible
+                    local skipReason = (not resetFeasible) and "reset_deadline" or ((not etaCapFeasible) and "eta_cap" or nil)
+                    local rewardTokens = extractPeriodicRewardTokens(info, dataKey, keyStr, questType)
+                    local evTokensPerHr = (etaSec < math.huge) and (rewardTokens / math.max(etaSec / 3600, 0.05)) or 0
+                    local pct = math.clamp((prog / req) * 100, 0, 100)
                     table.insert(out, {
                         questType = questType,
                         kind = "stat",
@@ -1006,6 +1087,10 @@ local function collectPeriodicTargets(questType, dataKey)
                         req = req,
                         remaining = remaining,
                         etaSec = etaSec,
+                        resetSec = resetSec,
+                        rewardTokens = rewardTokens,
+                        evTokensPerHr = evTokensPerHr,
+                        skipReason = skipReason,
                         met = met,
                         eligible = (not met) and feasible,
                         infeasible = (not met) and (not feasible),
@@ -1137,7 +1222,7 @@ function QuestService.getMainQuestTargets()
     for _, r in ipairs(reqs) do
         local reqVal = tonumber(r.req) or 0
         local curVal = tonumber(r.current) or 0
-        local pct = reqVal > 0 and math.min(100, math.floor((curVal / reqVal) * 1000) / 10) or 100
+        local pct = reqVal > 0 and math.clamp((curVal / reqVal) * 100, 0, 100) or 100
         table.insert(out, {
             questType = "Main",
             kind = r.kind,
@@ -1266,6 +1351,8 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         tostring(Config.get("event_auto_farm_enabled") == true),
         tostring(Config.get("q_auto_periodic_mob") == true),
         tostring(Config.get("q_periodic_eta_filter") ~= false),
+        tostring(Config.get("q_periodic_reset_gate") ~= false),
+        tostring(Config.get("q_periodic_ev_routing") ~= false),
         tostring(tonumber(Config.get("q_daily_max_eta_min")) or 120),
         tostring(tonumber(Config.get("q_weekly_max_eta_min")) or 720),
         tostring(tonumber(Config.get("event_min_readiness_pct")) or 1),
@@ -1310,6 +1397,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         and Config.get("surv_strict_stealth") ~= true
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
+    local evRoutingEnabled = Config.get("q_periodic_ev_routing") ~= false
     local chosen = nil
     local chosenBucket = nil
     local chosenBucketIdx = nil
@@ -1318,24 +1406,64 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         if bucket == "Daily" and dailyBucketIdx == nil then
             dailyBucketIdx = bIdx
         end
-        local targets = bucketTargets[bucket]
-        if targets then
-            for _, t in ipairs(targets) do
-                local isExemptBucket = (bucket == "Daily" or bucket == "Weekly" or bucket == "Main")
-                local isSkippedMsJf = skipMsJf
-                    and isExemptBucket
-                    and (t.statCode == "MS" or t.statCode == "JF")
-                    and not (concurrentMsJfBlocked and isExemptBucket)
-                if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
-                    chosen = t
-                    chosenBucket = bucket
-                    chosenBucketIdx = bIdx
-                    break
+        local isPeriodicBucket = (bucket == "Daily" or bucket == "Weekly")
+        if evRoutingEnabled and isPeriodicBucket then
+            local evCandidates = {}
+            for _, pBucket in ipairs({ "Daily", "Weekly" }) do
+                local pRows = bucketTargets[pBucket]
+                if type(pRows) == "table" then
+                    for _, t in ipairs(pRows) do
+                        local isSkippedMsJf = skipMsJf
+                            and (t.statCode == "MS" or t.statCode == "JF")
+                            and not concurrentMsJfBlocked
+                        if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
+                            table.insert(evCandidates, t)
+                        end
+                    end
                 end
             end
-        end
-        if chosen then
-            break
+            if #evCandidates > 0 then
+                table.sort(evCandidates, function(a, b)
+                    local eva = tonumber(a.evTokensPerHr) or 0
+                    local evb = tonumber(b.evTokensPerHr) or 0
+                    if eva ~= evb then
+                        return eva > evb
+                    end
+                    local ea = tonumber(a.etaSec) or math.huge
+                    local eb = tonumber(b.etaSec) or math.huge
+                    if ea ~= eb then
+                        return ea < eb
+                    end
+                    if a.questType ~= b.questType then
+                        return a.questType == "Daily"
+                    end
+                    return tostring(a.questKey or "") < tostring(b.questKey or "")
+                end)
+                chosen = evCandidates[1]
+                chosenBucket = tostring(chosen.questType or bucket)
+                chosenBucketIdx = bIdx
+                break
+            end
+        else
+            local targets = bucketTargets[bucket]
+            if targets then
+                for _, t in ipairs(targets) do
+                    local isExemptBucket = (bucket == "Daily" or bucket == "Weekly" or bucket == "Main")
+                    local isSkippedMsJf = skipMsJf
+                        and isExemptBucket
+                        and (t.statCode == "MS" or t.statCode == "JF")
+                        and not (concurrentMsJfBlocked and isExemptBucket)
+                    if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
+                        chosen = t
+                        chosenBucket = bucket
+                        chosenBucketIdx = bIdx
+                        break
+                    end
+                end
+            end
+            if chosen then
+                break
+            end
         end
     end
     local promotedDailyKey = nil
@@ -1359,6 +1487,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
             if type(d) == "table"
                 and d.kind == "stat"
                 and d.infeasible == true
+                and d.skipReason ~= "reset_deadline"
                 and d.met ~= true
                 and (filterStat == nil or d.statCode == filterStat)
             then
@@ -1388,7 +1517,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         local stickyHeld = false
         if lastStickyPeriodic.key ~= nil
             and lastStickyPeriodic.cacheKeyBase == cacheKey
-            and (now - lastStickyPeriodic.at) < 15.0
+            and (now - lastStickyPeriodic.at) < 30.0
         then
             local higherNonPeriodic = (chosen ~= nil and chosen.questType ~= "Daily" and chosen.questType ~= "Weekly")
             local fasterUnskippedDaily = (chosen ~= nil and chosen.questType == "Daily" and chosen.promotedFromFilter ~= true and lastStickyPeriodic.questType ~= "Daily")
@@ -1398,7 +1527,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
                     local pRows = bucketTargets[pBucket]
                     if type(pRows) == "table" then
                         for _, row in ipairs(pRows) do
-                            if type(row) == "table" and tostring(row.questKey or "") == lastStickyPeriodic.key and row.met ~= true then
+                            if type(row) == "table" and tostring(row.questKey or "") == lastStickyPeriodic.key and row.met ~= true and row.eligible == true then
                                 stickyMatch = row
                                 break
                             end

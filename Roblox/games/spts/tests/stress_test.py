@@ -9537,7 +9537,7 @@ def test_v8_2_3_phase3_regressions() -> None:
         and sim_safe_engage(100, 1000, 0.8, False, False) is False
         and sim_safe_engage(100, 1000, 0.8, True, False) is True
         and sim_safe_engage(100, 1000, 0.8, True, True) is False
-        and "local fsOneShot = (maxHp > 0 and myFS >= maxHp * 2)" in opp_fn
+        and "local fsOneShot = (maxHp > 0 and myFS >= maxHp * 5)" in opp_fn
         and "local ppMelt = hasSoul and (" in opp_fn
         and "local maxRange = tonumber(meta.clickRange) or 600" in atk_plr_fn
         and "if dist <= maxRange and nowSpecial >= serverUntil" in atk_plr_fn
@@ -9667,7 +9667,7 @@ def test_v8_2_4_oscillation_dumbbell_and_self_tp() -> None:
         "local dailyPromoCapSec = math.min(20 * 3600, math.max(dailyMaxSec, weeklyMaxSec))" in prio_fn
         and "or (chosen == nil)" in prio_fn
         and "local lastStickyPeriodic = { key = nil, questType = nil, at = 0, cacheKeyBase = \"\" }" in quest_src
-        and "(now - lastStickyPeriodic.at) < 15.0" in prio_fn
+        and "(now - lastStickyPeriodic.at) < 30.0" in prio_fn
         and "local higherNonPeriodic =" in prio_fn
         and "local fasterUnskippedDaily =" in prio_fn
         and sim_daily_promo_all_weekly_skipped(6.5, 120, 720, None) is True
@@ -10852,6 +10852,172 @@ def test_v8_6_2_contracts() -> None:
     )
 
 
+def test_v8_7_phase1_contracts() -> None:
+    import datetime as _dt
+
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+    ab_src = (SPTS_SRC / "services" / "auto_best.lua").read_text(encoding="utf-8")
+
+    check(
+        "v8.7.P1.ConfigDefaults",
+        "tr_bt_same_chain_oscillator = true" in cfg_src
+        and "cb_auto_finish_max_missing = 1" in cfg_src
+        and "rep_hero_opp_wait_alive_rank = true" in cfg_src
+        and "q_periodic_reset_gate = true" in cfg_src
+        and "q_periodic_ev_routing = true" in cfg_src,
+        "config.lua missing v8.7 Phase 1 DEFAULTS keys",
+    )
+
+    def sim_format_pct(pct: float) -> str:
+        if pct != pct or pct == float("inf") or pct == float("-inf"):
+            pct = 0.0
+        p = max(0.0, min(100.0, float(pct)))
+        if p <= 0:
+            return "0%"
+        if p >= 100:
+            return "100%"
+        if p < 0.01:
+            return f"{p:.4f}%"
+        if p < 1:
+            return f"{p:.3f}%"
+        if p < 10:
+            return f"{p:.2f}%"
+        return f"{p:.1f}%"
+
+    check(
+        "v8.7.P1.StateFormatPctAndNextRankProgress",
+        "function State.formatPct(pct)" in state_src
+        and 'string.format("%.4f%%", p)' in state_src
+        and 'string.format("%.3f%%", p)' in state_src
+        and 'string.format("%.2f%%", p)' in state_src
+        and 'string.format("%.1f%%", p)' in state_src
+        and sim_format_pct(0) == "0%"
+        and sim_format_pct(100) == "100%"
+        and sim_format_pct(0.0042) == "0.0042%"
+        and sim_format_pct(0.028) == "0.028%"
+        and sim_format_pct(2.234) == "2.23%"
+        and sim_format_pct(89.54) == "89.5%"
+        and sim_format_pct(float("nan")) == "0%"
+        and "function State.getNextRankProgress()" in state_src
+        and "waitingAliveOnly = (tpMet == true) and (aliveReqMin > 0) and (aliveCurMin < aliveReqMin)" in state_src
+        and "aliveRemMin = aliveRemMin" in state_src,
+        "state.lua missing State.formatPct or State.getNextRankProgress contract",
+    )
+
+    def sim_reset_sec(quest_type: str, dt_utc: _dt.datetime) -> int:
+        lua_wday = ((dt_utc.weekday() + 1) % 7) + 1
+        sec_of_day = dt_utc.hour * 3600 + dt_utc.minute * 60 + dt_utc.second
+        target_sec = 5 * 3600
+        if quest_type == "Weekly":
+            days_until_sat = (7 - lua_wday) % 7
+            if days_until_sat == 0 and sec_of_day >= target_sec:
+                days_until_sat = 7
+            return max(1, days_until_sat * 86400 + (target_sec - sec_of_day))
+        if sec_of_day < target_sec:
+            return max(1, target_sec - sec_of_day)
+        return max(1, (86400 - sec_of_day) + target_sec)
+
+    sat_before = _dt.datetime(2026, 12, 26, 4, 0, 0, tzinfo=_dt.timezone.utc)
+    sat_after = _dt.datetime(2026, 12, 26, 6, 0, 0, tzinfo=_dt.timezone.utc)
+    fri_noon = _dt.datetime(2026, 12, 25, 12, 0, 0, tzinfo=_dt.timezone.utc)
+    prio_fn = quest_src.split("local function findPrioritizedTarget(", 1)[1].split("function QuestService.getNextPrioritizedTarget()", 1)[0]
+    collect_fn = quest_src.split("local function collectPeriodicTargets(", 1)[1].split("function QuestService.getDailyQuestTargets()", 1)[0]
+    check(
+        "v8.7.P1.QuestResetGateEvRoutingAndHysteresis",
+        "function QuestService.getSecondsUntilPeriodicReset(questType, nowUtcEpoch)" in quest_src
+        and 'os.date("!*t", epoch)' in quest_src
+        and "local function extractPeriodicRewardTokens(info, dataKey, qKey, questType)" in quest_src
+        and sim_reset_sec("Daily", sat_before) == 3600
+        and sim_reset_sec("Daily", sat_after) == 23 * 3600
+        and sim_reset_sec("Weekly", sat_before) == 3600
+        and sim_reset_sec("Weekly", sat_after) == (7 * 86400 - 3600)
+        and sim_reset_sec("Weekly", fri_noon) == 17 * 3600
+        and 'Config.get("q_periodic_reset_gate") ~= false' in collect_fn
+        and "etaSec <= (resetSec * 0.92)" in collect_fn
+        and '"reset_deadline"' in collect_fn
+        and "evTokensPerHr = evTokensPerHr" in collect_fn
+        and "rewardTokens = rewardTokens" in collect_fn
+        and 'math.floor((prog / req) * 1000) / 10' not in collect_fn
+        and 'Config.get("q_periodic_ev_routing") ~= false' in prio_fn
+        and "table.sort(evCandidates," in prio_fn
+        and "(now - lastStickyPeriodic.at) < 30.0" in prio_fn
+        and "row.met ~= true and row.eligible == true" in prio_fn
+        and 'Config.get("q_periodic_reset_gate") ~= false' in prio_fn,
+        "quest_service.lua missing reset countdown, EV routing, or 30s sticky eligible gate",
+    )
+
+    resolve_fn = train_src.split("function TrainService.resolveTargetStat()", 1)[1].split("if Config.get(\"tr_auto_push_next_zone\")", 1)[0]
+    bt_fn = train_src.split("local function trainBT()", 1)[1].split("function TrainService.getActiveZonePushEta()", 1)[0] if "function TrainService.getActiveZonePushEta()" in train_src else train_src.split("local function trainBT()", 1)[1]
+    hop_fn = train_src.split("function TrainService.triggerServerHop(", 1)[1].split("local function ", 1)[0]
+    top_locals = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    check(
+        "v8.7.P1.TrainCliffSnipeBtOscAndHopBreaker",
+        "function TrainService.requestImmediateRecloak()" in train_src
+        and "local function evaluateCliffBreakpointSnipe()" in resolve_fn
+        and "isQuickCliff = (jm >= 2 and pwSec <= 1200 and pct >= 75)" in resolve_fn
+        and "isMegaCliff = (jm >= 20 and pwSec <= 14400 and pct >= 20)" in resolve_fn
+        and "jm / math.max(pwSec / 60, 1)" in resolve_fn
+        and "origCap * 1.25" in resolve_fn
+        and '(tonumber(preTarget.resetSec) or math.huge) <= 1800' in resolve_fn
+        and "local function findSameChainStepDown(ladderTbl, floorIdx)" in bt_fn
+        and 'Config.get("tr_bt_same_chain_oscillator") ~= false and hpBtRatio >= 25' in bt_fn
+        and "(os.clock() - btTier1EnteredAt) >= 3.0 and hpPct < (btTier1EntryHpPct + 1.0)" in bt_fn
+        and "btDutyState.sameChainOscActive = true" in bt_fn
+        and "BT Same-Chain Regen" in bt_fn
+        and 'hpPct <= emergPct or btEmergencyRetreat' in bt_fn
+        and 'ui dodge hop (unknown)' in hop_fn
+        and "tsState.unknownHopCircuitUntil = now + 180.0" in hop_fn
+        and "#pruned >= 5" in hop_fn
+        and "HOP_CIRCUIT_BREAKER" in hop_fn
+        and top_locals <= 141,
+        f"train_service.lua missing v8.7 Phase 1 Cliff Snipe / BT Same-Chain Oscillator / Hop Circuit Breaker (top_locals={top_locals})",
+    )
+
+    af_fn = combat_src.split("function v3State.resolveSafeAutoFinishIndex(", 1)[1].split("local function updateHuntIndexSnapshot(", 1)[0]
+    check(
+        "v8.7.P1.CombatAutoFinishMaxMissing",
+        'Config.get("cb_auto_finish_max_missing")' in af_fn
+        and "if maxMissing == 0 or missing <= maxMissing then" in af_fn
+        and "missing < bestMissing or (missing == bestMissing and sid > bestId)" in af_fn
+        and "QuestService.claimIndexSetsNow()" in af_fn,
+        "combat_service.lua missing cb_auto_finish_max_missing gate or fewest-missing ordering",
+    )
+
+    opp_fn = rep_src.split("local function findHeroOppCandidate(", 1)[1].split("local function matchesSide(", 1)[0]
+    end_opp_fn = rep_src.split("local function endHeroOpp(", 1)[1].split("function RepService.needsStep()", 1)[0]
+    needs_fn = rep_src.split("function RepService.needsStep()", 1)[1].split("function RepService.engageCounterTarget(", 1)[0]
+    check(
+        "v8.7.P1.RepHeroOppRankGateAndSafety",
+        "function heroOppState.getRankAliveGateState()" in rep_src
+        and "function RepService.getHeroOppStatus()" in rep_src
+        and '"STANDBY_RANK"' in rep_src
+        and "getRankAliveGateState()" in needs_fn
+        and "local fsOneShot = (maxHp > 0 and myFS >= maxHp * 5)" in opp_fn
+        and "(oHrp.Position - hrp.Position).Magnitude <= 450" in opp_fn
+        and "bystanderUnsafe = true" in opp_fn
+        and "TrainService.requestImmediateRecloak" in end_opp_fn,
+        "rep_service.lua missing getHeroOppStatus, STANDBY_RANK gate, 5x FS margin, 450-stud bystander veto, or recloak",
+    )
+
+    check(
+        "v8.7.P1.AutoBestPhase1Flags",
+        "q_periodic_reset_gate = true" in ab_src
+        and "q_periodic_ev_routing = true" in ab_src
+        and "tr_bt_same_chain_oscillator = true" in ab_src
+        and "tr_auto_snipe_breakpoint = true" in ab_src
+        and "cb_auto_finish_safe_index = true" in ab_src
+        and "cb_auto_finish_max_missing = 1" in ab_src
+        and "rep_hero_opportunist = true" in ab_src
+        and "rep_hero_opp_wait_alive_rank = true" in ab_src,
+        "auto_best.lua missing v8.7 Phase 1 brain flags in buildOptimalBasePatch",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v8.6.2 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -10973,6 +11139,7 @@ def main() -> int:
     test_v8_6_0_phase10_contracts()
     test_v8_6_1_contracts()
     test_v8_6_2_contracts()
+    test_v8_7_phase1_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

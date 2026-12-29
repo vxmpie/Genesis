@@ -343,12 +343,58 @@ local function isHeroOppTierEligible()
     return rep >= 0
 end
 
+function heroOppState.getRankAliveGateState()
+    if Config.get("rep_hero_opp_wait_alive_rank") == false then
+        return false, nil, 0
+    end
+    local prog = (type(State.getNextRankProgress) == "function") and State.getNextRankProgress() or nil
+    if type(prog) == "table" and prog.waitingAliveOnly == true then
+        return true, prog.nickname, tonumber(prog.aliveRemMin) or 0
+    end
+    return false, nil, 0
+end
+
+function RepService.getHeroOppStatus()
+    local enabled = Config.get("rep_hero_opportunist") == true
+    local targetTier = tonumber(Config.get("rep_hero_target_tier")) or 5
+    local bonus = State.getReputationBonusInfo() or {}
+    local curTier = tonumber(bonus.tier) or 0
+    local bonusPct = tonumber(bonus.bonusPct) or 0
+    local rankBlocked, waitRank, aliveRemMin = heroOppState.getRankAliveGateState()
+    local state = "ARMED"
+    local reason = string.format("Watching villains (Tier %d/%d)", curTier, targetTier)
+    if not enabled then
+        state = "DISABLED"
+        reason = "Toggle off"
+    elseif not isHeroOppTierEligible() then
+        state = "MAX_TIER"
+        reason = string.format("Tier %d/%d (+%d%%)", curTier, targetTier, bonusPct)
+    elseif heroOppState.active == true then
+        state = "ACTIVE"
+        reason = "Engaging " .. tostring(heroOppState.target and heroOppState.target.Name or "Villain")
+    elseif rankBlocked == true then
+        state = "STANDBY_RANK"
+        reason = string.format("Wait %s (%dm Alive)", tostring(waitRank or "Rank"), math.ceil(aliveRemMin or 0))
+    end
+    return {
+        enabled = enabled,
+        state = state,
+        tier = curTier,
+        targetTier = targetTier,
+        bonusPct = bonusPct,
+        waitingRank = waitRank,
+        aliveRemMin = aliveRemMin,
+        reason = reason,
+    }
+end
+
 local function findHeroOppCandidate(unlocked)
     local now = os.clock()
     local skipFriends = Config.get("rep_skip_friends") ~= false
     local skipAllies = Config.get("rep_skip_allies") ~= false
     local myFS = State.getStat("FS") * State.getDamageMultiplier()
     local rawPP = State.getStat("PP")
+    local myMaxHp = State.getEffectiveMaxHp()
     local hasSoul = unlocked and unlocked.SoulAttack == true
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
@@ -375,13 +421,43 @@ local function findHeroOppCandidate(unlocked)
                     local blockedByPower = (pRatio ~= nil and pRatio >= 1.25)
                     local blockedByLb = (lbTag ~= nil and (tonumber(lbTag.place) or 9999) <= 100 and not (maxHp > 0 and myFS >= maxHp * 3))
                     if (not enemyCanMeltUs) and (not blockedByPower) and (not blockedByLb) then
-                        local fsOneShot = (maxHp > 0 and myFS >= maxHp * 2)
+                        local fsOneShot = (maxHp > 0 and myFS >= maxHp * 5)
                         local ppMelt = hasSoul and (
                             (enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111))
                             or ((State.getPowerSenseAlpha(plr) or 0) > 0 and not enemyCanMeltUs)
                         )
                         if fsOneShot or ppMelt then
-                            return plr
+                            local bystanderUnsafe = false
+                            for _, other in ipairs(Players:GetPlayers()) do
+                                if other ~= LocalPlayer and other ~= plr then
+                                    local skipO = (skipFriends and State.isFriendCached(other, false))
+                                        or (skipAllies and KillLogService.isAllySquadMember(other))
+                                    if not skipO then
+                                        local oChar = other.Character
+                                        local oHum = oChar and oChar:FindFirstChildOfClass("Humanoid")
+                                        local oHrp = oChar and oChar:FindFirstChild("HumanoidRootPart")
+                                        local oSafe = oChar ~= nil and (oChar:FindFirstChild("SafeZoneShield") ~= nil or oChar:FindFirstChildOfClass("ForceField") ~= nil)
+                                        if oChar and oHum and oHrp and oHum.Health > 0 and (not oSafe) and (oHrp.Position - hrp.Position).Magnitude <= 450 then
+                                            local oRatio = State.getPlayerPowerRatio(other)
+                                            local oInvis = tonumber(other:GetAttribute("SPTS_Invisible")) or 0
+                                            local oLb = State.getPlayerLeaderboardTag(other)
+                                            local oMaxHp = State.getPlayerRealMaxHp(oHum)
+                                            if (oRatio ~= nil and oRatio >= 0.5)
+                                                or (rawPP > 0 and oInvis >= rawPP * 5)
+                                                or (oLb ~= nil and (tonumber(oLb.place) or 9999) <= 100)
+                                                or (oMaxHp <= 0)
+                                                or (myMaxHp > 0 and oMaxHp >= myMaxHp * 0.5)
+                                            then
+                                                bystanderUnsafe = true
+                                                break
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                            if not bystanderUnsafe then
+                                return plr
+                            end
                         end
                     end
                 end
@@ -533,6 +609,9 @@ local function endHeroOpp(restorePos)
     if restorePos and retCf and not State.isDead then
         Movement.tpTo(retCf, { skyPlatform = true })
     end
+    if type(TrainService.requestImmediateRecloak) == "function" then
+        pcall(TrainService.requestImmediateRecloak)
+    end
 end
 
 function RepService.needsStep()
@@ -554,6 +633,7 @@ function RepService.needsStep()
         and State.isBtRetreating ~= true
         and State.getHpPercent() >= 80
         and isHeroOppTierEligible()
+        and not select(1, heroOppState.getRankAliveGateState())
     then
         local now = os.clock()
         if now >= heroOppState.cooldownUntil then
@@ -965,7 +1045,7 @@ function RepService.step()
         return true
     end
 
-    if Config.get("rep_enabled") ~= true and (heroOppState.active == true or (Config.get("rep_hero_opportunist") == true and now >= heroOppState.cooldownUntil and isHeroOppTierEligible())) then
+    if Config.get("rep_enabled") ~= true and (heroOppState.active == true or (Config.get("rep_hero_opportunist") == true and now >= heroOppState.cooldownUntil and isHeroOppTierEligible() and not select(1, heroOppState.getRankAliveGateState()))) then
         if not heroOppState.active then
             local cand = findHeroOppCandidate(unlocked)
             if cand then

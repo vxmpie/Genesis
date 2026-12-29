@@ -1741,10 +1741,17 @@ function v3State.resolveSafeAutoFinishIndex(zones, readOnly)
     if readOnly and type(cache) == "table" and (cache.at or 0) > 0 and (now - cache.at) < 5.0 then
         return cache.zone, (cache.zone ~= nil) and "auto_finish_index" or nil, cache.entry
     end
+    local maxMissing = tonumber(Config.get("cb_auto_finish_max_missing"))
+    if maxMissing == nil then
+        maxMissing = 1
+    elseif maxMissing < 0 then
+        maxMissing = 0
+    end
     local zoneList = (type(zones) == "table") and zones or Registry.getMonsterZones()
     local sets = Registry.getHuntIndexStatus()
     local bestEntry = nil
     local bestZone = nil
+    local bestMissing = math.huge
     local claimCandidate = nil
     for _, s in ipairs(sets) do
         if type(s) == "table"
@@ -1757,11 +1764,17 @@ function v3State.resolveSafeAutoFinishIndex(zones, readOnly)
                     claimCandidate = s
                 end
             else
-                local z = findZoneById(zoneList, s.id)
-                if z and CombatService.isZoneSafe(z) == true then
-                    if bestEntry == nil or (tonumber(s.id) or 0) < (tonumber(bestEntry.id) or 0) then
-                        bestEntry = s
-                        bestZone = z
+                local missing = math.max(0, (tonumber(s.total) or 0) - (tonumber(s.owned) or 0))
+                if maxMissing == 0 or missing <= maxMissing then
+                    local z = findZoneById(zoneList, s.id)
+                    if z and CombatService.isZoneSafe(z) == true then
+                        local sid = tonumber(s.id) or 0
+                        local bestId = bestEntry and (tonumber(bestEntry.id) or 0) or -1
+                        if bestEntry == nil or missing < bestMissing or (missing == bestMissing and sid > bestId) then
+                            bestEntry = s
+                            bestZone = z
+                            bestMissing = missing
+                        end
                     end
                 end
             end

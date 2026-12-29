@@ -337,6 +337,26 @@ function State.formatNumber(n)
     return string.format("%.2f%s", scaled, suf)
 end
 
+function State.formatPct(pct)
+    local p = tonumber(pct) or 0
+    if p ~= p or p == math.huge or p == -math.huge then
+        p = 0
+    end
+    p = math.clamp(p, 0, 100)
+    if p <= 0 then
+        return "0%"
+    elseif p >= 100 then
+        return "100%"
+    elseif p < 0.01 then
+        return string.format("%.4f%%", p)
+    elseif p < 1 then
+        return string.format("%.3f%%", p)
+    elseif p < 10 then
+        return string.format("%.2f%%", p)
+    end
+    return string.format("%.1f%%", p)
+end
+
 local function decodeLetterPow(suf)
     if type(suf) ~= "string" or #suf == 0 or not string.match(suf, "^[a-z]+$") then
         return nil
@@ -1543,6 +1563,33 @@ function State.getNextRankReqs()
         nickname = tostring(nextEntry.Nickname or ("Rank #" .. tostring(nextNum))),
         req = reqTbl,
         raw = nextEntry,
+    }
+end
+
+function State.getNextRankProgress()
+    local nr = State.getNextRankReqs()
+    if type(nr) ~= "table" or type(nr.req) ~= "table" then
+        return nil
+    end
+    local tpCur = tonumber(State.getStat("TP")) or 0
+    local tpReq = tonumber(nr.req.TotalPower or nr.req.TP) or 0
+    local tpMet = (tpReq <= 0) or (tpCur >= tpReq)
+    local aliveCurMin = tonumber(State.getStat("AliveTime")) or 0
+    local aliveReqMin = tonumber(nr.req.AliveTime) or 0
+    local aliveRemMin = math.max(0, aliveReqMin - aliveCurMin)
+    local alivePct = (aliveReqMin > 0) and math.clamp((aliveCurMin / aliveReqMin) * 100, 0, 100) or 100
+    local waitingAliveOnly = (tpMet == true) and (aliveReqMin > 0) and (aliveCurMin < aliveReqMin)
+    return {
+        nextRankNum = nr.nextRankNum,
+        nickname = nr.nickname,
+        tpCur = tpCur,
+        tpReq = tpReq,
+        tpMet = tpMet,
+        aliveCurMin = aliveCurMin,
+        aliveReqMin = aliveReqMin,
+        aliveRemMin = aliveRemMin,
+        alivePct = alivePct,
+        waitingAliveOnly = waitingAliveOnly,
     }
 end
 

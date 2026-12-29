@@ -116,6 +116,8 @@ local tsState = {
     lastGuardSquadCheckAt = 0,
     lastGuardSquadFireAt = 0,
     breakpointSnipe = nil,
+    unknownHopTimestamps = {},
+    unknownHopCircuitUntil = 0,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -211,6 +213,9 @@ local btDutyState = {
     baseStepIdx = 0,
     lastBtMulti = 0,
     nextStepMinReqBT = 0,
+    sameChainOscActive = false,
+    sameChainOscCount = 0,
+    sameChainStepKey = nil,
 }
 
 local function formatBtStepLabel(step)
@@ -1877,40 +1882,107 @@ function TrainService.resolveTargetStat()
     if mode == "Quest Priority Auto" or mode == "Main Quest Auto" then
         preTarget = QuestService.getNextPrioritizedTarget()
         if preTarget then
-            if preTarget.statCode then
+            local qType = tostring(preTarget.questType or "")
+            if qType == "Main" or qType == "Special" or preTarget.kind == "extra" then
                 zonePushState.activeInfo = nil
                 tsState.breakpointSnipe = nil
-                return preTarget.statCode, "priority_" .. string.lower(tostring(preTarget.questType or "quest"))
-            elseif preTarget.kind == "extra" then
+                if preTarget.statCode then
+                    return preTarget.statCode, "priority_" .. string.lower(qType)
+                elseif preTarget.kind == "extra" then
+                    return nil, "quest_mob"
+                end
+            elseif qType == "Daily"
+                and (tonumber(preTarget.resetSec) or math.huge) <= 1800
+                and (tonumber(preTarget.etaSec) or math.huge) <= 1800
+                and preTarget.statCode
+            then
                 zonePushState.activeInfo = nil
                 tsState.breakpointSnipe = nil
-                return nil, "quest_mob"
+                return preTarget.statCode, "priority_daily"
             end
         end
     end
-    if Config.get("tr_auto_snipe_breakpoint") ~= true then
-        tsState.breakpointSnipe = nil
-    elseif Config.get("tr_enabled") == true
-        and State.paused ~= true
-        and State.updateGuardPaused ~= true
-        and State.isEvading ~= true
-        and State.isCombatRetreating ~= true
-        and State.isQuestTalking ~= true
-        and State.isRollingPack ~= true
-        and Config.get("event_xmas_auto_enabled") ~= true
-    then
+    local function evaluateCliffBreakpointSnipe()
+        if Config.get("tr_enabled") ~= true
+            or State.paused == true
+            or State.updateGuardPaused == true
+            or State.isEvading == true
+            or State.isCombatRetreating == true
+            or State.isQuestTalking == true
+            or State.isRollingPack == true
+            or Config.get("event_xmas_auto_enabled") == true
+        then
+            tsState.breakpointSnipe = nil
+            return nil
+        end
+        local function isStatAreaUnlocked(stat)
+            if type(Registry.getTrainingAreas) ~= "function" then
+                return true
+            end
+            local okAreas, areas = pcall(Registry.getTrainingAreas, stat)
+            if not okAreas or type(areas) ~= "table" or #areas == 0 then
+                return true
+            end
+            for _, a in ipairs(areas) do
+                if type(a) == "table" and a.verified == true then
+                    if type(Registry.canUseTrainingArea) ~= "function" or Registry.canUseTrainingArea(a, stat) then
+                        return true
+                    end
+                end
+            end
+            return false
+        end
+        local function getPwEta(statName, reqVal)
+            local estRate = 0
+            if type(Registry.estimateStatRatePerSec) == "function" then
+                local okRate, r = pcall(Registry.estimateStatRatePerSec, statName, { useColdEstimate = true })
+                if okRate then
+                    estRate = tonumber(r) or 0
+                end
+            end
+            if estRate <= 0 then
+                return math.huge
+            end
+            if type(Registry.estimatePiecewiseEta) == "function" then
+                local okPw, pw = pcall(Registry.estimatePiecewiseEta, statName, reqVal, estRate)
+                if okPw and type(pw) == "number" and pw >= 0 and pw == pw then
+                    return pw
+                end
+            end
+            local curVal = tonumber(State.getStat(statName)) or 0
+            return math.max(0, (reqVal - curVal) / estRate)
+        end
         if type(tsState.breakpointSnipe) == "table" then
             local active = tsState.breakpointSnipe
             local cur = tonumber(State.getStat(active.stat)) or 0
-            if cur >= (tonumber(active.targetReq) or math.huge) then
+            local targetReq = tonumber(active.targetReq) or math.huge
+            if cur >= targetReq then
                 Watcher.recordAction("SNIPE", string.format("Reached %s breakpoint %s (%s)", tostring(active.stat), tostring(active.label), State.formatNumber(cur)))
+                tsState.breakpointSnipe = nil
+            else
+                local refreshedPw = getPwEta(active.stat, targetReq)
+                local origCap = tonumber(active.origCap) or 1200
+                if refreshedPw <= (origCap * 1.25) and isStatAreaUnlocked(active.stat) then
+                    active.etaSec = refreshedPw
+                    active.pct = (targetReq > 0) and math.clamp((cur / targetReq) * 100, 0, 100) or (tonumber(active.pct) or 0)
+                    zonePushState.activeInfo = {
+                        kind = "breakpoint_snipe",
+                        stat = active.stat,
+                        label = active.label,
+                        jumpMult = active.jumpMult,
+                        pct = active.pct,
+                        current = cur,
+                        req = targetReq,
+                        etaSec = refreshedPw,
+                    }
+                    return active.stat
+                end
                 tsState.breakpointSnipe = nil
             end
         end
         local best = nil
         local bestScore = -1
         if type(Registry.getNextTrainingBreakpoint) == "function" then
-            local minPct = tonumber(Config.get("tr_auto_snipe_min_pct")) or 90
             for _, stat in ipairs({ "FS", "BT", "PP" }) do
                 local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
                 if okBp and type(bp) == "table" and bp.unlocked ~= false then
@@ -1918,24 +1990,12 @@ function TrainService.resolveTargetStat()
                     local jm = tonumber(bp.jumpMult) or 1
                     local req = tonumber(bp.req) or 0
                     local cur = tonumber(bp.current) or (tonumber(State.getStat(stat)) or 0)
-                    if pct >= minPct and jm >= 2 and req > cur then
-                        local areaUnlocked = true
-                        if type(Registry.getTrainingAreas) == "function" then
-                            local okAreas, areas = pcall(Registry.getTrainingAreas, stat)
-                            if okAreas and type(areas) == "table" and #areas > 0 then
-                                areaUnlocked = false
-                                for _, a in ipairs(areas) do
-                                    if type(a) == "table" and a.verified == true then
-                                        if type(Registry.canUseTrainingArea) ~= "function" or Registry.canUseTrainingArea(a, stat) then
-                                            areaUnlocked = true
-                                            break
-                                        end
-                                    end
-                                end
-                            end
-                        end
-                        if areaUnlocked then
-                            local score = 90 + (pct * 0.1) + math.min(5, jm * 0.1)
+                    if req > cur and isStatAreaUnlocked(stat) then
+                        local pwSec = getPwEta(stat, req)
+                        local isQuickCliff = (jm >= 2 and pwSec <= 1200 and pct >= 75)
+                        local isMegaCliff = (jm >= 20 and pwSec <= 14400 and pct >= 20)
+                        if isQuickCliff or isMegaCliff then
+                            local score = jm / math.max(pwSec / 60, 1)
                             if score > bestScore then
                                 bestScore = score
                                 best = {
@@ -1944,6 +2004,8 @@ function TrainService.resolveTargetStat()
                                     label = tostring(bp.label or (stat .. " Next Tier")),
                                     jumpMult = jm,
                                     pct = pct,
+                                    etaSec = pwSec,
+                                    origCap = isMegaCliff and 14400 or 1200,
                                 }
                             end
                         end
@@ -1961,8 +2023,18 @@ function TrainService.resolveTargetStat()
                 pct = best.pct,
                 current = tonumber(State.getStat(best.stat)) or 0,
                 req = best.targetReq,
+                etaSec = best.etaSec,
             }
-            return best.stat, "breakpoint_snipe"
+            return best.stat
+        end
+        return nil
+    end
+    if Config.get("tr_auto_snipe_breakpoint") ~= true then
+        tsState.breakpointSnipe = nil
+    else
+        local snipeStat = evaluateCliffBreakpointSnipe()
+        if snipeStat then
+            return snipeStat, "breakpoint_snipe"
         end
     end
     if Config.get("tr_auto_push_next_zone") == true
@@ -2515,16 +2587,41 @@ local function trainBT()
             exitRealFly(true)
         end
 
+    local function findSameChainStepDown(ladderTbl, floorIdx)
+        local cur = ladderTbl[floorIdx]
+        if cur and (tonumber(cur.chainIdx) or 0) > 0 and (tonumber(cur.areaIdx) or 0) > 1 then
+            local targetAreaIdx = cur.areaIdx - 1
+            for _, s in ipairs(ladderTbl) do
+                if s.chainIdx == cur.chainIdx and s.areaIdx == targetAreaIdx then
+                    return s
+                end
+            end
+        end
+        return nil
+    end
+
             if btRetreatActive then
             TrainService.unequipDumbbellIfNeeded(false)
             local hpPct = State.getHpPercent()
             local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
             local deepPct = math.min(retreatPct - 1, tonumber(Config.get("tr_bt_hp_deep_retreat_pct")) or 25)
             local emergPct = math.min(deepPct - 1, tonumber(Config.get("tr_bt_hp_emergency_pct")) or 15)
+            local floorIdx = activeTargetIdx
+            local hpBtRatio = State.getEffectiveMaxHp() / math.max(bt, 1)
+            local sameChainStep = (Config.get("tr_bt_same_chain_oscillator") ~= false and hpBtRatio >= 25)
+                and findSameChainStepDown(ladder, floorIdx)
+                or nil
             if (not btDeepRetreat) and (not btEmergencyRetreat) then
                 if btTier1EnteredAt == 0 then
                     btTier1EnteredAt = os.clock()
                     btTier1EntryHpPct = hpPct
+                elseif sameChainStep ~= nil and hpPct > emergPct and hpPct > deepPct then
+                    if (os.clock() - btTier1EnteredAt) >= 3.0 and hpPct < (btTier1EntryHpPct + 1.0) then
+                        btDeepRetreat = true
+                        btDutyState.sameChainOscActive = false
+                        btDutyState.sameChainStepKey = nil
+                        Watcher.recordAction("BT_RETREAT", string.format("Same-chain regen stalled %.1f%% -> %.1f%%, escalating to Tier-2", btTier1EntryHpPct, hpPct))
+                    end
                 elseif (os.clock() - btTier1EnteredAt) >= 5.0 and hpPct < (btTier1EntryHpPct - 2.0) then
                     btDeepRetreat = true
                     Watcher.recordAction("BT_RETREAT", string.format("Tier-1 net-drain %.1f%% -> %.1f%%, escalating to Tier-2", btTier1EntryHpPct, hpPct))
@@ -2572,9 +2669,10 @@ local function trainBT()
                     State.setDoing(tierLabel .. " (Sky Perch Regen)", "Train BT")
                 end
             end
-            local floorIdx = activeTargetIdx
             if hpPct <= emergPct or btEmergencyRetreat then
                 btEmergencyRetreat = true
+                btDutyState.sameChainOscActive = false
+                btDutyState.sameChainStepKey = nil
                 local emergStep = (floorIdx > 3) and findSafeRetreatStep(floorIdx - 3) or nil
                 local emergDmg = (emergStep and emergStep.area) and (tonumber(emergStep.area.damage) or 0) or 0
                 if emergStep and emergStep.area and (not emergStep.isDeath) and (emergDmg <= 0 or bt >= (emergDmg * 10)) then
@@ -2592,6 +2690,8 @@ local function trainBT()
                 end
             elseif btDeepRetreat or hpPct <= deepPct then
                 btDeepRetreat = true
+                btDutyState.sameChainOscActive = false
+                btDutyState.sameChainStepKey = nil
                 local deepStep = (floorIdx > 2) and findSafeRetreatStep(floorIdx - 2) or nil
                 local deepDmg = (deepStep and deepStep.area) and (tonumber(deepStep.area.damage) or 0) or 0
                 if deepStep and deepStep.area and (not deepStep.isDeath) and (deepDmg <= 0 or bt >= (deepDmg * 10)) then
@@ -2607,7 +2707,22 @@ local function trainBT()
                     State.activeBtStepLabel = "Safe Regen"
                     retreatToSafeBasePool("BT Tier-2 Base Pool")
                 end
+            elseif sameChainStep ~= nil then
+                if not btDutyState.sameChainOscActive then
+                    btDutyState.sameChainOscActive = true
+                    btDutyState.sameChainOscCount = (tonumber(btDutyState.sameChainOscCount) or 0) + 1
+                end
+                btDutyState.sameChainStepKey = formatBtStepLabel(sameChainStep)
+                applyLadderStep(sameChainStep, false)
+                btDutyState.currentStepLabel = btDutyState.sameChainStepKey
+                State.activeBtStepLabel = btDutyState.sameChainStepKey
+                State.setDoing(
+                    string.format("BT Same-Chain Regen (%s + Chain #%s)", sameChainStep.area.label, tostring(sameChainStep.chainIdx)),
+                    "Train BT"
+                )
             else
+                btDutyState.sameChainOscActive = false
+                btDutyState.sameChainStepKey = nil
                 local retreatStep = (floorIdx > 1) and findSafeRetreatStep(floorIdx - 1) or nil
                 local retreatDmg = (retreatStep and retreatStep.area) and (tonumber(retreatStep.area.damage) or 0) or 0
                 if retreatStep and retreatStep.area and (not retreatStep.isDeath) and (retreatDmg <= 0 or bt >= (retreatDmg * 10)) then
@@ -2625,6 +2740,8 @@ local function trainBT()
                 end
             end
         else
+            btDutyState.sameChainOscActive = false
+            btDutyState.sameChainStepKey = nil
             if not ensureChainUnequippedBeforeWarp(bestArea, bestChainIdx, false) then
                 return nil
             end
@@ -3278,6 +3395,10 @@ local function stepPrivateServerFortress()
     return info, false
 end
 
+function TrainService.requestImmediateRecloak()
+    lastInvisAt = 0
+end
+
 function TrainService.setProxDodgeHold(durationSec, reason)
     local dur = math.clamp(tonumber(durationSec) or 10.0, 2.0, 60.0)
     local now = os.clock()
@@ -3314,6 +3435,37 @@ function TrainService.triggerServerHop(reason, opts)
         return false
     end
     local now = os.clock()
+    local isUnknownUiHop = string.find(lowerLabel, "ui dodge hop (unknown)", 1, true) ~= nil
+    if isUnknownUiHop then
+        if now < (tsState.unknownHopCircuitUntil or 0) then
+            if not State.isDead and not Movement.isAtSkyPerch(80) then
+                Movement.tpToSkyPerch({ emergency = true })
+            end
+            TrainService.setProxDodgeHold(10.0, "HOP_CIRCUIT_BREAKER: Sky Perch hold")
+            return false
+        end
+        if not isHopping then
+            tsState.unknownHopTimestamps = tsState.unknownHopTimestamps or {}
+            local pruned = {}
+            for _, ts in ipairs(tsState.unknownHopTimestamps) do
+                if (now - ts) <= 300 then
+                    table.insert(pruned, ts)
+                end
+            end
+            table.insert(pruned, now)
+            tsState.unknownHopTimestamps = pruned
+            if #pruned >= 5 then
+                tsState.unknownHopCircuitUntil = now + 180.0
+                tsState.unknownHopTimestamps = {}
+                Watcher.recordAction("HOP_CIRCUIT_BREAKER", "Blocked UI Dodge (Unknown) hop loop (>=5 in 5m); holding Sky Perch 180s")
+                if not State.isDead and not Movement.isAtSkyPerch(80) then
+                    Movement.tpToSkyPerch({ emergency = true })
+                end
+                TrainService.setProxDodgeHold(10.0)
+                return false
+            end
+        end
+    end
     if isHopping or (tsState.lastHopAt > 0 and (now - tsState.lastHopAt) < 15) then
         return false
     end
@@ -5080,6 +5232,9 @@ function TrainService.cleanupIfIdle()
     btDutyState.nextStepLabel = "None"
     btDutyState.selfHealStepLabel = "None"
     btDutyState.nextStepMinReqBT = 0
+    btDutyState.sameChainOscActive = false
+    btDutyState.sameChainOscCount = 0
+    btDutyState.sameChainStepKey = nil
     zonePushState.activeInfo = nil
     State.setActiveTrainStats(nil, nil)
 end
@@ -5221,6 +5376,11 @@ function TrainService.destroy()
     btDutyState.nextStepLabel = "None"
     btDutyState.selfHealStepLabel = "None"
     btDutyState.nextStepMinReqBT = 0
+    btDutyState.sameChainOscActive = false
+    btDutyState.sameChainOscCount = 0
+    btDutyState.sameChainStepKey = nil
+    tsState.unknownHopTimestamps = {}
+    tsState.unknownHopCircuitUntil = 0
     proxDodgeUntil = 0
     State.isProxDodgeActive = false
     proxWaitStartedAt = 0
