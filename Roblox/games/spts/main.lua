@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.2.2",
-    commit = "84cac42",
-    builtAt = "2026-12-29 07:42",
+    version = "v8.2.3",
+    commit = "b93382c",
+    builtAt = "2026-12-29 08:03",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "b93382c", date = "2026-12-29", message = "feat(spts): v8.2.3 Phase 3 ETA filter, Rep safety, FrostWraith, BT ladder & ROI fixes" },
+        { hash = "977fbdb", date = "2026-12-29", message = "build(spts): rebuild v8.2.2 main.lua bundle (84cac42)" },
         { hash = "84cac42", date = "2026-12-29", message = "fix(spts): v8.2.2 resolve Phase 2 live regressions and cross-service collisions" },
         { hash = "5dc6762", date = "2026-12-29", message = "build(spts): rebuild v8.2.1 main.lua bundle (d38c236)" },
         { hash = "d38c236", date = "2026-12-29", message = "feat(spts): v8.2.1 fix false quest-complete/ETA defects & add Full Audit Probe" },
         { hash = "c587db6", date = "2026-12-29", message = "build(spts): rebuild v8.2.0 main.lua bundle (92f1c19)" },
         { hash = "92f1c19", date = "2026-12-29", message = "feat(spts): v8.2.0 peak efficiency overdrive (compact HUD, safe index, opp, skill cache, SkillLooks)" },
         { hash = "ac8568c", date = "2026-12-29", message = "build(spts): rebuild v8.1.5 main.lua bundle (be14c20)" },
-        { hash = "be14c20", date = "2026-12-29", message = "feat(spts): v8.1.5 Update 1.39 native armor (MonsterBeam, Top-1000 tags, privacy guard)" },
-        { hash = "61ba800", date = "2026-12-29", message = "chore(spts): rebuild v8.1.4 main.lua bundle" },
     },
 }
 end
@@ -12203,7 +12203,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.2.2 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.2.3 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -15378,7 +15378,26 @@ function Registry.getLiveEventsSnapshot()
 end
 
 -- --- Step-Function Training Breakpoints ---
-local function collectTrainingTiers(statCode)
+local function resolveBtModeOptions(opts)
+    local btMode = (type(opts) == "table" and opts.btMode ~= nil) and tostring(opts.btMode) or nil
+    local safetyMult = (type(opts) == "table" and tonumber(opts.btSafetyMult)) or nil
+    if btMode == nil or safetyMult == nil then
+        pcall(function()
+            local cfg = require("config")
+            if type(cfg) == "table" and type(cfg.get) == "function" then
+                if btMode == nil then
+                    btMode = tostring(cfg.get("tr_bt_mode") or "Safe AFK")
+                end
+                if safetyMult == nil then
+                    safetyMult = tonumber(cfg.get("tr_bt_safety_mult")) or 2.5
+                end
+            end
+        end)
+    end
+    return btMode or "Safe AFK", safetyMult or 2.5
+end
+
+local function collectTrainingTiers(statCode, opts)
     local stat = tostring(statCode or "")
     local mq = tonumber(State.getStat("MainQuestNo")) or 0
     local tiers = {}
@@ -15410,11 +15429,17 @@ local function collectTrainingTiers(statCode)
             pushTier(db.reqStat, db.give, db.reqMainQuest, db.label)
         end
     elseif stat == "BT" then
+        local btMode, safetyMult = resolveBtModeOptions(opts)
+        local isDeathMode = (btMode == "Death-Train")
         local areas = Registry.getTrainingAreas("BT")
         local verifiedAreas = {}
         for _, area in ipairs(areas) do
             if area.verified == true and area.part then
-                pushTier(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
+                local aReq = tonumber(area.reqStat) or 0
+                local aDmg = tonumber(area.damage) or 0
+                local safeReq = math.max(aReq, aDmg * safetyMult)
+                local deathReq = math.max(aReq, (aDmg > 0) and (aDmg / 10) or aReq)
+                pushTier(isDeathMode and deathReq or safeReq, area.give, area.reqMainQuest, area.name or area.label)
                 if mq >= (tonumber(area.reqMainQuest) or 0) then
                     table.insert(verifiedAreas, area)
                 end
@@ -15424,7 +15449,9 @@ local function collectTrainingTiers(statCode)
         for _, ch in ipairs(chains) do
             local reqMulti = tonumber(ch.reqMulti) or 0
             local areaStart = tonumber(ch.areaStartBT) or 0
-            local baseReq = (areaStart > 0) and areaStart or ((reqMulti > 0) and reqMulti or (tonumber(ch.reqStat) or 0))
+            local baseReq = isDeathMode
+                and ((areaStart > 0) and areaStart or ((reqMulti > 0) and reqMulti or (tonumber(ch.reqStat) or 0)))
+                or ((reqMulti > 0) and reqMulti or ((areaStart > 0) and areaStart or (tonumber(ch.reqStat) or 0)))
             local reqGrowth = tonumber(ch.reqGrowth) or 2.65
             local chGive = math.max(1, tonumber(ch.give) or 1)
             local giveGrowth = tonumber(ch.giveGrowth) or 2
@@ -15468,9 +15495,9 @@ local function collectTrainingTiers(statCode)
     return tiers
 end
 
-function Registry.getNextTrainingBreakpoint(statCode)
+function Registry.getNextTrainingBreakpoint(statCode, opts)
     local stat = tostring(statCode or "")
-    local tiers = collectTrainingTiers(stat)
+    local tiers = collectTrainingTiers(stat, opts)
     if not tiers then
         return nil
     end
@@ -15495,8 +15522,10 @@ function Registry.getNextTrainingBreakpoint(statCode)
     end
 
     local safeCurGive = math.max(curGive, 1)
+    local btMode = (stat == "BT") and select(1, resolveBtModeOptions(opts)) or nil
     return {
         stat = stat,
+        btMode = btMode,
         label = bestNext.label,
         req = bestNext.req,
         current = curVal,
@@ -15519,7 +15548,14 @@ function Registry.estimateStatRatePerSec(statCode)
             useAfkPad = cfg.get("tr_ms_jf_use_afk_pad") == true
         end
     end)
+    local btMode, btSafetyMult = "Safe AFK", 2.5
+    if stat == "BT" then
+        btMode, btSafetyMult = resolveBtModeOptions(nil)
+    end
     local cacheKey = tostring(mult) .. ":" .. tostring(x2Mult) .. ":" .. tostring(useAfkPad)
+    if stat == "BT" then
+        cacheKey = cacheKey .. ":" .. tostring(btMode) .. ":" .. tostring(btSafetyMult)
+    end
     local cachedEntry = cache.coldRateCache[stat]
     local estRate = nil
     if cachedEntry and cachedEntry.key == cacheKey and (now - cachedEntry.at) < 5.0 then
@@ -15600,7 +15636,7 @@ function Registry.estimateStatRatePerSec(statCode)
     return estRate, "estimated"
 end
 
-function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
+function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec, opts)
     local stat = tostring(statCode or "")
     local curVal = tonumber(State.getStat(stat)) or 0
     local target = tonumber(targetVal) or 0
@@ -15620,7 +15656,7 @@ function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
     end
 
     local linearEtaSec = (target - curVal) / rate
-    local tiers = collectTrainingTiers(stat)
+    local tiers = collectTrainingTiers(stat, opts)
     if not tiers or #tiers == 0 then
         return linearEtaSec, {
             linearEtaSec = linearEtaSec,
@@ -19425,7 +19461,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     if skySiege then
         posMode = "Hover Above"
     end
-    local canOneShotSwordRain = (zonePp > 0 and pp > zonePp)
+    local canOneShotSwordRain = (zonePp > 0 and zonePp == zonePp and pp == pp and pp ~= math.huge and pp > zonePp)
     local canOneShotSoul = (zonePp > 0 and (pp * dmgMult) >= (zonePp * 111))
     local canOneShotSlam = (zoneFs > 0 and fs > zoneFs and zoneHp > 0 and zoneHp <= fs * 0.8 * 4 * dmgMult)
     local canOneShotFS = (zoneHp > 0 and (fs * dmgMult) >= zoneHp)
@@ -19491,7 +19527,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     if aoESafe
         and skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("SwordRain", unlocked) and isSkillReady("SwordRain")
-        and (isManual or (zone.pp > 0 and pp > zone.pp))
+        and (isManual or (zonePp > 0 and zonePp == zonePp and pp == pp and pp ~= math.huge and pp > zonePp))
     then
         if fireCombatSkillRemote({ "Skill_SwordRain", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
@@ -19613,7 +19649,12 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
             local clickRange = tonumber(meta.clickRange) or 200
             local inRange = (myHrp ~= nil and skillPart ~= nil and skillPart.Parent ~= nil)
                 and ((myHrp.Position - skillPart.Position).Magnitude <= clickRange)
-            local selfTpBlocked = (meta.selfTeleports == true and hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true)
+            local isFrostWraithSafe = (tostring(skillId) == "FrostWraithSkill" or meta.mode == "FrostWraith")
+                and meta.selfTeleports == true
+                and CombatService.isZoneSafe(zone) == true
+                and (zonePp > 0 and pp >= zonePp * monsterRatio)
+            local selfTpBlocked = (not isFrostWraithSafe)
+                and (meta.selfTeleports == true and hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true)
             if (not selfTpBlocked) and canTargetMonster and hazardOk and inRange then
                 local cdKey = "Special_" .. tostring(skillId)
                 local srvKey = tostring(meta.cdKey or "SpecialSkillAt")
@@ -28120,12 +28161,15 @@ local specialAcceptBackoffUntil = {}
 local specialClaimBackoffUntil = {}
 local lastStarterPackDismissAt = 0
 local lastTokenGiftClaimAt = 0
-local prioritizedCache = { at = 0, key = "", result = nil }
+local prioritizedCache = { at = 0, key = "", result = nil, promotedDailyKey = nil }
+local lastPromotedDailyKey = nil
 
 local function invalidatePrioritizedCache()
     prioritizedCache.at = 0
     prioritizedCache.key = ""
     prioritizedCache.result = nil
+    prioritizedCache.promotedDailyKey = nil
+    lastPromotedDailyKey = nil
 end
 
 local function isSurvivalBusy()
@@ -29073,6 +29117,7 @@ local function collectPeriodicTargets(questType, dataKey)
                         met = met,
                         eligible = (not met) and feasible,
                         infeasible = (not met) and (not feasible),
+                        capMin = maxEtaMin,
                         rateSource = rateSrc,
                         readinessPct = pct,
                     })
@@ -29117,12 +29162,24 @@ function QuestService.getPeriodicFilterSummary()
     local weekly, weeklyMeta = collectPeriodicTargets("Weekly", "WeeklyQuest")
     local dailyEligible, dailySkipped = 0, 0
     local weeklyEligible, weeklySkipped = 0, 0
+    local skippedDetails = {}
+    local dailyCapMin = tonumber(Config.get("q_daily_max_eta_min")) or 120
+    local weeklyCapMin = tonumber(Config.get("q_weekly_max_eta_min")) or 720
     for _, row in ipairs(daily) do
         if type(row) == "table" then
             if row.eligible == true then
                 dailyEligible = dailyEligible + 1
             elseif row.infeasible == true then
                 dailySkipped = dailySkipped + 1
+                if row.kind == "stat" then
+                    table.insert(skippedDetails, {
+                        questType = "Daily",
+                        questKey = tostring(row.questKey or row.name or ""),
+                        statCode = row.statCode,
+                        etaSec = tonumber(row.etaSec) or math.huge,
+                        capMin = tonumber(row.capMin) or dailyCapMin,
+                    })
+                end
             end
         end
     end
@@ -29132,8 +29189,28 @@ function QuestService.getPeriodicFilterSummary()
                 weeklyEligible = weeklyEligible + 1
             elseif row.infeasible == true then
                 weeklySkipped = weeklySkipped + 1
+                if row.kind == "stat" then
+                    table.insert(skippedDetails, {
+                        questType = "Weekly",
+                        questKey = tostring(row.questKey or row.name or ""),
+                        statCode = row.statCode,
+                        etaSec = tonumber(row.etaSec) or math.huge,
+                        capMin = tonumber(row.capMin) or weeklyCapMin,
+                    })
+                end
             end
         end
+    end
+    table.sort(skippedDetails, function(a, b)
+        local ea = tonumber(a.etaSec) or math.huge
+        local eb = tonumber(b.etaSec) or math.huge
+        if ea ~= eb then
+            return ea < eb
+        end
+        return tostring(a.questKey) < tostring(b.questKey)
+    end)
+    while #skippedDetails > 6 do
+        table.remove(skippedDetails)
     end
     local alivePending = ((dailyMeta and dailyMeta.alivePending) or 0) + ((weeklyMeta and weeklyMeta.alivePending) or 0)
     local disabledMobPending = ((dailyMeta and dailyMeta.disabledMobPending) or 0) + ((weeklyMeta and weeklyMeta.disabledMobPending) or 0)
@@ -29144,6 +29221,8 @@ function QuestService.getPeriodicFilterSummary()
         weeklyEligible = weeklyEligible,
         weeklySkipped = weeklySkipped,
         totalSkipped = dailySkipped + weeklySkipped,
+        skippedDetails = skippedDetails,
+        promotedDailyKey = lastPromotedDailyKey,
         alivePending = alivePending,
         disabledMobPending = disabledMobPending,
         metadataLoading = metadataLoading,
@@ -29320,7 +29399,13 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
     local chosen = nil
-    for _, bucket in ipairs(order) do
+    local chosenBucket = nil
+    local chosenBucketIdx = nil
+    local dailyBucketIdx = nil
+    for bIdx, bucket in ipairs(order) do
+        if bucket == "Daily" and dailyBucketIdx == nil then
+            dailyBucketIdx = bIdx
+        end
         local targets = bucketTargets[bucket]
         if targets then
             for _, t in ipairs(targets) do
@@ -29331,6 +29416,8 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
                     and not (concurrentMsJfBlocked and isExemptBucket)
                 if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
                     chosen = t
+                    chosenBucket = bucket
+                    chosenBucketIdx = bIdx
                     break
                 end
             end
@@ -29339,9 +29426,55 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
             break
         end
     end
+    local promotedDailyKey = nil
+    local etaFilterEnabled = Config.get("q_periodic_eta_filter") ~= false
+    local dailyMaxSec = (tonumber(Config.get("q_daily_max_eta_min")) or 120) * 60
+    if etaFilterEnabled
+        and chosen ~= nil
+        and chosenBucket == "Weekly"
+        and dailyBucketIdx ~= nil
+        and chosenBucketIdx ~= nil
+        and dailyBucketIdx < chosenBucketIdx
+        and type(bucketTargets.Daily) == "table"
+    then
+        local weeklyEtaSec = tonumber(chosen.etaSec) or math.huge
+        local bestDaily = nil
+        local bestDailyEta = math.huge
+        for _, d in ipairs(bucketTargets.Daily) do
+            if type(d) == "table"
+                and d.kind == "stat"
+                and d.infeasible == true
+                and d.met ~= true
+                and (filterStat == nil or d.statCode == filterStat)
+            then
+                local dEta = tonumber(d.etaSec) or math.huge
+                local isSkippedMsJf = skipMsJf
+                    and (d.statCode == "MS" or d.statCode == "JF")
+                    and (not concurrentMsJfBlocked)
+                if (not isSkippedMsJf)
+                    and dEta > dailyMaxSec
+                    and dEta <= (20 * 3600)
+                    and dEta < weeklyEtaSec
+                    and dEta < bestDailyEta
+                then
+                    bestDaily = d
+                    bestDailyEta = dEta
+                end
+            end
+        end
+        if bestDaily ~= nil then
+            bestDaily.promotedFromFilter = true
+            chosen = bestDaily
+            promotedDailyKey = tostring(bestDaily.questKey or "")
+        end
+    end
+    if filterStat == nil then
+        lastPromotedDailyKey = promotedDailyKey
+    end
     prioritizedCache.at = now
     prioritizedCache.key = cacheKey
     prioritizedCache.result = chosen
+    prioritizedCache.promotedDailyKey = promotedDailyKey
     return chosen
 end
 
@@ -31011,10 +31144,16 @@ local function isSafeToEngage(hum, unlocked, plr)
     if Config.get("rep_safe_only") ~= true then
         return true
     end
-    if plr then
+    if plr and unlocked and unlocked.SoulAttack == true then
         local senseAlpha = State.getPowerSenseAlpha(plr)
         if senseAlpha and senseAlpha > 0 then
-            return true
+            local rawPP = State.getStat("PP")
+            local invisAttr = plr:GetAttribute("SPTS_Invisible")
+            local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
+            local enemyCanMeltUs = (enemyInvisPP ~= nil and rawPP > 0 and enemyInvisPP >= rawPP * 10)
+            if not enemyCanMeltUs then
+                return true
+            end
         end
     end
     local maxHp = State.getPlayerRealMaxHp(hum)
@@ -31042,9 +31181,9 @@ local function isHeroOppTierEligible()
     if string.find(statusLow, "legend", 1, true) then
         inferredTier = 5
     elseif string.find(statusLow, "superhero", 1, true) then
-        inferredTier = 3
-    elseif string.find(statusLow, "hero", 1, true) then
         inferredTier = 4
+    elseif string.find(statusLow, "hero", 1, true) then
+        inferredTier = 3
     elseif string.find(statusLow, "guardian", 1, true) then
         inferredTier = 2
     elseif string.find(statusLow, "protector", 1, true) then
@@ -31089,8 +31228,11 @@ local function findHeroOppCandidate(unlocked)
                     local blockedByPower = (pRatio ~= nil and pRatio >= 1.25)
                     local blockedByLb = (lbTag ~= nil and (tonumber(lbTag.place) or 9999) <= 100 and not (maxHp > 0 and myFS >= maxHp * 3))
                     if (not enemyCanMeltUs) and (not blockedByPower) and (not blockedByLb) then
-                        local fsOneShot = (maxHp > 0 and myFS >= maxHp * 2) or ((State.getPowerSenseAlpha(plr) or 0) > 0)
-                        local ppMelt = hasSoul and enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111)
+                        local fsOneShot = (maxHp > 0 and myFS >= maxHp * 2)
+                        local ppMelt = hasSoul and (
+                            (enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111))
+                            or ((State.getPowerSenseAlpha(plr) or 0) > 0 and not enemyCanMeltUs)
+                        )
                         if fsOneShot or ppMelt then
                             return plr
                         end
@@ -31489,10 +31631,11 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
                 break
             end
             local meta = Registry.getSpecialSkillMeta(skillId)
+            local maxRange = tonumber(meta.clickRange) or 600
             local cdKey = meta.cdKey or ("Special_" .. tostring(skillId))
             local cdSec = (meta.cooldown or Registry.getSpecialSkillCooldown(skillId)) * speedMult
             local serverUntil = pvpNetState.specialCdUntil[cdKey] or 0
-            if nowSpecial >= serverUntil and (nowSpecial - (lastSkillAt[cdKey] or 0)) >= cdSec then
+            if dist <= maxRange and nowSpecial >= serverUntil and (nowSpecial - (lastSkillAt[cdKey] or 0)) >= cdSec then
                 local targetArg = (meta.aimPoint == true) and targetPos or targetPlr
                 pvpNetState.lastSpecialKey = cdKey
                 if firePvpRemote({ "Skill_Special", skillId, targetArg }, true) then
@@ -33084,25 +33227,40 @@ function TrainService.getBtLadderTelemetry()
     local bt = math.max(1, tonumber(State.getStat("BT")) or 0)
     local effMaxHp = tonumber(State.getEffectiveMaxHp()) or 0
     local ratio = effMaxHp / bt
+    local btMode = tostring(Config.get("tr_bt_mode") or "Safe AFK")
+    local btSafetyMult = tonumber(Config.get("tr_bt_safety_mult")) or 2.5
     local activeNetRate = tonumber(btDutyState.activeNetRatePerSec) or 0
     local modeStateStr = tostring(btDutyState.state or "OFF")
+    local bp = (type(Registry.getNextTrainingBreakpoint) == "function")
+        and Registry.getNextTrainingBreakpoint("BT", { btMode = btMode, btSafetyMult = btSafetyMult })
+        or nil
     local nextStepStr = tostring(btDutyState.nextStepLabel or "None")
     local nextNeed = tonumber(btDutyState.nextStepMinReqBT) or 0
+    if btMode ~= "Death-Train" and modeStateStr ~= "SAFE" and modeStateStr ~= "OFF" then
+        modeStateStr = "SAFE"
+    end
+    if bp and (nextStepStr == "None" or (btMode ~= "Death-Train" and type(bp.label) == "string" and #bp.label > 0)) then
+        nextStepStr = tostring(bp.label)
+        nextNeed = tonumber(bp.req) or nextNeed
+    end
     if nextStepStr ~= "None" and nextNeed > 0 then
         nextStepStr = string.format("%s (Need %s)", nextStepStr, State.formatNumber(nextNeed))
     end
     local text = string.format(
-        "BT Ladder: %s | Next: %s | Mode: %s | HP/BT: %.2fx",
+        "BT Ladder [%s]: %s | Next: %s | Mode: %s | HP/BT: %.2fx",
+        btMode,
         tostring(btDutyState.currentStepLabel or "None"),
         nextStepStr,
         modeStateStr,
         ratio
     )
     return {
+        btMode = btMode,
         currentStep = btDutyState.currentStepLabel or "None",
         nextStep = btDutyState.nextStepLabel or "None",
+        nextBreakpoint = bp,
         selfHealStep = btDutyState.selfHealStepLabel or "None",
-        overclockState = btDutyState.state or "OFF",
+        overclockState = modeStateStr,
         activeNetRatePerSec = activeNetRate,
         hpBtRatio = ratio,
         text = text,
@@ -37358,8 +37516,8 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
         tokensRatePerSec = tokensRatePerSec,
         tokensEtaSec = tokensEtaSec,
         effectiveEtaSec = effectiveEtaSec,
-        linearEtaSec = type(activeEta) == "table" and activeEta.linearEtaSec or nil,
-        nextJumpLabel = type(activeEta) == "table" and activeEta.nextJumpLabel or nil,
+        linearEtaSec = etaStatMatch and activeEta.linearEtaSec or nil,
+        nextJumpLabel = etaStatMatch and activeEta.nextJumpLabel or nil,
         summaryText = summaryText,
     }
 end
@@ -40027,7 +40185,8 @@ function State.sampleRollingStats(force)
     else
         local dTok = curTokens - lastSteadyTokenVal
         lastSteadyTokenVal = curTokens
-        if dTok > 0 and dTok <= STEADY_TOKEN_BURST_CAP then
+        local burstCap = State.getSteadyTokenBurstCap()
+        if dTok > 0 and dTok <= burstCap then
             table.insert(steadyTokenEvents, { t = now, d = dTok })
         end
     end
@@ -40088,7 +40247,8 @@ function State.getRollingRatePerSec(statCode, strictRolling)
 end
 
 function State.getSteadyTokenBurstCap()
-    return STEADY_TOKEN_BURST_CAP
+    local rankTokMin = tonumber(State.getRankTokenPerMin()) or 0
+    return math.max(STEADY_TOKEN_BURST_CAP, math.floor(rankTokMin * 12))
 end
 
 function State.getSteadyTokenRatePerSec()
@@ -43061,11 +43221,31 @@ function TabProgression.formatQuestPriorityRichText()
     if skipped > 0 then
         table.insert(pendingParts, string.format("ETA Filter skipped D:%d / W:%d", tonumber(pSum.dailySkipped) or 0, tonumber(pSum.weeklySkipped) or 0))
     end
+    if pSum and type(pSum.promotedDailyKey) == "string" and #pSum.promotedDailyKey > 0 then
+        table.insert(pendingParts, string.format("Promoted: %s", pSum.promotedDailyKey))
+    end
     if alivePending > 0 then
         table.insert(pendingParts, string.format("AL:%d pending", alivePending))
     end
     if mobPending > 0 then
         table.insert(pendingParts, string.format("MK:%d off", mobPending))
+    end
+    local skippedReasonLine = ""
+    if skipped > 0 and pSum and type(pSum.skippedDetails) == "table" and #pSum.skippedDetails > 0 then
+        local detailParts = {}
+        for _, d in ipairs(pSum.skippedDetails) do
+            if type(d) == "table" then
+                local qKey = tostring(d.questKey or d.statCode or "?")
+                local etaTxt = (tonumber(d.etaSec) and tonumber(d.etaSec) < math.huge)
+                    and State.formatDuration(tonumber(d.etaSec))
+                    or "Inf"
+                local capTxt = State.formatDuration((tonumber(d.capMin) or 0) * 60)
+                table.insert(detailParts, string.format("%s (%s > %s)", qKey, etaTxt, capTxt))
+            end
+        end
+        if #detailParts > 0 then
+            skippedReasonLine = "\nSkipped: " .. Theme.escapeRichText(table.concat(detailParts, ", "))
+        end
     end
     if not nextTarget then
         if metaLoading then
@@ -43073,8 +43253,9 @@ function TabProgression.formatQuestPriorityRichText()
         end
         if #pendingParts > 0 then
             return string.format(
-                '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive Target: Fallback (%s)',
-                Theme.escapeRichText(table.concat(pendingParts, " | "))
+                '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive Target: Fallback (%s)%s',
+                Theme.escapeRichText(table.concat(pendingParts, " | ")),
+                skippedReasonLine
             )
         end
         return '<font color="#34D399"><b>Quest Priority Router</b></font>\nActive Target: All eligible quests complete'
@@ -43099,6 +43280,7 @@ function TabProgression.formatQuestPriorityRichText()
     if #pendingParts > 0 then
         line = line .. "\nPeriodic: " .. Theme.escapeRichText(table.concat(pendingParts, " | "))
     end
+    line = line .. skippedReasonLine
     return string.format(
         '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive: [%s] %s (%s)\n%s',
         Theme.escapeRichText(nextTarget.questType),
@@ -45061,7 +45243,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.2.2"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.2.3"
 end
 
 function TabSystem.formatHealthRichText()
@@ -45246,10 +45428,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v8.2.2",
-        Tooltip = "Run automated non-destructive v8.2.2 verification probe (~8s)",
+        Text = "Verify v8.2.3",
+        Tooltip = "Run automated non-destructive v8.2.3 verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.2.2", "Running automated v8.2.2 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.2.3", "Running automated v8.2.3 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -45272,10 +45454,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.2.2", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.2.3", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.2.2", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.2.3", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -47708,7 +47890,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.2"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.3"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -48958,7 +49140,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.2",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.3",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -49009,7 +49191,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.2.2 already running", nil
+        return false, "Verify v8.2.3 already running", nil
     end
     verifyState.running = true
 
@@ -49029,7 +49211,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.2",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.3",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -49274,7 +49456,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.2.2: %d/%d passed (%d failed)%s",
+            "Verify v8.2.3: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -49286,7 +49468,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.2.2 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.2.3 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
@@ -50203,7 +50385,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.3",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -50695,7 +50877,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.3",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
