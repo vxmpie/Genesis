@@ -201,6 +201,27 @@ function Watcher.getRecentActions(limit)
     return out
 end
 
+function Watcher.getHighSignalActions(limit)
+    local maxCount = tonumber(limit) or 6
+    local out = {}
+    local total = #highSignalActions
+    if total == 0 or maxCount <= 0 then
+        return out
+    end
+    local startIdx = math.max(1, total - maxCount + 1)
+    for i = total, startIdx, -1 do
+        local e = highSignalActions[i]
+        if type(e) == "table" then
+            table.insert(out, {
+                t = tostring(e.t or ""),
+                tag = tostring(e.tag or "SYS"),
+                detail = tostring(e.detail or ""),
+            })
+        end
+    end
+    return out
+end
+
 function Watcher.getHighSignalActionsText(limit)
     local maxLines = tonumber(limit) or 6
     local lines = {}
@@ -903,7 +924,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.5",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -1395,7 +1416,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.5",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.3.0",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,

@@ -23,6 +23,7 @@ local TabCombat = require("ui/tab_combat")
 local TabSurvival = require("ui/tab_survival")
 local TabProgression = require("ui/tab_progression")
 local TabSystem = require("ui/tab_system")
+local okVerify, VerifyV135 = pcall(require, "verify_v135")
 local okBi, BuildInfo = pcall(require, "build_info")
 
 -- --- Module ---
@@ -60,6 +61,31 @@ local TAB_REFRESHERS = {
 }
 
 -- --- Mini-HUD Helpers ---
+local function shortenZoneLabel(zoneStr)
+    local s = tostring(zoneStr or "")
+    s = string.gsub(s, "^%s+", "")
+    s = string.gsub(s, "%s+$", "")
+    if s == "" then
+        return "None"
+    end
+    s = string.gsub(s, "^%[[%w_]+%]%s*", "")
+    s = string.gsub(s, "%s*%(TP:[^)]*%)", "")
+    s = string.gsub(s, "%s*%(BT:[^)]*%)", "")
+    s = string.gsub(s, "%s*%(FS:[^)]*%)", "")
+    s = string.gsub(s, "%s*%(PP:[^)]*%)", "")
+    s = string.gsub(s, "%s*%(x[^)]*%)", "")
+    local zNum, zName = string.match(s, "^Zone%s+(%d+)%s*:%s*([^%-]+)")
+    if zNum and zName then
+        zName = string.gsub(zName, "%s+$", "")
+        return "Z" .. zNum .. " " .. zName
+    end
+    s = string.gsub(s, "%s+%-%s+.*$", "")
+    s = string.gsub(s, "%s+$", "")
+    return s ~= "" and s or "None"
+end
+
+UI.shortenZoneLabel = shortenZoneLabel
+
 local function formatCompactActivity(doing, mode)
     local raw = (doing ~= "" and doing ~= "Idle") and doing or mode
     raw = string.gsub(raw, "^Training%s+", "")
@@ -100,10 +126,27 @@ local function updateMiniHud(ctx, perf, sharedSnap)
         end
 
         local line1 = string.format("%s | HP %d%% | %d FPS%s", activeLabel, snap.hpPct, fps, dkTag)
+        local shortZone = shortenZoneLabel(State.currentZone)
         local line2
         local pct = snap.progressPct
-        if snap.isCombat then
-            line2 = string.format("%s Kills/hr | +%s Shards/hr | %s", State.formatNumber(snap.killHr), State.formatNumber(snap.shardHr), tostring(State.currentZone or "None"))
+        local syncEta = (snap.isCombat and State.isDumbbellMobSync == true and type(snap.syncEta) == "table" and snap.syncEta.etaShortText) and snap.syncEta or nil
+        if syncEta then
+            local qCode = tostring(syncEta.questKey or "")
+            if qCode == "" then
+                local st = tostring(syncEta.stat or "FS")
+                local num = string.match(tostring(syncEta.questLabel or ""), "#(%d+)")
+                qCode = num and (st .. num) or st
+            end
+            line2 = string.format(
+                "%s/h | +%s Shd | %s %s",
+                State.formatNumber(snap.killHr),
+                State.formatNumber(snap.shardHr),
+                qCode,
+                tostring(syncEta.etaShortText)
+            )
+            pct = tonumber(syncEta.progressPct) or pct
+        elseif snap.isCombat then
+            line2 = string.format("%s Kills/hr | +%s Shards/hr | %s", State.formatNumber(snap.killHr), State.formatNumber(snap.shardHr), shortZone)
         elseif type(snap.goalLabel) == "string"
             and #snap.goalLabel > 0
             and snap.goalLabel ~= "Quest Goals Met"
@@ -112,7 +155,7 @@ local function updateMiniHud(ctx, perf, sharedSnap)
         then
             line2 = string.format("%s (%.0f%%) | %s | ETA %s", tostring(snap.activeStat or "FS"), pct, snap.rateText, snap.etaText)
         else
-            line2 = string.format("%s | %s", snap.rateText, tostring(State.currentZone or "Idle"))
+            line2 = string.format("%s | %s", snap.rateText, shortZone)
             pct = nil
         end
 
@@ -147,6 +190,16 @@ local function setupMiniHud(hub)
                 onClick = function()
                     if type(hub.toggleCommandPalette) == "function" then
                         hub:toggleCommandPalette()
+                    end
+                end,
+            },
+            {
+                label = "AFK",
+                onClick = function()
+                    local curCtx = UI.ctx
+                    if curCtx and curCtx.afkOverlay and type(curCtx.afkOverlay.setVisible) == "function" then
+                        local nextVis = not curCtx.afkOverlay:isVisible()
+                        curCtx.afkOverlay:setVisible(nextVis)
                     end
                 end,
             },
@@ -267,16 +320,39 @@ local function updateAfkOverlay(ctx, perf, sharedSnap)
                 end
             end
         end
+        local goalLabel = snap.goalLabel
+        local progressPct = snap.progressPct
+        local etaText = snap.etaText
+        local rateText = snap.rateText
+        if State.isDumbbellMobSync == true then
+            local sStat = (type(snap.syncEta) == "table" and snap.syncEta.stat) or tostring(State.activeTrainStat or "FS")
+            local statSec = tonumber(State.getRollingRatePerSec(sStat)) or 0
+            local statHr = (Theme.isFiniteNum(statSec) and statSec > 0) and (statSec * 3600) or 0
+            rateText = string.format(
+                "%s/h | +%s Shd/h | %s +%s/h",
+                State.formatNumber(snap.killHr),
+                State.formatNumber(snap.shardHr),
+                tostring(sStat),
+                State.formatNumber(statHr)
+            )
+            if type(snap.syncEta) == "table" then
+                goalLabel = "Dual-Sync: " .. tostring(snap.syncEta.questLabel or sStat)
+                progressPct = tonumber(snap.syncEta.progressPct) or progressPct
+                etaText = tostring(snap.syncEta.etaShortText or etaText)
+            end
+        end
+        local shortZone = shortenZoneLabel(State.currentZone)
+        local targetText = (State.isDumbbellMobSync == true) and "Dumbbell FS + Blitz" or tostring(State.combatTarget or "None")
         ov:update({
             statusTag = snap.statusTag,
             statusState = snap.statusState,
             mode = (snap.doing ~= "" and snap.doing ~= "Idle") and snap.doing or snap.mode,
-            zoneLine = string.format("Zone: %s | Target: %s", tostring(State.currentZone or "None"), tostring(State.combatTarget or "None")),
+            zoneLine = string.format("Zone: %s | Target: %s", shortZone, targetText),
             trace = "Trace: " .. TabCommand.resolveDecisionTrace(),
-            goalLabel = snap.goalLabel,
-            progressPct = snap.progressPct,
-            etaText = snap.etaText,
-            rateText = snap.rateText,
+            goalLabel = goalLabel,
+            progressPct = progressPct,
+            etaText = etaText,
+            rateText = rateText,
             gainsText = gainsText,
             sysText = sysText,
             isPaused = State.paused == true or State.updateGuardPaused == true,
@@ -294,6 +370,8 @@ local function registerQuickCommands(hub, ctx)
         { id = "mode_blitz", title = "Mode: Shard Blitz", subtitle = "Sweep all safe mob zones with dumbbell", category = "Mode", keywords = "shard blitz mob combat", run = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },
         { id = "mode_bt", title = "Mode: BT Death-Train", subtitle = "High-risk BT chain ladder training", category = "Mode", keywords = "bt death train body toughness", run = function() TabCommand.applyPreset(hub, ctx, "bt_death") end },
         { id = "mode_index", title = "Mode: Hunt Index", subtitle = "Auto-hunt lowest incomplete index set", category = "Mode", keywords = "hunt index collection", run = function() TabCommand.applyPreset(hub, ctx, "hunt_index") end },
+        { id = "mode_xmas", title = "Mode: Christmas Event", subtitle = "Auto-farm Christmas Krampus event & armor", category = "Mode", keywords = "christmas xmas event krampus armor", run = function() TabCommand.applyPreset(hub, ctx, "christmas_event") end },
+        { id = "mode_z10_sniper", title = "Mode: Zone 10 Sniper", subtitle = "Glass-cannon Zone 10 sky perch sniper", category = "Mode", keywords = "zone 10 z10 sniper overlord", run = function() TabCommand.applyPreset(hub, ctx, "zone10_sniper") end },
         { id = "mode_potato", title = "Mode: Potato Stealth", subtitle = "Extreme AFK, VFX nuke, invis & anti-rejoin", category = "Mode", keywords = "potato stealth afk low fps", run = function() TabCommand.applyPreset(hub, ctx, "potato_stealth") end },
         { id = "act_pause", title = "Pause / Resume All", subtitle = "Toggle automation loops", category = "Action", keywords = "pause resume stop start", run = function() togglePauseAll(hub) end },
         { id = "act_panic", title = "Panic SafeZone", subtitle = "Warp to SafeZone and pause all", category = "Action", keywords = "panic safezone flee evade", run = function() TrainService.panicSafeZone(); Config.set("pause_all", true); State.setPaused(true); local tog = hub.Toggles and hub.Toggles.pause_all; if tog and type(tog.SetValue) == "function" then pcall(tog.SetValue, tog, true) end end },
@@ -302,6 +380,10 @@ local function registerQuickCommands(hub, ctx)
         { id = "act_claim_main", title = "Claim Sath Main Quest", subtitle = "Attempt to claim main quest reward", category = "Action", keywords = "claim sath main quest", run = function() QuestService.claimMainNow(true) end },
         { id = "act_claim_dw", title = "Claim Daily & Weekly", subtitle = "Claim ready DLQ and WLQ rewards", category = "Action", keywords = "claim daily weekly quest dlq wlq", run = function() QuestService.claimDailyNow(); QuestService.claimWeeklyNow() end },
         { id = "act_equip_best", title = "Equip Best Gear", subtitle = "Auto-equip highest multiplier gear", category = "Action", keywords = "equip best gear wing armor", run = function() GearService.equipBestNow() end },
+        { id = "act_purge_ram", title = "Purge Runtime RAM", subtitle = "Clean VFX/caches and report freed memory", category = "Action", keywords = "purge ram memory gc clean", run = function() local res = PerfService.purgeRuntimeGarbage(); hub:notify("Memory", string.format("Purged %d items (freed %.1f MB)", res.cleaned or 0, res.freedMb or 0), 3, "cpu") end },
+        { id = "act_dump_diag", title = "Dump Diagnostics Snapshot", subtitle = "Write live SPTS diagnostics JSON to disk", category = "Action", keywords = "dump diagnostics snapshot json", run = function() Watcher.dumpNow(); hub:notify("Diagnostics", "Saved diagnostics snapshot", 2, "check") end },
+        { id = "act_audit_probe", title = "Run Full Audit Probe", subtitle = "Read-only live audit probe (~3.5s)", category = "Action", keywords = "audit probe live diagnostics", run = function() if not okVerify or type(VerifyV135) ~= "table" then hub:notify("Audit Probe", "verify_v135 unavailable", 3, "alert-triangle"); return end; hub:notify("Full Audit Probe", "Running read-only live audit probe...", 3, "cpu"); task.spawn(function() local okCall, ok, summary = pcall(VerifyV135.runFullAuditProbe, { State = State, Registry = Registry, Config = Config, TrainService = TrainService, CombatService = CombatService, RepService = RepService, QuestService = QuestService, UpgradeService = UpgradeService, GearService = GearService, KillLogService = KillLogService, RadarService = RadarService, PerfService = PerfService }); if not okCall then hub:notify("Full Audit Probe", tostring(ok), 5, "alert-triangle") else hub:notify("Full Audit Probe", tostring(summary), 5, ok and "check" or "alert-triangle") end end) end },
+        { id = "act_verify_v135", title = "Run Verify Suite", subtitle = "Non-destructive automated verification suite", category = "Action", keywords = "verify suite test check", run = function() if not okVerify or type(VerifyV135) ~= "table" then hub:notify("Verify Suite", "verify_v135 unavailable", 3, "alert-triangle"); return end; hub:notify("Verify Suite", "Running automated verification suite...", 3, "cpu"); task.spawn(function() local okCall, ok, summary = pcall(VerifyV135.run, { State = State, Registry = Registry, Config = Config, TrainService = TrainService, CombatService = CombatService, RepService = RepService, QuestService = QuestService, UpgradeService = UpgradeService, GearService = GearService, KillLogService = KillLogService, RadarService = RadarService, PerfService = PerfService, universalAlive = ctx.universalCtrl ~= nil, kpiGridReady = ctx.cmdKpiGrid ~= nil, getChromeDiagnostics = function() return hub:getChromeDiagnostics() end }); if not okCall then hub:notify("Verify Suite", tostring(ok), 5, "alert-triangle") else hub:notify("Verify Suite", tostring(summary), 5, ok and "check" or "alert-triangle") end end) end },
         { id = "act_selftest", title = "Run Live Self-Test", subtitle = "Execute Watcher diagnostics suite", category = "Action", keywords = "self test diagnostics debug", run = function() Watcher.runSelfTest({ State = State, Registry = Registry, Config = Config, TrainService = TrainService, CombatService = CombatService, RepService = RepService, QuestService = QuestService, UpgradeService = UpgradeService, GearService = GearService, KillLogService = KillLogService, RadarService = RadarService, PerfService = PerfService, getChromeDiagnostics = function() return hub:getChromeDiagnostics() end }) end },
         { id = "act_refresh", title = "Refresh Discovery", subtitle = "Re-scan live SPTS modules & Workspace", category = "Action", keywords = "refresh discovery rescan registry", run = function() Registry.refresh(); Movement.invalidateBoundsCache(); State.requestDataRefresh(); if type(ctx.dynamicRefreshers) == "table" then ctx.suppressDynamicCallback = true; for _, fn in ipairs(ctx.dynamicRefreshers) do pcall(fn) end; ctx.suppressDynamicCallback = false end end },
         { id = "tp_safe", title = "TP: SafeZone", subtitle = "Teleport inside SafeZone shield", category = "Teleport", keywords = "tp teleport safezone", run = function() Movement.tpToSafeZone() end },
@@ -742,6 +824,65 @@ local function syncCoreToggles(hub)
     end
 end
 
+local function resolveTabObject(ctx, tabName)
+    if tabName == "Command" then
+        return ctx.commandTab
+    elseif tabName == "Training" then
+        return ctx.trainingTab
+    elseif tabName == "Combat" then
+        return ctx.combatTab
+    elseif tabName == "Survival" then
+        return ctx.survivalTab
+    elseif tabName == "Progression" then
+        return ctx.progressionTab
+    elseif tabName == "System" then
+        return ctx.systemTab
+    end
+    return nil
+end
+
+local function resolveActiveBannerState(sharedSnap)
+    if State.updateGuardPaused == true then
+        return true, "UPDATE GUARD PAUSED", "Game PlaceVersion changed. Automation paused for safety; review Universal tab."
+    end
+    local dk = (type(sharedSnap) == "table" and type(sharedSnap.deltaKey) == "table") and sharedSnap.deltaKey
+        or ((type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil)
+    if type(dk) == "table" then
+        if dk.locked == true then
+            return true, "DELTA KEY-LOCK ACTIVE", "Delta key expired or locked. Renew key and click Sync Key."
+        elseif dk.state == "WARNING" then
+            local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
+            return true, "DELTA KEY EXPIRING SOON", string.format("Key expires in ~%dm. Renew before lock engages.", wm)
+        end
+    end
+    local wd = (type(Watcher.getRateHealth) == "function") and Watcher.getRateHealth() or nil
+    if type(wd) == "table" and (wd.status == "STALLED" or wd.status == "DEGRADED") then
+        return true, "WATCHDOG ALERT", string.format("%s: %s", tostring(wd.status), tostring(wd.reason or "Yield dropped"))
+    end
+    return false, "", ""
+end
+
+local function syncActiveTabBanner(ctx, activeTab, sharedSnap)
+    local hub = ctx.hub
+    if not hub or type(hub.setTabBanner) ~= "function" then
+        return
+    end
+    local tabObj = resolveTabObject(ctx, activeTab)
+    if not tabObj then
+        return
+    end
+    if type(ctx.lastBannerSigByTab) ~= "table" then
+        ctx.lastBannerSigByTab = {}
+    end
+    local vis, title, text = resolveActiveBannerState(sharedSnap)
+    local sig = (vis and "1" or "0") .. "|" .. tostring(title) .. "|" .. tostring(text)
+    if ctx.lastBannerSigByTab[activeTab] == sig then
+        return
+    end
+    ctx.lastBannerSigByTab[activeTab] = sig
+    pcall(hub.setTabBanner, hub, tabObj, vis, title, text)
+end
+
 local function refreshActiveTab(ctx, lastRefreshAt, sharedSnap)
     local hub = ctx.hub
     if not hub or type(hub.isVisible) ~= "function" or not hub:isVisible() then
@@ -753,6 +894,7 @@ local function refreshActiveTab(ctx, lastRefreshAt, sharedSnap)
     if type(refresher) == "function" then
         pcall(refresher, ctx, now, lastRefreshAt, sharedSnap)
     end
+    syncActiveTabBanner(ctx, activeTab, sharedSnap)
     syncCoreToggles(hub)
 end
 

@@ -2526,6 +2526,444 @@ local function buildKpiGrid(box, opts)
     return ctrl
 end
 
+local function buildStatusChips(box, opts)
+    opts = type(opts) == "table" and opts or {}
+    local maxChips = math.clamp(math.floor(sanitizeFiniteNumber(opts.maxChips, 6)), 1, 18)
+    local columns = math.clamp(math.floor(sanitizeFiniteNumber(opts.columns, 3)), 1, 6)
+    local chipHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.chipHeight, 22)), 18, 36)
+    local gapPx = math.clamp(math.floor(sanitizeFiniteNumber(opts.gap, 4)), 2, 10)
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, "STATUS: Loading...")
+        local lastSig = ""
+        local ctrl = {}
+        function ctrl:setChips(items)
+            local list = type(items) == "table" and items or {}
+            local parts = {}
+            local count = math.min(#list, maxChips)
+            for i = 1, count do
+                local item = list[i]
+                if type(item) == "table" then
+                    local lab = string.upper(tostring(item.label or ""))
+                    local val = tostring(item.value or "")
+                    if val ~= "" then
+                        table.insert(parts, lab .. ": " .. val)
+                    elseif lab ~= "" then
+                        table.insert(parts, lab)
+                    end
+                end
+            end
+            local text = (#parts > 0) and table.concat(parts, " | ") or "STATUS: --"
+            if text == lastSig then
+                return
+            end
+            lastSig = text
+            setFallbackLabelText(lbl, text)
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    elevateIdentity()
+    local root = Instance.new("Frame")
+    root.Name = "GenesisStatusChips"
+    local initRows = math.max(1, math.ceil(maxChips / columns))
+    root.Size = UDim2.new(1, 0, 0, (initRows * chipHeight) + ((initRows - 1) * gapPx))
+    root.BackgroundTransparency = 1
+    root.BorderSizePixel = 0
+    root.Parent = container
+
+    local rowFrames = table.create(initRows)
+    local chips = table.create(maxChips)
+    local boldFont = Font.fromEnum(Enum.Font.GothamBold)
+    local colGap = gapPx
+    local colFrac = 1 / columns
+    local padRight = math.floor(((columns - 1) * colGap) / columns)
+
+    for r = 1, initRows do
+        local row = Instance.new("Frame")
+        row.Name = "ChipRow_" .. tostring(r)
+        row.Size = UDim2.new(1, 0, 0, chipHeight)
+        row.Position = UDim2.fromOffset(0, (r - 1) * (chipHeight + gapPx))
+        row.BackgroundTransparency = 1
+        row.BorderSizePixel = 0
+        row.Parent = root
+        rowFrames[r] = row
+
+        for c = 1, columns do
+            local idx = ((r - 1) * columns) + c
+            if idx <= maxChips then
+                local pill = Instance.new("Frame")
+                pill.Name = "Chip_" .. tostring(idx)
+                pill.Size = UDim2.new(colFrac, -padRight, 1, 0)
+                pill.Position = UDim2.new((c - 1) * colFrac, (c - 1) * (colGap - padRight), 0, 0)
+                pill.BackgroundColor3 = Color3.fromHex("0E1017")
+                pill.BorderSizePixel = 0
+                pill.ClipsDescendants = true
+                pill.Visible = true
+                pill.Parent = row
+
+                local corner = Instance.new("UICorner")
+                corner.CornerRadius = UDim.new(0, 5)
+                corner.Parent = pill
+
+                local stroke = Instance.new("UIStroke")
+                stroke.Color = Color3.fromHex("252B3B")
+                stroke.Thickness = 1
+                stroke.Transparency = 0.25
+                stroke.Parent = pill
+
+                local lbl = Instance.new("TextLabel")
+                lbl.Size = UDim2.new(1, -8, 1, 0)
+                lbl.Position = UDim2.fromOffset(4, 0)
+                lbl.BackgroundTransparency = 1
+                lbl.FontFace = boldFont
+                lbl.TextSize = 9
+                lbl.TextColor3 = Color3.fromHex("94A3B8")
+                lbl.TextXAlignment = Enum.TextXAlignment.Center
+                lbl.TextTruncate = Enum.TextTruncate.AtEnd
+                lbl.TextWrapped = false
+                lbl.Text = "--"
+                lbl.Parent = pill
+
+                chips[idx] = { frame = pill, stroke = stroke, label = lbl }
+            end
+        end
+    end
+
+    resizeGroupContainer(box)
+    local lastSig = "__init__"
+    local lastVisibleCount = maxChips
+    local ctrl = {}
+    function ctrl:setChips(items)
+        local list = type(items) == "table" and items or {}
+        local sigParts = table.create(maxChips)
+        local visCount = 0
+        for i = 1, maxChips do
+            local item = list[i]
+            if type(item) == "table" then
+                visCount = visCount + 1
+                sigParts[i] = tostring(item.label or "") .. "|" .. tostring(item.value or "") .. "|" .. tostring(item.color or "")
+            else
+                sigParts[i] = ""
+            end
+        end
+        local sig = table.concat(sigParts, ";")
+        if sig == lastSig then
+            return
+        end
+        lastSig = sig
+        elevateIdentity()
+        pcall(function()
+            for i = 1, maxChips do
+                local slot = chips[i]
+                local item = list[i]
+                if type(item) == "table" then
+                    local lab = string.upper(tostring(item.label or ""))
+                    local val = tostring(item.value or "")
+                    local col = resolveSemanticColor(item.color or "muted", "94A3B8")
+                    slot.label.Text = (val ~= "") and (lab .. ": " .. val) or lab
+                    slot.label.TextColor3 = col
+                    slot.stroke.Color = col
+                    slot.stroke.Transparency = (item.color == nil or item.color == "muted" or item.color == "idle") and 0.45 or 0.25
+                    slot.frame.Visible = true
+                else
+                    slot.frame.Visible = false
+                end
+            end
+            local neededRows = (visCount > 0) and math.ceil(visCount / columns) or 0
+            for r = 1, initRows do
+                rowFrames[r].Visible = r <= neededRows
+            end
+            if visCount ~= lastVisibleCount then
+                lastVisibleCount = visCount
+                local targetH = (neededRows > 0) and ((neededRows * chipHeight) + ((neededRows - 1) * gapPx)) or 0
+                root.Size = UDim2.new(1, 0, 0, targetH)
+                resizeGroupContainer(box)
+            end
+        end)
+    end
+    function ctrl:destroy()
+        elevateIdentity()
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
+local function buildMetricTable(box, opts)
+    opts = type(opts) == "table" and opts or {}
+    local maxRows = math.clamp(math.floor(sanitizeFiniteNumber(opts.maxRows, 6)), 1, 20)
+    local rowHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.rowHeight, 28)), 20, 48)
+    local showBars = opts.showBars ~= false
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, "METRICS: Loading...")
+        local lastSig = ""
+        local ctrl = {}
+        function ctrl:setRows(rows)
+            local list = type(rows) == "table" and rows or {}
+            local lines = {}
+            local count = math.min(#list, maxRows)
+            for i = 1, count do
+                local r = list[i]
+                if type(r) == "table" then
+                    local line = string.format("%s | %s | %s", tostring(r.left or ""), tostring(r.mid or ""), tostring(r.right or ""))
+                    if type(r.sub) == "string" and r.sub ~= "" then
+                        line = line .. " (" .. r.sub .. ")"
+                    end
+                    table.insert(lines, line)
+                end
+            end
+            local text = (#lines > 0) and table.concat(lines, "\n") or "No entries"
+            if text == lastSig then
+                return
+            end
+            lastSig = text
+            setFallbackLabelText(lbl, text)
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    elevateIdentity()
+    local root = Instance.new("Frame")
+    root.Name = "GenesisMetricTable"
+    root.Size = UDim2.new(1, 0, 0, (maxRows * rowHeight) + 6)
+    root.BackgroundColor3 = Color3.fromHex("0E1017")
+    root.BorderSizePixel = 0
+    root.ClipsDescendants = true
+    root.Parent = container
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 6)
+    corner.Parent = root
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromHex("222633")
+    stroke.Thickness = 1
+    stroke.Parent = root
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingLeft = UDim.new(0, 7)
+    pad.PaddingRight = UDim.new(0, 7)
+    pad.PaddingTop = UDim.new(0, 3)
+    pad.PaddingBottom = UDim.new(0, 3)
+    pad.Parent = root
+
+    local listLayout = Instance.new("UIListLayout")
+    listLayout.FillDirection = Enum.FillDirection.Vertical
+    listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    listLayout.Padding = UDim.new(0, 0)
+    listLayout.Parent = root
+
+    local medFont = Font.fromEnum(DEFAULT_FONT_ENUM)
+    local boldFont = Font.fromEnum(Enum.Font.GothamBold)
+    local rowSlots = table.create(maxRows)
+
+    for i = 1, maxRows do
+        local row = Instance.new("Frame")
+        row.Name = "MetricRow_" .. tostring(i)
+        row.Size = UDim2.new(1, 0, 0, rowHeight)
+        row.BackgroundTransparency = 1
+        row.BorderSizePixel = 0
+        row.LayoutOrder = i
+        row.ClipsDescendants = true
+        row.Visible = false
+        row.Parent = root
+
+        local divider = Instance.new("Frame")
+        divider.Name = "Divider"
+        divider.Size = UDim2.new(1, 0, 0, 1)
+        divider.Position = UDim2.new(0, 0, 1, -1)
+        divider.BackgroundColor3 = Color3.fromHex("1E2433")
+        divider.BorderSizePixel = 0
+        divider.Visible = i < maxRows
+        divider.Parent = row
+
+        local topH = (rowHeight >= 26) and 13 or math.max(12, rowHeight - 4)
+        local topY = (rowHeight >= 26) and 1 or math.floor((rowHeight - topH) / 2)
+
+        local leftLbl = Instance.new("TextLabel")
+        leftLbl.Size = UDim2.new(0.24, -2, 0, topH)
+        leftLbl.Position = UDim2.fromOffset(0, topY)
+        leftLbl.BackgroundTransparency = 1
+        leftLbl.FontFace = boldFont
+        leftLbl.TextSize = 10
+        leftLbl.TextColor3 = Color3.fromHex("F1F5F9")
+        leftLbl.TextXAlignment = Enum.TextXAlignment.Left
+        leftLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        leftLbl.TextWrapped = false
+        leftLbl.Text = ""
+        leftLbl.Parent = row
+
+        local midLbl = Instance.new("TextLabel")
+        midLbl.Size = UDim2.new(0.46, -4, 0, topH)
+        midLbl.Position = UDim2.new(0.24, 2, 0, topY)
+        midLbl.BackgroundTransparency = 1
+        midLbl.FontFace = medFont
+        midLbl.TextSize = 10
+        midLbl.TextColor3 = Color3.fromHex("CBD5E1")
+        midLbl.TextXAlignment = Enum.TextXAlignment.Left
+        midLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        midLbl.TextWrapped = false
+        midLbl.Text = ""
+        midLbl.Parent = row
+
+        local rightLbl = Instance.new("TextLabel")
+        rightLbl.Size = UDim2.new(0.30, 0, 0, topH)
+        rightLbl.Position = UDim2.new(0.70, 0, 0, topY)
+        rightLbl.BackgroundTransparency = 1
+        rightLbl.FontFace = medFont
+        rightLbl.TextSize = 10
+        rightLbl.TextColor3 = Color3.fromHex("94A3B8")
+        rightLbl.TextXAlignment = Enum.TextXAlignment.Right
+        rightLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        rightLbl.TextWrapped = false
+        rightLbl.Text = ""
+        rightLbl.Parent = row
+
+        local subLbl = Instance.new("TextLabel")
+        subLbl.Size = UDim2.new(1, 0, 0, 10)
+        subLbl.Position = UDim2.fromOffset(0, topY + topH)
+        subLbl.BackgroundTransparency = 1
+        subLbl.FontFace = medFont
+        subLbl.TextSize = 9
+        subLbl.TextColor3 = Color3.fromHex("94A3B8")
+        subLbl.TextXAlignment = Enum.TextXAlignment.Left
+        subLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        subLbl.TextWrapped = false
+        subLbl.Text = ""
+        subLbl.Visible = false
+        subLbl.Parent = row
+
+        local barTrack = Instance.new("Frame")
+        barTrack.Name = "BarTrack"
+        barTrack.Size = UDim2.new(1, 0, 0, 3)
+        barTrack.Position = UDim2.new(0, 0, 1, -4)
+        barTrack.BackgroundColor3 = Color3.fromHex("1E2433")
+        barTrack.BorderSizePixel = 0
+        barTrack.Visible = false
+        barTrack.Parent = row
+
+        local trackCorner = Instance.new("UICorner")
+        trackCorner.CornerRadius = UDim.new(1, 0)
+        trackCorner.Parent = barTrack
+
+        local barFill = Instance.new("Frame")
+        barFill.Name = "BarFill"
+        barFill.Size = UDim2.new(0, 0, 1, 0)
+        barFill.BackgroundColor3 = resolveSemanticColor("gold", "F5B82E")
+        barFill.BorderSizePixel = 0
+        barFill.Parent = barTrack
+
+        local fillCorner = Instance.new("UICorner")
+        fillCorner.CornerRadius = UDim.new(1, 0)
+        fillCorner.Parent = barFill
+
+        rowSlots[i] = {
+            frame = row,
+            divider = divider,
+            left = leftLbl,
+            mid = midLbl,
+            right = rightLbl,
+            sub = subLbl,
+            track = barTrack,
+            fill = barFill,
+        }
+    end
+
+    resizeGroupContainer(box)
+    local lastSig = "__init__"
+    local lastVisibleCount = 0
+    local ctrl = {}
+    function ctrl:setRows(rows)
+        local list = type(rows) == "table" and rows or {}
+        local visCount = math.min(#list, maxRows)
+        local sigParts = table.create(maxRows)
+        for i = 1, maxRows do
+            local r = list[i]
+            if type(r) == "table" then
+                sigParts[i] = table.concat({
+                    tostring(r.left or ""),
+                    tostring(r.mid or ""),
+                    tostring(r.right or ""),
+                    tostring(r.sub or ""),
+                    tostring(r.pct or ""),
+                    tostring(r.color or ""),
+                }, "|")
+            else
+                sigParts[i] = ""
+            end
+        end
+        local sig = table.concat(sigParts, ";")
+        if sig == lastSig then
+            return
+        end
+        lastSig = sig
+        elevateIdentity()
+        pcall(function()
+            local activeCount = 0
+            for i = 1, maxRows do
+                local slot = rowSlots[i]
+                local r = list[i]
+                if type(r) == "table" then
+                    activeCount = activeCount + 1
+                    local hasColor = type(r.color) == "string" and r.color ~= ""
+                    local col = hasColor and resolveSemanticColor(r.color, "F1F5F9") or Color3.fromHex("F1F5F9")
+                    slot.left.Text = tostring(r.left or "")
+                    slot.left.TextColor3 = col
+                    slot.mid.Text = tostring(r.mid or "")
+                    slot.right.Text = tostring(r.right or "")
+                    local subStr = tostring(r.sub or "")
+                    local hasSub = (rowHeight >= 26) and subStr ~= ""
+                    slot.sub.Text = subStr
+                    slot.sub.Visible = hasSub
+                    local rawPct = tonumber(r.pct)
+                    local validPct = showBars and type(rawPct) == "number" and rawPct == rawPct and math.abs(rawPct) ~= math.huge
+                    if validPct then
+                        local clamped = math.clamp(rawPct, 0, 100)
+                        slot.track.Visible = true
+                        slot.fill.Size = UDim2.new(clamped / 100, 0, 1, 0)
+                        slot.fill.BackgroundColor3 = hasColor and col or resolveSemanticColor("gold", "F5B82E")
+                    else
+                        slot.track.Visible = false
+                    end
+                    slot.divider.Visible = (i < visCount)
+                    slot.frame.Visible = true
+                else
+                    slot.frame.Visible = false
+                end
+            end
+            if activeCount ~= lastVisibleCount then
+                lastVisibleCount = activeCount
+                local targetH = (activeCount > 0) and ((activeCount * rowHeight) + 6) or 0
+                root.Size = UDim2.new(1, 0, 0, targetH)
+                root.Visible = activeCount > 0
+                resizeGroupContainer(box)
+            end
+        end)
+    end
+    function ctrl:destroy()
+        elevateIdentity()
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
 -- ================= TACTICAL MINI-HUD BAR =================
 local function buildMiniHudPill(hub, text, _icon)
     local parentGui = CoreGui
@@ -4396,6 +4834,10 @@ local function makeFallbackHub(fallbackGui, Library)
             end,
             setActive = function()
             end,
+            setChips = function()
+            end,
+            setRows = function()
+            end,
             destroy = function()
             end,
         }
@@ -4458,6 +4900,12 @@ local function makeFallbackHub(fallbackGui, Library)
             return noopWidget()
         end,
         addPresetGrid = function()
+            return noopWidget()
+        end,
+        addStatusChips = function()
+            return noopWidget()
+        end,
+        addMetricTable = function()
             return noopWidget()
         end,
         addDropdown = function()
@@ -5030,6 +5478,20 @@ function UIHub.create(opts)
     function hub:addKpiGrid(box, gridOpts)
         self:ensureIdentity()
         local ctrl = buildKpiGrid(box, gridOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addStatusChips(box, chipOpts)
+        self:ensureIdentity()
+        local ctrl = buildStatusChips(box, chipOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addMetricTable(box, tableOpts)
+        self:ensureIdentity()
+        local ctrl = buildMetricTable(box, tableOpts)
         table.insert(self._widgets, ctrl)
         return ctrl
     end
