@@ -12,6 +12,7 @@ local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local Theme = require("ui/theme")
 local Telemetry = require("ui/telemetry")
+local Oracle = require("ui/oracle")
 
 -- --- Module ---
 local TabCommand = {
@@ -1334,6 +1335,18 @@ local function buildHeroAndControls(ctx, tab)
         end
     end)
 
+    Theme.addToggle(ctrlBox, "ui_tactical_radar", "2D Tactical Radar", "Show floating spatial minimap with clickable monster zones and threat ring", function(val)
+        if ctx.tacticalRadar and type(ctx.tacticalRadar.setVisible) == "function" then
+            ctx.tacticalRadar:setVisible(val)
+        end
+    end)
+
+    Theme.addToggle(ctrlBox, "ui_ar_beacons", "3D World AR Beacons", "Show floating 3D zone status and respawn beacons in Workspace", function(val)
+        if ctx.tacticalRadar and type(ctx.tacticalRadar.setArEnabled) == "function" then
+            ctx.tacticalRadar:setArEnabled(val)
+        end
+    end)
+
     Theme.addToggle(ctrlBox, "ui_expert_mode", "Expert Mode (All Tuning)", "Show advanced low-level sliders and tuning knobs across tabs")
 
     hub:addSectionHeader(ctrlBox, "QUICK ACTIONS")
@@ -1746,6 +1759,40 @@ local function buildPresetSwitcher(ctx, tab)
     ctx.cmdSpecialPresetGrid = hub:addPresetGrid(presetBox, specialPresets, { columns = 2, activeId = (not isCore) and activeBase or nil })
 end
 
+local function updateOracleTable(ctx, sharedSnap)
+    if not ctx or not ctx.cmdOracleTable or type(ctx.cmdOracleTable.setRows) ~= "function" then
+        return
+    end
+    local ok, recs = pcall(Oracle.getRecommendations, sharedSnap, ctx)
+    if not ok or type(recs) ~= "table" then
+        return
+    end
+    local hub = ctx.hub
+    for _, r in ipairs(recs) do
+        local rec = r
+        rec.onTap = function()
+            local okExec, msg = Oracle.execute(rec, hub, ctx)
+            if hub and type(hub.notify) == "function" then
+                hub:notify("Oracle", tostring(msg or (okExec and "Executed" or "Skipped")), 3, okExec and "check" or "alert-triangle")
+            end
+        end
+    end
+    pcall(ctx.cmdOracleTable.setRows, ctx.cmdOracleTable, recs)
+end
+
+local function syncGoalBarThreshold(ctx, snap)
+    if not ctx or not ctx.cmdGoalBar or type(ctx.cmdGoalBar.setThreshold) ~= "function" then
+        return
+    end
+    if snap and snap.isCombat and Config.get("cb_hp_retreat_enabled") == true then
+        pcall(ctx.cmdGoalBar.setThreshold, ctx.cmdGoalBar, tonumber(Config.get("cb_hp_retreat_pct")) or 25, "danger")
+    elseif snap and tostring(snap.activeStat or "") == "BT" and Config.get("tr_bt_hp_retreat") == true then
+        pcall(ctx.cmdGoalBar.setThreshold, ctx.cmdGoalBar, tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35, "gold")
+    else
+        pcall(ctx.cmdGoalBar.setThreshold, ctx.cmdGoalBar, nil)
+    end
+end
+
 local function buildGoalAndTelemetry(ctx, tab)
     local hub = ctx.hub
     local initSnap = TabCommand.getLiveGoalSnapshot()
@@ -1788,6 +1835,10 @@ local function buildGoalAndTelemetry(ctx, tab)
         Text = questInitText,
         DoesWrap = true,
     }))
+
+    local oracleBox = hub:addRightGroupbox(tab, "Strategy Oracle (Tap to Execute)", "sparkles")
+    ctx.cmdOracleTable = hub:addMetricTable(oracleBox, { maxRows = 3, rowHeight = 30, showBars = true })
+    updateOracleTable(ctx, initSnap)
 
     local roadBox = hub:addRightGroupbox(tab, "Progression Roadmap", "compass")
     ctx.cmdRoadmapTable = hub:addMetricTable(roadBox, { maxRows = 4, rowHeight = 30, showBars = true })
@@ -1868,6 +1919,7 @@ function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
 
     if ctx.cmdGoalBar and ctx.cmdSparkChart then
         pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, snap.progressPct, snap.goalLabel, snap.valText, snap.barColor)
+        syncGoalBarThreshold(ctx, snap)
         applyChartSample(ctx, snap, false, now, lastRefreshAt)
     end
 
@@ -1881,6 +1933,7 @@ function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
 
     if (now - (lastRefreshAt["cmdTier2"] or 0)) >= 2.0 then
         lastRefreshAt["cmdTier2"] = now
+        updateOracleTable(ctx, snap)
         updateRoadmapTable(ctx, snap)
         updatePowerTable(ctx, snap)
         if ctx.cmdQuestLabel and Theme.isLabelVisible(ctx.cmdQuestLabel) then

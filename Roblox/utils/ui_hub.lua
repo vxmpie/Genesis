@@ -1522,6 +1522,8 @@ local function buildProgressBar(box, opts)
             end
             setFallbackLabelText(lbl, string.format("%s: %s", lText, rText))
         end
+        function ctrl:setThreshold()
+        end
         function ctrl:destroy()
             lbl = nil
         end
@@ -1604,6 +1606,34 @@ local function buildProgressBar(box, opts)
     local fillGrad = Instance.new("UIGradient")
     fillGrad.Parent = fill
 
+    local thresholdMarker = Instance.new("Frame")
+    thresholdMarker.Name = "ThresholdMarker"
+    thresholdMarker.AnchorPoint = Vector2.new(0.5, 0.5)
+    thresholdMarker.Size = UDim2.new(0, 2, 1, 0)
+    thresholdMarker.Position = UDim2.new(0, 0, 0.5, 0)
+    thresholdMarker.BackgroundColor3 = resolveSemanticColor(opts.thresholdColor or "danger", "F87171")
+    thresholdMarker.BorderSizePixel = 0
+    thresholdMarker.ZIndex = 4
+    thresholdMarker.Visible = false
+    thresholdMarker.Parent = track
+
+    local function applyThreshold(pct, colorOrState)
+        if pct == nil then
+            thresholdMarker.Visible = false
+            return
+        end
+        local num = tonumber(pct)
+        if not num or num ~= num or num == math.huge or num == -math.huge or num <= 0 or num >= 100 then
+            thresholdMarker.Visible = false
+            return
+        end
+        thresholdMarker.Position = UDim2.new(math.clamp(num / 100, 0.01, 0.99), 0, 0.5, 0)
+        if colorOrState ~= nil then
+            thresholdMarker.BackgroundColor3 = resolveSemanticColor(colorOrState, "F87171")
+        end
+        thresholdMarker.Visible = true
+    end
+
     local function applyBarColor(state)
         local base = resolveSemanticColor(state or "gold", "F5B82E")
         local hi = base:Lerp(Color3.new(1, 1, 1), 0.22)
@@ -1614,6 +1644,9 @@ local function buildProgressBar(box, opts)
     end
 
     applyBarColor(opts.state or "gold")
+    if opts.thresholdPct ~= nil then
+        applyThreshold(opts.thresholdPct, opts.thresholdColor)
+    end
     local initFrac = math.clamp(sanitizeFiniteNumber(opts.progress, 0) / 100, 0, 1)
     fill.Size = UDim2.new(initFrac, 0, 1, 0)
     resizeGroupContainer(box)
@@ -1623,8 +1656,18 @@ local function buildProgressBar(box, opts)
     local lastLeft = tostring(opts.label or "Progress")
     local lastRight = tostring(opts.valueText or "0%")
     local lastState = opts.state or "gold"
+    local lastThreshSig = tostring(opts.thresholdPct) .. "|" .. tostring(opts.thresholdColor)
     local activeTween = nil
     local ctrl = {}
+    function ctrl:setThreshold(pct, colorOrState)
+        local sig = tostring(pct) .. "|" .. tostring(colorOrState)
+        if sig == lastThreshSig then
+            return
+        end
+        lastThreshSig = sig
+        elevateIdentity()
+        pcall(applyThreshold, pct, colorOrState)
+    end
     function ctrl:setProgress(pct, leftText, rightText, state)
         local clamped = math.clamp(sanitizeFiniteNumber(pct, 0), 0, 100)
         local nextLeft = (leftText ~= nil) and tostring(leftText) or lastLeft
@@ -1691,9 +1734,38 @@ local function buildProgressBar(box, opts)
     return ctrl
 end
 
+local COMPACT_SUFFIXES = { "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc" }
+
+local function formatCompactMetric(val)
+    local n = sanitizeFiniteNumber(val, 0)
+    if n < 0 then
+        return "-" .. formatCompactMetric(-n)
+    end
+    if n < 1000 then
+        if n == math.floor(n) then
+            return tostring(math.floor(n))
+        end
+        return string.format("%.1f", n)
+    end
+    local idx = 0
+    while n >= 1000 and idx < #COMPACT_SUFFIXES do
+        n = n / 1000
+        idx = idx + 1
+    end
+    local suf = COMPACT_SUFFIXES[idx] or ""
+    if n >= 100 then
+        return string.format("%.0f%s", n, suf)
+    end
+    if n >= 10 then
+        return string.format("%.1f%s", n, suf)
+    end
+    return string.format("%.2f%s", n, suf)
+end
+
 local function buildSparkChart(box, opts)
     opts = type(opts) == "table" and opts or {}
     local barCount = math.clamp(math.floor(sanitizeFiniteNumber(opts.bars, 14)), 4, 32)
+    local showFooter = opts.showFooter ~= false
     local container = resolveGroupContainer(box)
     if not container then
         local titleVal = tostring(opts.title or "Telemetry")
@@ -1712,6 +1784,12 @@ local function buildSparkChart(box, opts)
             end
             setFallbackLabelText(lbl, string.format("%s: %s", titleVal, readVal))
         end
+        function ctrl:setTitle(text)
+            if text ~= nil then
+                titleVal = tostring(text)
+                setFallbackLabelText(lbl, string.format("%s: %s", titleVal, readVal))
+            end
+        end
         function ctrl:setColor()
         end
         function ctrl:destroy()
@@ -1721,9 +1799,10 @@ local function buildSparkChart(box, opts)
     end
 
     local chartHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.height, 42)), 24, 96)
+    local footerH = showFooter and 13 or 0
     local root = Instance.new("Frame")
     root.Name = "GenesisSparkChart"
-    root.Size = UDim2.new(1, 0, 0, chartHeight + 30)
+    root.Size = UDim2.new(1, 0, 0, chartHeight + 30 + footerH)
     root.BackgroundColor3 = Color3.fromHex("0E1017")
     root.BorderSizePixel = 0
     root.ClipsDescendants = true
@@ -1770,9 +1849,37 @@ local function buildSparkChart(box, opts)
 
     local plotArea = Instance.new("Frame")
     plotArea.Size = UDim2.new(1, 0, 0, chartHeight)
-    plotArea.Position = UDim2.new(0, 0, 1, -chartHeight)
+    plotArea.Position = UDim2.new(0, 0, 1, -(chartHeight + footerH))
     plotArea.BackgroundTransparency = 1
     plotArea.Parent = root
+
+    local avgLine = Instance.new("Frame")
+    avgLine.Name = "AvgLine"
+    avgLine.AnchorPoint = Vector2.new(0, 1)
+    avgLine.Size = UDim2.new(1, 0, 0, 1)
+    avgLine.Position = UDim2.new(0, 0, 0.5, 0)
+    avgLine.BackgroundColor3 = Color3.fromHex("94A3B8")
+    avgLine.BackgroundTransparency = 0.65
+    avgLine.BorderSizePixel = 0
+    avgLine.ZIndex = 3
+    avgLine.Visible = false
+    avgLine.Parent = plotArea
+
+    local footerLabel = nil
+    if showFooter then
+        footerLabel = Instance.new("TextLabel")
+        footerLabel.Name = "TelemetryFooter"
+        footerLabel.Size = UDim2.new(1, 0, 0, 13)
+        footerLabel.Position = UDim2.new(0, 0, 1, -13)
+        footerLabel.BackgroundTransparency = 1
+        footerLabel.Font = Enum.Font.GothamMedium
+        footerLabel.TextSize = 9
+        footerLabel.TextColor3 = Color3.fromHex("94A3B8")
+        footerLabel.TextXAlignment = Enum.TextXAlignment.Left
+        footerLabel.TextTruncate = Enum.TextTruncate.AtEnd
+        footerLabel.Text = "NOW -- | PEAK -- | AVG --"
+        footerLabel.Parent = root
+    end
 
     local barColor = resolveSemanticColor(opts.color or "gold", "F5B82E")
     local bars = table.create(barCount)
@@ -1794,13 +1901,27 @@ local function buildSparkChart(box, opts)
         bars[i] = bar
     end
 
+    local lastFooter = ""
     local function redrawBars()
         local maxVal = 0
+        local sumVal = 0
+        local nzCount = 0
         for i = 1, barCount do
             local v = values[i]
             if v > maxVal then
                 maxVal = v
             end
+            if v > 0 then
+                sumVal = sumVal + v
+                nzCount = nzCount + 1
+            end
+        end
+        local avgVal = (nzCount > 0) and (sumVal / nzCount) or 0
+        if maxVal > 0 then
+            avgLine.Position = UDim2.new(0, 0, 1 - math.clamp(avgVal / maxVal, 0.06, 0.98), 0)
+            avgLine.Visible = true
+        else
+            avgLine.Visible = false
         end
         for i = 1, barCount do
             local ratio = 0.06
@@ -1809,6 +1930,18 @@ local function buildSparkChart(box, opts)
             end
             bars[i].Size = UDim2.new(1 / barCount, -2, ratio, 0)
             bars[i].BackgroundTransparency = (i == barCount) and 0 or 0.3
+        end
+        if footerLabel then
+            local fText = string.format(
+                "NOW %s | PEAK %s | AVG %s",
+                formatCompactMetric(values[barCount]),
+                formatCompactMetric(maxVal),
+                formatCompactMetric(avgVal)
+            )
+            if fText ~= lastFooter then
+                lastFooter = fText
+                footerLabel.Text = fText
+            end
         end
     end
 
@@ -1847,6 +1980,18 @@ local function buildSparkChart(box, opts)
                 readoutLabel.Text = tostring(readoutText)
             end
             redrawBars()
+        end)
+    end
+    local lastTitleText = tostring(opts.title or "Telemetry")
+    function ctrl:setTitle(text)
+        local nextTitle = tostring(text or "")
+        if nextTitle == "" or nextTitle == lastTitleText then
+            return
+        end
+        lastTitleText = nextTitle
+        elevateIdentity()
+        pcall(function()
+            titleLabel.Text = nextTitle
         end)
     end
     local lastColorKey = tostring(opts.color or "gold")
@@ -5422,6 +5567,8 @@ local function makeFallbackHub(fallbackGui, Library)
             setAccent = function()
             end,
             setProgress = function()
+            end,
+            setThreshold = function()
             end,
             push = function()
             end,

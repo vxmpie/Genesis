@@ -18,6 +18,8 @@ local UniversalDumper = require("universal_dumper")
 local UniversalTab = require("universal_tab")
 local Theme = require("ui/theme")
 local Telemetry = require("ui/telemetry")
+local Oracle = require("ui/oracle")
+local TacticalRadar = require("ui/tactical_radar")
 local TabCommand = require("ui/tab_command")
 local TabTraining = require("ui/tab_training")
 local TabCombat = require("ui/tab_combat")
@@ -421,6 +423,15 @@ local function registerQuickCommands(hub, ctx)
         { id = "tp_safe", title = "TP: SafeZone", subtitle = "Teleport inside SafeZone shield", category = "Teleport", keywords = "tp teleport safezone", run = function() Movement.tpToSafeZone() end },
         { id = "tp_sky", title = "TP: Sky Perch", subtitle = "In-bounds high-altitude evade perch", category = "Teleport", keywords = "tp teleport sky perch", run = function() Movement.tpToSkyPerch() end },
         { id = "tp_outside", title = "TP: Outside SafeZone", subtitle = "Step outside for Rank/Token ticks", category = "Teleport", keywords = "tp teleport outside safezone", run = function() Movement.tpToOutsideSafeZone() end },
+        { id = "go_command", title = "Go: Command Tab", subtitle = "Switch to Command Flight Deck", category = "Navigate", keywords = "go tab command dashboard home", run = function() if ctx.commandTab then hub:selectTab(ctx.commandTab) end end },
+        { id = "go_training", title = "Go: Training Tab", subtitle = "Switch to Training Flight Deck", category = "Navigate", keywords = "go tab training fs bt pp", run = function() if ctx.trainingTab then hub:selectTab(ctx.trainingTab) end end },
+        { id = "go_combat", title = "Go: Combat Tab", subtitle = "Switch to Combat Tactical Deck", category = "Navigate", keywords = "go tab combat mob blitz pvp", run = function() if ctx.combatTab then hub:selectTab(ctx.combatTab) end end },
+        { id = "go_survival", title = "Go: Survival Tab", subtitle = "Switch to Survival Defense Deck", category = "Navigate", keywords = "go tab survival dodge radar", run = function() if ctx.survivalTab then hub:selectTab(ctx.survivalTab) end end },
+        { id = "go_progression", title = "Go: Progression Tab", subtitle = "Switch to Progression & Economy", category = "Navigate", keywords = "go tab progression quest upgrade pack", run = function() if ctx.progressionTab then hub:selectTab(ctx.progressionTab) end end },
+        { id = "go_system", title = "Go: System Tab", subtitle = "Switch to System Health Console", category = "Navigate", keywords = "go tab system perf diag watchdog", run = function() if ctx.systemTab then hub:selectTab(ctx.systemTab) end end },
+        { id = "act_toggle_radar", title = "Toggle 2D Tactical Radar", subtitle = "Show or hide floating spatial minimap", category = "Action", keywords = "radar minimap spatial toggle zone", run = function() local nextVal = not (Config.get("ui_tactical_radar") == true); Config.set("ui_tactical_radar", nextVal); local tog = hub.Toggles and hub.Toggles.ui_tactical_radar; if tog and type(tog.SetValue) == "function" then pcall(tog.SetValue, tog, nextVal) end; if ctx.tacticalRadar and type(ctx.tacticalRadar.setVisible) == "function" then ctx.tacticalRadar:setVisible(nextVal) end; hub:notify("Radar", nextVal and "2D Tactical Radar ON" or "2D Tactical Radar OFF", 2, "compass") end },
+        { id = "act_toggle_ar", title = "Toggle 3D World AR Beacons", subtitle = "Show or hide floating 3D zone beacons", category = "Action", keywords = "ar beacons 3d world billboard toggle", run = function() local nextVal = not (Config.get("ui_ar_beacons") == true); Config.set("ui_ar_beacons", nextVal); local tog = hub.Toggles and hub.Toggles.ui_ar_beacons; if tog and type(tog.SetValue) == "function" then pcall(tog.SetValue, tog, nextVal) end; if ctx.tacticalRadar and type(ctx.tacticalRadar.setArEnabled) == "function" then ctx.tacticalRadar:setArEnabled(nextVal) end; hub:notify("AR Beacons", nextVal and "3D World AR Beacons ON" or "3D World AR Beacons OFF", 2, "compass") end },
+        { id = "act_oracle_best", title = "Execute Top Oracle Recommendation", subtitle = "Run highest-leverage Strategy Oracle move", category = "Action", keywords = "oracle best recommend execute strategy", run = function() local recs = Oracle.getRecommendations(TabCommand.getLiveGoalSnapshot(), ctx); if type(recs) == "table" and recs[1] then local okExec, msg = Oracle.execute(recs[1], hub, ctx); hub:notify("Oracle", tostring(msg or (okExec and "Executed" or "Skipped")), 3, okExec and "check" or "alert-triangle") else hub:notify("Oracle", "No actionable recommendation right now", 2, "info") end end },
     }
     pcall(function()
         local snap = Registry.getLiveEventsSnapshot()
@@ -933,8 +944,27 @@ local function startLiveRefreshLoop(ctx)
     UI.refreshThread = task.spawn(function()
         local lastAfkAt = 0
         local lastMiniHudAt = 0
+        local lastMainLoopAt = 0
+        local lastRadarAt = 0
         while UI.running and State.running do
             local okTick, tickErr = xpcall(function()
+                local t0 = os.clock()
+                local radarActive = ctx.tacticalRadar ~= nil
+                    and (Config.get("ui_tactical_radar") == true or Config.get("ui_ar_beacons") == true)
+                    and Config.get("perf_3d_disabled") ~= true
+                    and Config.get("perf_extreme_afk") ~= true
+                if ctx.tacticalRadar and (t0 - lastRadarAt) >= 0.5 then
+                    lastRadarAt = t0
+                    if radarActive then
+                        pcall(ctx.tacticalRadar.update, ctx.tacticalRadar)
+                    elseif ctx.tacticalRadar.screenGui and ctx.tacticalRadar.screenGui.Enabled then
+                        pcall(ctx.tacticalRadar.update, ctx.tacticalRadar)
+                    end
+                end
+                if (t0 - lastMainLoopAt) < 1.0 then
+                    return
+                end
+                lastMainLoopAt = t0
                 if ctx.hub and type(ctx.hub.ensureIdentity) == "function" then
                     ctx.hub:ensureIdentity()
                 end
@@ -944,7 +974,6 @@ local function startLiveRefreshLoop(ctx)
                 local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
                 local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
                 if mainVisible or miniVisible or afkVisible then
-                    local t0 = os.clock()
                     if mainVisible or afkVisible then
                         local perf = Watcher.getPerfSnapshot()
                         local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot)
@@ -980,7 +1009,7 @@ local function startLiveRefreshLoop(ctx)
                 UI.refreshStats.lastErr = tostring(tickErr)
                 Watcher.recordRuntimeError("ui_refresh", tickErr)
             end
-            task.wait(1.0)
+            task.wait(0.5)
         end
     end)
 end
@@ -1070,6 +1099,10 @@ function UI.init(onUnload)
         end,
     }
     ctx.miniHudPill = setupMiniHud(hub, ctx)
+    ctx.tacticalRadar = TacticalRadar.create(hub, { ctx = ctx })
+    if ctx.tacticalRadar and type(hub._floats) == "table" then
+        table.insert(hub._floats, ctx.tacticalRadar)
+    end
     UI.ctx = ctx
 
     local function safeBuildTab(tabName, fn)
@@ -1123,6 +1156,12 @@ function UI.destroy()
     if UI.postBootThread then
         pcall(task.cancel, UI.postBootThread)
         UI.postBootThread = nil
+    end
+    if UI.ctx and UI.ctx.tacticalRadar and type(UI.ctx.tacticalRadar.destroy) == "function" then
+        pcall(function()
+            UI.ctx.tacticalRadar:destroy()
+        end)
+        UI.ctx.tacticalRadar = nil
     end
     if UI.ctx and type(UI.ctx.radarConns) == "table" then
         for _, c in ipairs(UI.ctx.radarConns) do
