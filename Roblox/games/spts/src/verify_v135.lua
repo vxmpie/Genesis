@@ -470,7 +470,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.1"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.2"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -1720,7 +1720,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.2",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1771,7 +1771,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.2.1 already running", nil
+        return false, "Verify v8.2.2 already running", nil
     end
     verifyState.running = true
 
@@ -1791,7 +1791,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.2",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -2036,7 +2036,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.2.1: %d/%d passed (%d failed)%s",
+            "Verify v8.2.2: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -2048,7 +2048,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.2.1 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.2.2 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end

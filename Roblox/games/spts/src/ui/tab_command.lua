@@ -101,6 +101,9 @@ local function resolveDecisionTraceBase()
         if Config.get("cb_hunt_index_enabled") == true then
             return "Combat Priority > Hunt Index"
         end
+        if CombatService.isAutoFinishSafeIndexActive() == true then
+            return "Combat Priority > Auto-Finish Safe Index"
+        end
         local zm = tostring(Config.get("cb_zone_mode") or "Combat")
         if string.find(zm, "Blitz", 1, true) or string.find(doing, "Blitz", 1, true) then
             return "Combat Priority > Shard Blitz"
@@ -761,7 +764,12 @@ function TabCommand.formatQuestEtaRichText(sharedSnap)
         if #remParts > 0 then
             table.insert(lines, "Main: " .. table.concat(remParts, " | "))
         else
-            table.insert(lines, '<font color="#94A3B8">Main: Complete / Loading</font>')
+            local okQds, qds = pcall(Registry.getQuestDataStatus)
+            if okQds and type(qds) == "table" and qds.questInfoLoaded == true then
+                table.insert(lines, string.format('<font color="#34D399">Main: All Complete (#%s)</font>', tostring(State.getStat("MainQuestNo"))))
+            else
+                table.insert(lines, '<font color="#94A3B8">Main: Loading...</font>')
+            end
         end
     end
 

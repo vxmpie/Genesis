@@ -122,7 +122,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.2.1 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.2.2 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -238,9 +238,11 @@ task.spawn(function()
                                         and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
                                         and Config.get("cb_quest_override") == true
                                         and CombatService.getQuestMobZoneId() ~= nil
+                                    local autoFinishSafeIndexActive = CombatService.isAutoFinishSafeIndexActive() == true
                                     local mobTakesPriority = (Config.get("tr_enabled") ~= true)
                                         or (Config.get("cb_prioritize_mob_over_train") == true)
                                         or questOverrideActive
+                                        or autoFinishSafeIndexActive
                                         or (State.isDumbbellMobSync == true)
                                     local runningCombat = CombatService.hasActiveWork() and mobTakesPriority
                                     if runningCombat then

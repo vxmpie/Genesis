@@ -274,9 +274,19 @@ local function pushBoundedQueue(queue, entry, maxLen, onEvict)
     table.insert(queue, entry)
 end
 
+function cpuKillState.isProtectedEffectContainer(inst)
+    if not inst or not inst.Parent then
+        return false
+    end
+    return inst:IsA("Folder") and inst.Name == "SkillLooks"
+end
+
 function cpuKillState.isActivePlayerAuraOrSkill(inst)
     if not inst or not inst.Parent then
         return false
+    end
+    if cpuKillState.isProtectedEffectContainer(inst) then
+        return true
     end
     if SKILL_DEBRIS_NAMES[inst.Name] then
         return false
@@ -467,6 +477,27 @@ local function sweepEffectExpiryQueue(now)
         local directLooks = Workspace:FindFirstChild("SkillLooks")
         if directLooks then
             for _, child in ipairs(directLooks:GetChildren()) do
+                local seenAt = cpuKillState.effectFirstSeenAt[child]
+                if seenAt == nil then
+                    cpuKillState.effectFirstSeenAt[child] = now
+                elseif (now - seenAt) >= PHASE2_LIMITS.STALE_EFFECT_TTL_SEC then
+                    pcall(function()
+                        child:Destroy()
+                    end)
+                    cpuKillState.effectFirstSeenAt[child] = nil
+                    nukedCount = nukedCount + 1
+                    cpuKillState.staleEffectsPurged = cpuKillState.staleEffectsPurged + 1
+                    count = count + 1
+                end
+            end
+        end
+        local effectsLooks = effects and effects:FindFirstChild("SkillLooks") or nil
+        if effectsLooks and effectsLooks:IsA("Folder") then
+            local dodgeActive = isDodgeTrackingActive()
+            for _, child in ipairs(effectsLooks:GetChildren()) do
+                if dodgeActive and not suppressedEffects[child] then
+                    suppressEffectVisuals(child)
+                end
                 local seenAt = cpuKillState.effectFirstSeenAt[child]
                 if seenAt == nil then
                     cpuKillState.effectFirstSeenAt[child] = now
@@ -682,7 +713,14 @@ local function cleanEffectsFolder()
     if effects then
         local dodgeActive = isDodgeTrackingActive()
         for _, child in ipairs(effects:GetChildren()) do
-            if dodgeActive then
+            if cpuKillState.isProtectedEffectContainer(child) then
+                if dodgeActive then
+                    for _, sub in ipairs(child:GetChildren()) do
+                        suppressEffectVisuals(sub)
+                        cleaned = cleaned + 1
+                    end
+                end
+            elseif dodgeActive then
                 suppressEffectVisuals(child)
                 cleaned = cleaned + 1
             else
@@ -724,6 +762,9 @@ function PerfService.applyVfxNuke(enabled)
             if not shouldVfxNuke() then
                 return
             end
+            if cpuKillState.isProtectedEffectContainer(child) then
+                return
+            end
             if isDodgeTrackingActive() then
                 cpuKillState.effectFirstSeenAt[child] = os.clock()
                 task.defer(function()
@@ -738,7 +779,7 @@ function PerfService.applyVfxNuke(enabled)
             else
                 task.defer(function()
                     pcall(function()
-                        if child and child.Parent then
+                        if child and child.Parent and not cpuKillState.isProtectedEffectContainer(child) then
                             child:Destroy()
                             nukedCount = nukedCount + 1
                         end
@@ -1714,7 +1755,18 @@ function PerfService.purgeRuntimeGarbage()
     if effects then
         local dodgeActive = isDodgeTrackingActive()
         for _, child in ipairs(effects:GetChildren()) do
-            if dodgeActive then
+            if cpuKillState.isProtectedEffectContainer(child) then
+                if dodgeActive then
+                    for _, sub in ipairs(child:GetChildren()) do
+                        if cpuKillState.effectFirstSeenAt[sub] == nil then
+                            cpuKillState.effectFirstSeenAt[sub] = now
+                        end
+                        if not suppressedEffects[sub] then
+                            suppressEffectVisuals(sub)
+                        end
+                    end
+                end
+            elseif dodgeActive then
                 if cpuKillState.effectFirstSeenAt[child] == nil then
                     cpuKillState.effectFirstSeenAt[child] = now
                 end

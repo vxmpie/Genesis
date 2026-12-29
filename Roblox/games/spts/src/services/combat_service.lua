@@ -1669,6 +1669,17 @@ local function isZoneSelectable(zone, readOnly)
     return CombatService.isZoneSniperEligible(zone, readOnly)
 end
 
+function CombatService.isAutoFinishSafeIndexActive()
+    if Config.get("cb_auto_finish_safe_index") == true
+        and Config.get("tr_enabled") == true
+        and Config.get("cb_enabled") ~= true
+        and Config.get("cb_hunt_index_enabled") ~= true
+    then
+        return select(1, v3State.resolveSafeAutoFinishIndex(nil, true)) ~= nil
+    end
+    return false
+end
+
 function CombatService.hasActiveWork()
     if Config.get("cb_enabled") == true or Config.get("cb_hunt_index_enabled") == true or State.isDumbbellMobSync == true then
         return true
@@ -6003,6 +6014,18 @@ function CombatService.stepChristmasEventPilot()
     local needArmor = (Config.get("event_xmas_farm_armor") == true and set101 ~= nil and (not armorClaimed or armorOwned < armorTotal))
 
     if (not needKills) and (not needArmor) then
+        if krampusQuest ~= nil and krampusQuest.started ~= true and krampusQuest.claimed ~= true then
+            xp.active = false
+            xp.status = "Locked (49 TC)"
+            xp.trace = "Krampus Quest Locked (49 TC)"
+            setConfigAndSync("event_xmas_auto_enabled", false)
+            CombatService.cleanupIfIdle()
+            Watcher.recordAction("EVENT", "Christmas Event Pilot stopped: Krampus Quest locked (49 TC) and armor farming disabled/complete")
+            if type(notifier) == "function" then
+                pcall(notifier, "Christmas Event", "Krampus Quest locked (49 TC); armor farming disabled/complete", 4, "alert-triangle")
+            end
+            return false
+        end
         xp.active = false
         xp.status = "Complete"
         xp.trace = "Complete (Returned)"
@@ -6035,10 +6058,13 @@ function CombatService.stepChristmasEventPilot()
     xp.status = summary
     xp.trace = "Krampus (" .. summary .. ")"
 
+    local zone101Unsafe = false
     local snap = beginTickSnapshot()
     local okRun, errRun = pcall(function()
         if not CombatService.isZoneSafe(zone101) then
+            zone101Unsafe = true
             xp.status = "Zone 101 Unsafe"
+            xp.trace = "Zone 101 Unsafe (Yielding)"
             State.setDoing("Christmas Event: Zone 101 unsafe (training?)", "Combat")
             return
         end
@@ -6086,6 +6112,10 @@ function CombatService.stepChristmasEventPilot()
         attackMob(mob, zone101, clusterPos, stance, mobs, hazards)
     end)
     endTickSnapshot()
+    if zone101Unsafe then
+        CombatService.cleanupIfIdle()
+        return false
+    end
     if not okRun then
         Watcher.recordRuntimeError("xmas_pilot", errRun)
     end
@@ -6103,7 +6133,7 @@ function CombatService.getSkillCooldownStrip()
             return
         end
         local last = tonumber(customLast) or tonumber(lastSkillAt[key]) or 0
-        local cdSec = tonumber(customCd) or (Registry.getSkillCooldown(key) * speedMult)
+        local cdSec = tonumber(customCd) or Registry.getSkillCooldown(key)
         local rem = math.max(0, (last + cdSec) - now)
         local ready = rem <= 0.05
         local cdText = activeFlag and "ACT" or (ready and "RDY" or string.format("%.1fs", rem))

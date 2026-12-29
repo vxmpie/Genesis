@@ -1013,14 +1013,39 @@ function remoteBindState.hookNutcrackerFolder(folder)
     end
 end
 
+function remoteBindState.pruneSkillLooksConns()
+    for f, entry in pairs(remoteBindState.skillLooksConns) do
+        if (not f) or (not f.Parent) then
+            if type(entry) == "table" then
+                if entry.childConn then
+                    pcall(function()
+                        entry.childConn:Disconnect()
+                    end)
+                end
+                if entry.ancestryConn then
+                    pcall(function()
+                        entry.ancestryConn:Disconnect()
+                    end)
+                end
+            elseif entry then
+                pcall(function()
+                    entry:Disconnect()
+                end)
+            end
+            remoteBindState.skillLooksConns[f] = nil
+        end
+    end
+end
+
 function remoteBindState.hookSkillLooksFolder(folder)
     if not folder or not folder:IsA("Folder") then
         return
     end
+    remoteBindState.pruneSkillLooksConns()
     if remoteBindState.skillLooksConns[folder] then
         return
     end
-    remoteBindState.skillLooksConns[folder] = folder.ChildAdded:Connect(function(sub)
+    local childConn = folder.ChildAdded:Connect(function(sub)
         if not sub or not sub.Parent then
             return
         end
@@ -1048,7 +1073,31 @@ function remoteBindState.hookSkillLooksFolder(folder)
             end
         end
     end)
-    table.insert(connections, remoteBindState.skillLooksConns[folder])
+    local ancestryConn = nil
+    local function cleanupFolderConn()
+        if childConn then
+            pcall(function()
+                childConn:Disconnect()
+            end)
+            childConn = nil
+        end
+        if ancestryConn then
+            pcall(function()
+                ancestryConn:Disconnect()
+            end)
+            ancestryConn = nil
+        end
+        remoteBindState.skillLooksConns[folder] = nil
+    end
+    ancestryConn = folder.AncestryChanged:Connect(function(_, parent)
+        if parent == nil or folder.Parent == nil then
+            cleanupFolderConn()
+        end
+    end)
+    remoteBindState.skillLooksConns[folder] = {
+        childConn = childConn,
+        ancestryConn = ancestryConn,
+    }
 end
 
 local function hookEffectsFolder(effects)
@@ -1905,6 +1954,25 @@ function DodgeService.destroy()
     remoteBindState.lastNpcBeamStartPos = nil
     remoteBindState.lastNpcBeamDir = nil
     remoteBindState.lastNpcBeamNpc = nil
+    for f, entry in pairs(remoteBindState.skillLooksConns) do
+        if type(entry) == "table" then
+            if entry.childConn then
+                pcall(function()
+                    entry.childConn:Disconnect()
+                end)
+            end
+            if entry.ancestryConn then
+                pcall(function()
+                    entry.ancestryConn:Disconnect()
+                end)
+            end
+        elseif entry then
+            pcall(function()
+                entry:Disconnect()
+            end)
+        end
+        remoteBindState.skillLooksConns[f] = nil
+    end
     remoteBindState.skillLooksConns = {}
     trackedProjectiles = {}
     State.isUltraInstinctDodging = false

@@ -4161,7 +4161,10 @@ function TrainService.syncF2pGiftGuard()
     end
     local data = State.getClientData()
     local settings = (type(data) == "table" and type(data.Settings) == "table") and data.Settings or nil
-    local acceptGifts = settings and settings.AcceptGifts or nil
+    local acceptGifts = nil
+    if type(settings) == "table" then
+        acceptGifts = settings.AcceptGifts
+    end
     if acceptGifts == false then
         tsState.lastF2pGuardApplied = true
         return false
