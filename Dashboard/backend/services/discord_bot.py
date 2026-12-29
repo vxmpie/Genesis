@@ -41,18 +41,21 @@ from backend.services.discord_templates import (
     CATEGORY_ROBLOX,
     CATEGORY_START,
     CATEGORY_STATS,
+    CHANNEL_NAMES,
     CHANNEL_TOPICS,
     GUILD_HUB_NAME,
     HUD_V5_PREFIXES,
     ROLE_DEFINITIONS,
     SELF_ROLE_KEYS,
     TOPOLOGY_VERSION,
+    UI_ICONS,
     attach_tech_tab_menu,
     build_command_guide_payload,
     build_delta_key_hub_payload,
     build_pc_alerts_header_payload,
     build_pc_console_payload,
     build_roblox_alerts_header_payload,
+    build_server_blueprint_markdown,
     build_spts_board_payload,
     build_vault_header_payload,
     build_warnetopia_board_payload,
@@ -68,6 +71,7 @@ from backend.services.intel_feeds import (
     check_google_external_feeds_delta_sync,
     check_local_antigravity_delta_sync,
     fetch_ai_cortex_intel,
+    fetch_cyber_cve_intel,
     fetch_free_loot_intel,
     fetch_google_gemini_intel,
     fetch_tech_radar_intel,
@@ -407,9 +411,17 @@ SLASH_COMMANDS: list[dict] = [
     {
         "_group_en": "Hub & Customization",
         "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
-        "_desc_th": "ซิงค์โครงสร้างเซิร์ฟเวอร์ v5.0 ใหม่ทั้งหมด",
+        "_desc_th": "ซิงค์โครงสร้างเซิร์ฟเวอร์ v5.1 ใหม่ทั้งหมด",
         "name": "setup-server",
-        "description": "Run or re-sync the Genesis Gamer Hub v5.0 server layout",
+        "description": "Run or re-sync the Genesis Gamer Hub v5.1 server layout",
+        "type": 1,
+    },
+    {
+        "_group_en": "Hub & Customization",
+        "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
+        "_desc_th": "ส่งออกไฟล์พิมพ์เขียวโครงสร้างเซิร์ฟเวอร์ (.md)",
+        "name": "server-blueprint",
+        "description": "Export a Markdown portfolio blueprint of the Genesis Gamer Hub architecture",
         "type": 1,
     },
 ]
@@ -571,9 +583,20 @@ def append_quick_note(text: str, author: str = "owner") -> dict:
 
 
 # --- Discord REST & Multipart Helpers ---
+def _guess_attachment_mime(filename: str) -> str:
+    lower = str(filename or "").lower()
+    if lower.endswith(".md"):
+        return "text/markdown; charset=utf-8"
+    if lower.endswith(".txt") or lower.endswith(".log"):
+        return "text/plain; charset=utf-8"
+    if lower.endswith(".json"):
+        return "application/json; charset=utf-8"
+    return "image/png"
+
+
 def encode_multipart_form_data(
     payload_json: dict,
-    files: list[tuple[str, str, bytes]],
+    files: list[tuple],
 ) -> tuple[bytes, str]:
     boundary = f"----GenesisBoundary{uuid.uuid4().hex}"
     chunks: list[bytes] = []
@@ -584,12 +607,17 @@ def encode_multipart_form_data(
     chunks.append(json.dumps(payload_json, ensure_ascii=False).encode("utf-8"))
     chunks.append(b"\r\n")
 
-    for idx, (_field_name, filename, content) in enumerate(files):
+    for idx, file_item in enumerate(files):
+        if len(file_item) >= 4:
+            _field_name, filename, content, mime_type = file_item[0], file_item[1], file_item[2], file_item[3]
+        else:
+            _field_name, filename, content = file_item[0], file_item[1], file_item[2]
+            mime_type = _guess_attachment_mime(str(filename))
         chunks.append(f"--{boundary}\r\n".encode("utf-8"))
         chunks.append(
             f'Content-Disposition: form-data; name="files[{idx}]"; filename="{filename}"\r\n'.encode("utf-8")
         )
-        chunks.append(b"Content-Type: image/png\r\n\r\n")
+        chunks.append(f"Content-Type: {mime_type}\r\n\r\n".encode("utf-8"))
         chunks.append(content)
         chunks.append(b"\r\n")
 
@@ -1262,7 +1290,9 @@ async def refresh_vault_header(bot_token: str | None = None) -> dict:
 
 
 def _build_tech_and_ai_board(tab: str = "ai", lang: str = "dual") -> dict:
-    if tab in ("tech", "cve"):
+    if tab == "cve":
+        base = fetch_cyber_cve_intel(limit=6, lang=lang)
+    elif tab == "tech":
         base = fetch_tech_radar_intel(limit=4, lang=lang)
     else:
         tab = "ai"
@@ -1482,25 +1512,27 @@ async def provision_guild_station(
 
     cat_stats = await _find_or_create_channel(
         token, guild_id, channels, CATEGORY_STATS, 4, position=0,
-        legacy_names=("[00] TELEMETRY ARRAY", "// GENESIS TELEMETRY HUD", "// [00] ORBITAL TELEMETRY ARRAY"),
+        legacy_names=("[00] LIVE STATUS", "[00] TELEMETRY ARRAY", "// GENESIS TELEMETRY HUD", "// [00] ORBITAL TELEMETRY ARRAY"),
     )
     cat_start = await _find_or_create_channel(
         token, guild_id, channels, CATEGORY_START, 4, position=1,
+        legacy_names=("[01] START HERE",),
     )
     cat_roblox = await _find_or_create_channel(
         token, guild_id, channels, CATEGORY_ROBLOX, 4, position=2,
+        legacy_names=("[02] ROBLOX ARCADE",),
     )
     cat_pc = await _find_or_create_channel(
         token, guild_id, channels, CATEGORY_PC, 4, position=3,
-        legacy_names=("[01] BRIDGE COMMAND", "// OPERATIONS CORE", "// [01] BRIDGE COMMAND DECK"),
+        legacy_names=("[03] PC CONTROL", "[01] BRIDGE COMMAND", "// OPERATIONS CORE", "// [01] BRIDGE COMMAND DECK"),
     )
     cat_feeds = await _find_or_create_channel(
         token, guild_id, channels, CATEGORY_FEEDS, 4, position=4,
-        legacy_names=("[02] INTEL CORTEX", "// [02] OMNISCIENT INTEL CORTEX"),
+        legacy_names=("[04] NEWS & DROPS", "[02] INTEL CORTEX", "// [02] OMNISCIENT INTEL CORTEX"),
     )
     cat_chill = await _find_or_create_channel(
         token, guild_id, channels, CATEGORY_CHILL, 4, position=5,
-        legacy_names=("[03] CREW QUARTERS", "// PERSONAL LOUNGE", "// [03] CREW QUARTERS"),
+        legacy_names=("[05] CHILL & VOICE", "[03] CREW QUARTERS", "// PERSONAL LOUNGE", "// [03] CREW QUARTERS"),
     )
 
     locked_voice_overwrites = [
@@ -1517,10 +1549,10 @@ async def provision_guild_station(
     channels_by_id = {str(c["id"]): c for c in channels}
     resolved_hud_ids: list[str] = []
     legacy_hud_prefixes = (
-        ("CORE:", "CPU:"),
-        ("FLEET:", "MUMU:"),
-        ("HULL C:", "C:"),
-        ("BKK:",),
+        ("PC:", "CORE:", "CPU:"),
+        ("MUMU:", "MuMu:", "FLEET:"),
+        ("SPTS:", "HULL C:", "C:"),
+        ("KEY:", "Key:", "BKK:"),
     )
 
     for idx in range(4):
@@ -1559,118 +1591,123 @@ async def provision_guild_station(
     readonly_ow = build_readonly_board_overwrites(guild_id, app_id, roles_map.get("core"))
 
     ch_welcome = await _find_or_create_channel(
-        token, guild_id, channels, "welcome-hub", 0,
+        token, guild_id, channels, CHANNEL_NAMES["welcome_hub"], 0,
         parent_id=cat_start["id"], position=0, permission_overwrites=readonly_ow,
+        legacy_names=("welcome-hub",),
         known_id=prev_ch_map.get("welcome_hub"), topic=CHANNEL_TOPICS["welcome-hub"],
     )
     ch_guide = await _find_or_create_channel(
-        token, guild_id, channels, "command-guide", 0,
+        token, guild_id, channels, CHANNEL_NAMES["command_guide"], 0,
         parent_id=cat_start["id"], position=1, permission_overwrites=readonly_ow,
-        legacy_names=("command-wall",),
+        legacy_names=("command-guide", "command-wall"),
         known_id=prev_ch_map.get("command_guide") or state.get("command_wall_channel_id"),
         topic=CHANNEL_TOPICS["command-guide"],
     )
 
     ch_spts = await _find_or_create_channel(
-        token, guild_id, channels, "spts-live", 0,
+        token, guild_id, channels, CHANNEL_NAMES["spts_live"], 0,
         parent_id=cat_roblox["id"], position=0, permission_overwrites=readonly_ow,
+        legacy_names=("spts-live",),
         known_id=prev_ch_map.get("spts_live"), topic=CHANNEL_TOPICS["spts-live"],
     )
     ch_warnetopia = await _find_or_create_channel(
-        token, guild_id, channels, "warnetopia-live", 0,
+        token, guild_id, channels, CHANNEL_NAMES["warnetopia_live"], 0,
         parent_id=cat_roblox["id"], position=1, permission_overwrites=readonly_ow,
+        legacy_names=("warnetopia-live",),
         known_id=prev_ch_map.get("warnetopia_live"), topic=CHANNEL_TOPICS["warnetopia-live"],
     )
     ch_delta_key = await _find_or_create_channel(
-        token, guild_id, channels, "delta-key-hub", 0,
+        token, guild_id, channels, CHANNEL_NAMES["delta_key"], 0,
         parent_id=cat_roblox["id"], position=2, permission_overwrites=readonly_ow,
+        legacy_names=("delta-key-hub",),
         known_id=prev_ch_map.get("delta_key"), topic=CHANNEL_TOPICS["delta-key-hub"],
     )
     ch_roblox_alerts = await _find_or_create_channel(
-        token, guild_id, channels, "roblox-alerts", 0,
+        token, guild_id, channels, CHANNEL_NAMES["roblox_alerts"], 0,
         parent_id=cat_roblox["id"], position=3, permission_overwrites=readonly_ow,
+        legacy_names=("roblox-alerts",),
         known_id=prev_ch_map.get("roblox_alerts"), topic=CHANNEL_TOPICS["roblox-alerts"],
     )
 
     ch_pc_console = await _find_or_create_channel(
-        token, guild_id, channels, "pc-console", 0,
+        token, guild_id, channels, CHANNEL_NAMES["pc_console"], 0,
         parent_id=cat_pc["id"], position=0, permission_overwrites=readonly_ow,
-        legacy_names=("bridge-command", "command-deck"),
+        legacy_names=("pc-console", "bridge-command", "command-deck"),
         known_id=prev_ch_map.get("pc_console") or state.get("command_deck_channel_id"),
         topic=CHANNEL_TOPICS["pc-console"],
     )
     ch_pc_alerts = await _find_or_create_channel(
-        token, guild_id, channels, "pc-alerts", 0,
+        token, guild_id, channels, CHANNEL_NAMES["pc_alerts"], 0,
         parent_id=cat_pc["id"], position=1, permission_overwrites=readonly_ow,
-        legacy_names=("reactor-telemetry", "dashboard"),
+        legacy_names=("pc-alerts", "reactor-telemetry", "dashboard"),
         known_id=prev_ch_map.get("pc_alerts") or dash_ch_id or state.get("reactor_channel_id"),
         topic=CHANNEL_TOPICS["pc-alerts"],
     )
 
     ch_free_games = await _find_or_create_channel(
-        token, guild_id, channels, "free-games", 0,
+        token, guild_id, channels, CHANNEL_NAMES["free_games"], 0,
         parent_id=cat_feeds["id"], position=0, permission_overwrites=readonly_ow,
-        legacy_names=("free-games-loot",),
+        legacy_names=("free-games", "free-games-loot"),
         known_id=prev_ch_map.get("free_games") or prev_intel.get("loot"),
         topic=CHANNEL_TOPICS["free-games"],
     )
     ch_google = await _find_or_create_channel(
-        token, guild_id, channels, "google-ai-radar", 0,
+        token, guild_id, channels, CHANNEL_NAMES["google_ai_radar"], 0,
         parent_id=cat_feeds["id"], position=1, permission_overwrites=readonly_ow,
-        legacy_names=("google-gemini-radar",),
+        legacy_names=("google-ai-radar", "google-gemini-radar"),
         known_id=prev_ch_map.get("google_ai_radar") or prev_intel.get("google"),
         topic=CHANNEL_TOPICS["google-ai-radar"],
     )
     ch_tech_ai = await _find_or_create_channel(
-        token, guild_id, channels, "tech-and-ai", 0,
+        token, guild_id, channels, CHANNEL_NAMES["tech_and_ai"], 0,
         parent_id=cat_feeds["id"], position=2, permission_overwrites=readonly_ow,
-        legacy_names=("ai-singularity-feed",),
+        legacy_names=("tech-and-ai", "ai-singularity-feed"),
         known_id=prev_ch_map.get("tech_and_ai") or prev_intel.get("ai"),
         topic=CHANNEL_TOPICS["tech-and-ai"],
     )
     ch_world = await _find_or_create_channel(
-        token, guild_id, channels, "world-pulse", 0,
+        token, guild_id, channels, CHANNEL_NAMES["world_pulse"], 0,
         parent_id=cat_feeds["id"], position=3, permission_overwrites=readonly_ow,
-        legacy_names=("world-market-pulse",),
+        legacy_names=("world-pulse", "world-market-pulse"),
         known_id=prev_ch_map.get("world_pulse") or prev_intel.get("world"),
         topic=CHANNEL_TOPICS["world-pulse"],
     )
 
     ch_chill = await _find_or_create_channel(
-        token, guild_id, channels, "chill-chat", 0,
+        token, guild_id, channels, CHANNEL_NAMES["chill_chat"], 0,
         parent_id=cat_chill["id"], position=0,
-        legacy_names=("observation-lounge", "general"),
+        legacy_names=("chill-chat", "observation-lounge", "general"),
         known_id=prev_ch_map.get("chill_chat"), topic=CHANNEL_TOPICS["chill-chat"],
     )
     ch_clips = await _find_or_create_channel(
-        token, guild_id, channels, "clips-media", 0,
+        token, guild_id, channels, CHANNEL_NAMES["clips_media"], 0,
         parent_id=cat_chill["id"], position=1,
-        legacy_names=("holodeck-archives", "clips-and-highlights"),
+        legacy_names=("clips-media", "holodeck-archives", "clips-and-highlights"),
         known_id=prev_ch_map.get("clips_media"), topic=CHANNEL_TOPICS["clips-media"],
     )
     ch_vault = await _find_or_create_channel(
-        token, guild_id, channels, "my-vault", 0,
+        token, guild_id, channels, CHANNEL_NAMES["my_vault"], 0,
         parent_id=cat_chill["id"], position=2,
-        legacy_names=("captain-datacore", "dropzone"),
+        legacy_names=("my-vault", "captain-datacore", "dropzone"),
         known_id=prev_ch_map.get("my_vault") or state.get("dropzone_channel_id"),
         topic=CHANNEL_TOPICS["my-vault"],
     )
 
     await _find_or_create_channel(
-        token, guild_id, channels, "Lobby", 2,
-        parent_id=cat_chill["id"], position=3, legacy_names=("Bridge Comms [01]", "lobby"),
+        token, guild_id, channels, CHANNEL_NAMES["voice_lobby"], 2,
+        parent_id=cat_chill["id"], position=3, legacy_names=("Lobby", "Bridge Comms [01]", "lobby"),
     )
     await _find_or_create_channel(
-        token, guild_id, channels, "Squad Gaming", 2,
-        parent_id=cat_chill["id"], position=4, legacy_names=("Tactical Ops [02]", "gaming"),
+        token, guild_id, channels, CHANNEL_NAMES["voice_squad"], 2,
+        parent_id=cat_chill["id"], position=4, legacy_names=("Squad Gaming", "Tactical Ops [02]", "gaming"),
     )
     await _find_or_create_channel(
-        token, guild_id, channels, "Music Lounge", 2,
-        parent_id=cat_chill["id"], position=5,
+        token, guild_id, channels, CHANNEL_NAMES["voice_music"], 2,
+        parent_id=cat_chill["id"], position=5, legacy_names=("Music Lounge",),
     )
     await _find_or_create_channel(
-        token, guild_id, channels, "AFK", 2,
-        parent_id=cat_chill["id"], position=6,
+        token, guild_id, channels, CHANNEL_NAMES["voice_afk"], 2,
+        parent_id=cat_chill["id"], position=6, legacy_names=("AFK",),
     )
 
     # --- Retire Redundant Legacy v4 Bot Channels & Empty Categories ---
@@ -1961,7 +1998,7 @@ async def _execute_command_action(
         return {
             "embeds": [
                 {
-                    "title": f"[OK] {tr(lang, 'Genesis Gamer Hub v5.0 Synced', 'ซิงค์โครงสร้าง v5.0 เรียบร้อย')}" if ok else "[WARN] Server Setup Failed",
+                    "title": f"{UI_ICONS['green']} {tr(lang, 'Genesis Gamer Hub v5.1 Synced', 'ซิงค์โครงสร้าง v5.1 เรียบร้อย')}" if ok else f"{UI_ICONS['warn']} Server Setup Failed",
                     "description": (
                         f"Categories: `6` | Commands: `{len(res.get('commands_registered', []))}` | Topology: `v{res.get('topology_version', TOPOLOGY_VERSION)}`"
                         if ok
@@ -1972,6 +2009,27 @@ async def _execute_command_action(
                 }
             ]
         }, None
+
+    if action in ("server-blueprint", "server_blueprint"):
+        state = load_station_state()
+        md_text = await asyncio.to_thread(build_server_blueprint_markdown, state, SLASH_COMMANDS)
+        md_bytes = md_text.encode("utf-8")
+        fname = "genesis_gamer_hub_blueprint.md"
+        return {
+            "embeds": [
+                {
+                    "title": f"{UI_ICONS['doc']} {tr(lang, 'Server Blueprint Exported', 'ส่งออกพิมพ์เขียวเซิร์ฟเวอร์เรียบร้อย')}",
+                    "description": tr_block(
+                        lang,
+                        "Portfolio architecture spec attached as `genesis_gamer_hub_blueprint.md` (6 sections, role hierarchy, alert routing matrix, and slash commands).",
+                        "แนบไฟล์สเปกสถาปัตยกรรม `genesis_gamer_hub_blueprint.md` เรียบร้อยแล้ว (ครบ 6 หมวด ยศ alert matrix และคำสั่งทั้งหมด)",
+                    ),
+                    "color": 0x06B6D4,
+                    "timestamp": _utc_iso_now(),
+                }
+            ],
+            "attachments": [{"id": 0, "filename": fname}],
+        }, [("files[0]", fname, md_bytes, "text/markdown; charset=utf-8")]
 
     if action == "lang":
         requested = str(opts.get("mode") or "").strip().lower()
@@ -2519,6 +2577,160 @@ async def _execute_command_action(
     return {"content": f"Unknown command action: `{action}`"}, None
 
 
+# --- SPTS Live Milestone & Opportunity Push Alerts ---
+async def check_and_dispatch_spts_milestones(
+    bot_token: str | None = None,
+    spts_snap: dict | None = None,
+) -> list[str]:
+    token = (bot_token or str(CONFIG.get("alerts", {}).get("discord_bot_token", "") or "")).strip()
+    snap = spts_snap if isinstance(spts_snap, dict) else await asyncio.to_thread(get_live_spts_snapshot)
+    if not snap.get("online"):
+        return []
+
+    state = load_station_state()
+    prev = state.get("spts_milestone_state")
+    cur_rank = str(snap.get("rank") or "").strip()
+    cur_coins = int(snap.get("time_coins_num", 0) or 0)
+    cur_x2_owned = bool(snap.get("x2_owned"))
+    cur_ps = str(snap.get("power_sense") or "Locked").strip()
+    cur_ug_paused = bool(snap.get("update_guard_paused"))
+    cur_place_ver = int(snap.get("place_version", 0) or 0)
+    cur_wd = str(snap.get("watchdog_status") or "OK").strip().upper()
+
+    x2_ready_now = cur_coins >= 799 and (not cur_x2_owned)
+
+    if not isinstance(prev, dict) or not prev.get("seeded"):
+        state["spts_milestone_state"] = {
+            "seeded": True,
+            "rank": cur_rank,
+            "x2_ready_notified": x2_ready_now,
+            "x2_owned": cur_x2_owned,
+            "power_sense": cur_ps,
+            "update_guard_paused": cur_ug_paused,
+            "place_version": cur_place_ver,
+            "watchdog_status": cur_wd,
+        }
+        save_station_state(state)
+        return []
+
+    alerts: list[tuple[str, dict]] = []
+
+    prev_rank = str(prev.get("rank") or "").strip()
+    if cur_rank and prev_rank and cur_rank != prev_rank and cur_rank.lower() not in ("unknown", "offline", "unavailable"):
+        alerts.append(
+            (
+                "rank_up",
+                {
+                    "title": f"{UI_ICONS['crown']} SPTS RANK UP: {cur_rank}",
+                    "description": f"Promoted from `{prev_rank}` to **`{cur_rank}`**.",
+                    "color": 0xF59E0B,
+                    "timestamp": _utc_iso_now(),
+                },
+            )
+        )
+
+    x2_notified = bool(prev.get("x2_ready_notified"))
+    if x2_ready_now and not x2_notified:
+        alerts.append(
+            (
+                "x2_skill_speed_ready",
+                {
+                    "title": f"{UI_ICONS['rocket']} x2 Skill Speed Ready to Buy",
+                    "description": f"TimeCoins reached `{cur_coins}` (target `799`). Claim x2 Skill Speed now.",
+                    "color": 0x06B6D4,
+                    "timestamp": _utc_iso_now(),
+                },
+            )
+        )
+        x2_notified = True
+    elif cur_x2_owned or cur_coins < 799:
+        x2_notified = False
+
+    prev_ps = str(prev.get("power_sense") or "Locked").strip()
+    if prev_ps.lower() == "locked" and cur_ps.upper() in ("UNLOCKED", "ACTIVE"):
+        alerts.append(
+            (
+                "powersense_unlocked",
+                {
+                    "title": f"{UI_ICONS['party']} PowerSense Unlocked",
+                    "description": f"PowerSense transitioned from `Locked` to **`{cur_ps}`**.",
+                    "color": 0x10B981,
+                    "timestamp": _utc_iso_now(),
+                },
+            )
+        )
+
+    prev_ug = bool(prev.get("update_guard_paused"))
+    prev_pv = int(prev.get("place_version", 0) or 0)
+    if (cur_ug_paused and not prev_ug) or (prev_pv > 0 and cur_place_ver > prev_pv):
+        reason_lines = []
+        if cur_ug_paused and not prev_ug:
+            reason_lines.append("Update Guard switched to **PAUSED**.")
+        if prev_pv > 0 and cur_place_ver > prev_pv:
+            reason_lines.append(f"PlaceVersion changed: `{prev_pv}` -> `{cur_place_ver}`.")
+        alerts.append(
+            (
+                "update_guard",
+                {
+                    "title": f"{UI_ICONS['siren']} SPTS Update Guard Alert",
+                    "description": "\n".join(reason_lines),
+                    "color": 0xEF4444,
+                    "timestamp": _utc_iso_now(),
+                },
+            )
+        )
+
+    prev_wd = str(prev.get("watchdog_status") or "OK").strip().upper()
+    if cur_wd == "STALLED" and prev_wd != "STALLED":
+        alerts.append(
+            (
+                "watchdog_stalled",
+                {
+                    "title": f"{UI_ICONS['red']} SPTS Watchdog Stalled",
+                    "description": f"Rate watchdog transitioned `{prev_wd}` -> **`STALLED`** (`{snap.get('doing', '-')}`).",
+                    "color": 0xEF4444,
+                    "timestamp": _utc_iso_now(),
+                },
+            )
+        )
+
+    state["spts_milestone_state"] = {
+        "seeded": True,
+        "rank": cur_rank,
+        "x2_ready_notified": x2_notified,
+        "x2_owned": cur_x2_owned,
+        "power_sense": cur_ps,
+        "update_guard_paused": cur_ug_paused,
+        "place_version": cur_place_ver,
+        "watchdog_status": cur_wd,
+    }
+    save_station_state(state)
+
+    if not alerts:
+        return []
+
+    roblox_alerts_cid = _get_channel_id(state, "roblox_alerts")
+    roles = state.get("roles", {}) if isinstance(state.get("roles"), dict) else {}
+    ping_role = str(roles.get("ping_roblox") or "").strip()
+    mention = f"<@&{ping_role}> " if ping_role else ""
+    dispatched: list[str] = []
+
+    if token and roblox_alerts_cid:
+        for alert_key, embed in alerts:
+            payload: dict = {"embeds": [embed]}
+            if mention:
+                payload["content"] = mention.strip()
+                payload["allowed_mentions"] = {"roles": [ping_role]}
+            st_post, _, _ = await _discord_api(
+                "POST", f"/channels/{roblox_alerts_cid}/messages", token, payload=payload
+            )
+            if 200 <= st_post < 300:
+                dispatched.append(alert_key)
+    else:
+        dispatched = [k for k, _ in alerts]
+    return dispatched
+
+
 # --- Select Menu Handlers ---
 async def _handle_self_roles_select(
     guild_id: str,
@@ -2759,7 +2971,7 @@ class DiscordBotService:
                     "flags": EPHEMERAL_FLAG,
                     "embeds": [
                         {
-                            "title": f"[OK] {tr(lang, 'Delta Key Delivered', 'ส่งคีย์ผ่าน ADB แล้ว')}" if res.get("ok") else "[WARN] Key Delivery Failed",
+                            "title": f"{UI_ICONS['green']} {tr(lang, 'Delta Key Delivered', 'ส่งคีย์ผ่าน ADB แล้ว')}" if res.get("ok") else f"{UI_ICONS['warn']} Key Delivery Failed",
                             "description": str(res.get("detail", "")),
                             "color": 0x10B981 if res.get("ok") else 0xF59E0B,
                             "timestamp": _utc_iso_now(),
@@ -2768,6 +2980,34 @@ class DiscordBotService:
                 }
             elif modal_id == "modal:vault_note":
                 resp_payload, _ = await _execute_command_action("log", {"text": extracted}, author_name=author_name)
+                resp_payload["flags"] = EPHEMERAL_FLAG
+            elif modal_id == "modal:macro_add":
+                fields_by_id: dict[str, str] = {}
+                for row in payload_data.get("components", []) or []:
+                    for comp in row.get("components", []) or []:
+                        if isinstance(comp, dict) and comp.get("custom_id"):
+                            fields_by_id[str(comp["custom_id"])] = str(comp.get("value") or "")
+                try:
+                    resp_payload, _ = await _execute_command_action(
+                        "cmd-add",
+                        {
+                            "name": fields_by_id.get("macro_name", ""),
+                            "description": fields_by_id.get("macro_desc", ""),
+                            "response": fields_by_id.get("macro_resp", ""),
+                        },
+                        author_name=author_name,
+                    )
+                except ValueError as exc:
+                    resp_payload = {
+                        "embeds": [
+                            {
+                                "title": f"{UI_ICONS['warn']} Invalid Macro Input",
+                                "description": str(exc),
+                                "color": 0xF59E0B,
+                                "timestamp": _utc_iso_now(),
+                            }
+                        ]
+                    }
                 resp_payload["flags"] = EPHEMERAL_FLAG
             else:
                 resp_payload = {"flags": EPHEMERAL_FLAG, "content": f"Unknown modal: `{modal_id}`"}
@@ -2805,6 +3045,61 @@ class DiscordBotService:
                     "Add Quick Note", "vault_note_input",
                     "Note or URL", "Type your note to save into #my-vault", style=2,
                 )
+                return
+
+            if custom_id == "cmd:macro_add_modal":
+                macro_modal = {
+                    "type": 9,
+                    "data": {
+                        "custom_id": "modal:macro_add",
+                        "title": "New Custom Macro",
+                        "components": [
+                            {
+                                "type": 1,
+                                "components": [
+                                    {
+                                        "type": 4,
+                                        "custom_id": "macro_name",
+                                        "label": "Trigger Name (e.g. dashboard)",
+                                        "style": 1,
+                                        "required": True,
+                                        "max_length": 32,
+                                        "placeholder": "lowercase letters, numbers, - or _",
+                                    }
+                                ],
+                            },
+                            {
+                                "type": 1,
+                                "components": [
+                                    {
+                                        "type": 4,
+                                        "custom_id": "macro_desc",
+                                        "label": "Short Description",
+                                        "style": 1,
+                                        "required": True,
+                                        "max_length": 120,
+                                        "placeholder": "Shown in #command-guide",
+                                    }
+                                ],
+                            },
+                            {
+                                "type": 1,
+                                "components": [
+                                    {
+                                        "type": 4,
+                                        "custom_id": "macro_resp",
+                                        "label": "Response Text or Link",
+                                        "style": 2,
+                                        "required": True,
+                                        "max_length": 1500,
+                                        "placeholder": "Output returned when running /run",
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                }
+                await _discord_api("POST", f"/interactions/{int_id}/{int_token}/callback", None, payload=macro_modal)
                 return
 
             if comp_type == 3 or custom_id.startswith("sel:"):
@@ -3044,9 +3339,11 @@ class DiscordBotService:
             try:
                 token = self._get_bot_token()
                 if token:
+                    spts_snap = await asyncio.to_thread(get_live_spts_snapshot)
                     await refresh_spts_board(token)
                     await refresh_warnetopia_board(token)
                     await refresh_delta_key_hub(token)
+                    await check_and_dispatch_spts_milestones(token, spts_snap=spts_snap)
                 await asyncio.sleep(90)
             except asyncio.CancelledError:
                 break

@@ -252,15 +252,39 @@ def _parse_delta_key_dict(
 
 def _extract_top_yields(blitz_raw: object) -> list[str]:
     if isinstance(blitz_raw, list):
-        out: list[str] = []
+        zone_rows = [
+            item
+            for item in blitz_raw
+            if isinstance(item, dict) and ("zoneId" in item or "shardsPerHr" in item)
+        ]
+        if zone_rows:
+            sorted_rows = sorted(
+                zone_rows,
+                key=lambda r: _safe_float(r.get("shardsPerHr"), 0.0),
+                reverse=True,
+            )
+            out: list[str] = []
+            for row in sorted_rows[:3]:
+                z_id = row.get("zoneId")
+                sph = _safe_float(row.get("shardsPerHr"), 0.0)
+                resp = _safe_float(row.get("waveRespawnSec"), 0.0)
+                z_label = f"Z{z_id}" if z_id not in (None, "") else "Z?"
+                line = f"{z_label}: {format_short_num(sph)}/h"
+                if resp > 0:
+                    line += f" ({resp:.1f}s)"
+                out.append(line)
+            return out
+
+        out_generic: list[str] = []
         for item in blitz_raw[:3]:
             if isinstance(item, dict):
                 label = str(item.get("name") or item.get("label") or item.get("stat") or "Yield")
                 val = item.get("summary") or item.get("rate") or item.get("value") or ""
-                out.append(f"{label}: {val}".strip(": "))
+                out_generic.append(f"{label}: {val}".strip(": "))
             elif isinstance(item, str) and item.strip():
-                out.append(item.strip()[:80])
-        return out
+                out_generic.append(item.strip()[:80])
+        return out_generic
+
     if isinstance(blitz_raw, dict):
         top = blitz_raw.get("top") or blitz_raw.get("items") or blitz_raw.get("summary")
         if isinstance(top, list):
@@ -278,6 +302,40 @@ def _extract_top_yields(blitz_raw: object) -> list[str]:
                 lines.append(f"{key}: {entry.strip()[:60]}")
         return lines[:3]
     return []
+
+
+def _extract_top_shard_rate_short(blitz_raw: object) -> str:
+    if isinstance(blitz_raw, list):
+        zone_rows = [
+            item
+            for item in blitz_raw
+            if isinstance(item, dict) and _safe_float(item.get("shardsPerHr"), 0.0) > 0
+        ]
+        if zone_rows:
+            best = max(zone_rows, key=lambda r: _safe_float(r.get("shardsPerHr"), 0.0))
+            return format_short_num(_safe_float(best.get("shardsPerHr"), 0.0))
+    return ""
+
+
+def _format_next_breakpoint(bt_ladder: dict, eta: dict) -> str:
+    bp = bt_ladder.get("nextBreakpoint")
+    if isinstance(bp, dict):
+        label = str(bp.get("label") or bp.get("stat") or "Next Tier").strip()
+        pct = max(0.0, min(100.0, _safe_float(bp.get("progressPct"), 0.0)))
+        jump = _safe_float(bp.get("jumpMult"), 0.0)
+        if jump > 0:
+            return f"{label} ({pct:.0f}% | x{format_short_num(jump)})"[:64]
+        return f"{label} ({pct:.0f}%)"[:64]
+    if isinstance(bp, str) and bp.strip():
+        return bp.strip()[:64]
+    for fallback_key in ("currentStep", "summaryText"):
+        val = bt_ladder.get(fallback_key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()[:64]
+    eta_target = eta.get("nextTarget")
+    if isinstance(eta_target, str) and eta_target.strip():
+        return eta_target.strip()[:64]
+    return "-"
 
 
 # --- Live Snapshot Builders ---
@@ -319,7 +377,9 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "guardian_m2": "Off",
             "power_sense": "Off",
             "time_coins": "0",
+            "time_coins_num": 0,
             "x2_owned": False,
+            "x2_shortfall": 799,
             "delta_key": _parse_delta_key_dict(None, serial=serial),
             "fps": 0,
             "ram_mb": 0.0,
@@ -327,6 +387,9 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "deaths": 0,
             "stealth": False,
             "watchdog_status": "OFFLINE",
+            "update_guard_paused": False,
+            "place_version": 0,
+            "spts_hud_rate_str": "OFFLINE",
             "top_yields": [],
             "updated_at": "",
         }
@@ -362,7 +425,9 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "guardian_m2": "Off",
             "power_sense": "Off",
             "time_coins": "0",
+            "time_coins_num": 0,
             "x2_owned": False,
+            "x2_shortfall": 799,
             "delta_key": key_snap,
             "fps": 0,
             "ram_mb": 0.0,
@@ -370,38 +435,63 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "deaths": 0,
             "stealth": False,
             "watchdog_status": "NO_DIAG",
+            "update_guard_paused": False,
+            "place_version": 0,
+            "spts_hud_rate_str": "NO DIAG",
             "top_yields": [],
             "updated_at": "",
         }
 
     stats = _as_dict(diag.get("stats"))
     rates = _as_dict(diag.get("rates"))
-    quest = _as_dict(diag.get("nextQuestSummary"))
+    quest_raw = diag.get("nextQuestSummary")
+    quest = _as_dict(quest_raw)
+    quest_str = quest_raw.strip() if isinstance(quest_raw, str) else ""
     eta = _as_dict(diag.get("trainingEta"))
     time_coins_obj = diag.get("timeCoins")
+    time_coin_offers = _as_dict(diag.get("timeCoinOffers"))
     guardian_ap = _as_dict(diag.get("guardianAutopilot"))
     v138 = _as_dict(diag.get("v138Live"))
     perf = _as_dict(diag.get("perf"))
     rate_health = _as_dict(diag.get("rateHealth"))
     bt_ladder = _as_dict(diag.get("btLadder"))
+    update_guard = _as_dict(diag.get("updateGuard"))
+    blitz_raw = diag.get("blitzYield")
     key_embedded = _as_dict(diag.get("deltaKey"))
 
     key_snap = _parse_delta_key_dict(key_file or key_embedded or None, serial=serial)
 
-    if isinstance(time_coins_obj, dict):
-        tc_val = time_coins_obj.get("balance") or time_coins_obj.get("amount") or time_coins_obj.get("coins") or 0
-        x2_owned = bool(
-            time_coins_obj.get("x2Owned")
-            or time_coins_obj.get("has2x")
-            or time_coins_obj.get("x2_owned")
-        )
+    tc_dict = _as_dict(time_coins_obj)
+    if time_coin_offers:
+        tc_val = time_coin_offers.get("coins")
+        if tc_val is None:
+            tc_val = tc_dict.get("coins") or tc_dict.get("balance") or tc_dict.get("amount") or 0
+    elif isinstance(time_coins_obj, dict):
+        tc_val = tc_dict.get("coins") or tc_dict.get("balance") or tc_dict.get("amount") or 0
     else:
         tc_val = time_coins_obj or 0
-        x2_owned = bool(diag.get("x2Owned"))
+
+    time_coins_num = max(0, _safe_int(tc_val, 0))
+    x2_entry = _as_dict(tc_dict.get("x2SkillSpeed"))
+    x2_owned = bool(
+        time_coin_offers.get("x2Owned")
+        or tc_dict.get("hasX2SkillSpeed")
+        or x2_entry.get("owned")
+        or tc_dict.get("x2Owned")
+        or tc_dict.get("has2x")
+        or tc_dict.get("x2_owned")
+        or diag.get("x2Owned")
+    )
+    if x2_owned:
+        x2_shortfall = 0
+    elif "x2Shortfall" in time_coin_offers:
+        x2_shortfall = max(0, _safe_int(time_coin_offers.get("x2Shortfall"), 0))
+    else:
+        x2_shortfall = max(0, 799 - time_coins_num)
 
     guardian_info = _as_dict(v138.get("guardian"))
-    m1_raw = guardian_ap.get("m1State") or guardian_ap.get("m1") or guardian_info.get("m1Status") or guardian_info.get("active")
-    m2_raw = guardian_ap.get("m2State") or guardian_ap.get("m2") or guardian_info.get("m2Status")
+    g_merged: dict = dict(guardian_info)
+    g_merged.update({k: v for k, v in guardian_ap.items() if v is not None})
     ps_info = _as_dict(v138.get("powerSense"))
 
     def _badge_text(v: object) -> str:
@@ -410,31 +500,101 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         txt = str(v or "").strip()
         return txt[:24] if txt else "Off"
 
-    active_quest = str(
-        quest.get("title")
-        or quest.get("label")
-        or quest.get("summary")
-        or quest.get("questName")
+    if "mission1Pts" in g_merged or "mission1Goal" in g_merged:
+        m1_pts = _safe_int(g_merged.get("mission1Pts"), 0)
+        m1_goal = max(1, _safe_int(g_merged.get("mission1Goal"), 500))
+        guardian_m1 = f"{m1_pts}/{m1_goal} (DONE)" if m1_pts >= m1_goal else f"{m1_pts}/{m1_goal}"
+    else:
+        guardian_m1 = _badge_text(
+            g_merged.get("m1State") or g_merged.get("m1") or g_merged.get("m1Status") or g_merged.get("unlocked")
+        )
+
+    ps_unlocked = bool(g_merged.get("powerSenseUnlocked"))
+    ps_active = bool(g_merged.get("powerSenseActive") or ps_info.get("active"))
+    if "mission2Min" in g_merged or "mission2Goal" in g_merged:
+        m2_min = _safe_int(g_merged.get("mission2Min"), 0)
+        m2_goal = max(1, _safe_int(g_merged.get("mission2Goal"), 300))
+        if ps_unlocked or m2_min >= m2_goal:
+            guardian_m2 = "DONE"
+        else:
+            guardian_m2 = f"{m2_min}/{m2_goal}m"
+    else:
+        guardian_m2 = _badge_text(g_merged.get("m2State") or g_merged.get("m2") or g_merged.get("m2Status"))
+
+    if ps_active:
+        power_sense = "ACTIVE"
+    elif ps_unlocked:
+        power_sense = "UNLOCKED"
+    elif "powerSenseUnlocked" in g_merged or "powerSenseActive" in g_merged or "active" in ps_info:
+        power_sense = "Locked"
+    else:
+        power_sense = _badge_text(ps_info.get("enabled") if "enabled" in ps_info else ps_info.get("state"))
+
+    eta_label = str(eta.get("questLabel") or "").strip()
+    active_quest = (
+        eta_label
+        or quest_str
+        or str(quest.get("title") or quest.get("label") or quest.get("summary") or quest.get("questName") or "").strip()
         or "None"
     )[:64]
-    progress_pct = _safe_float(quest.get("progressPct") or quest.get("pct") or eta.get("progressPct"), 0.0)
+
+    eta_req = _safe_float(eta.get("req"), 0.0)
+    eta_cur = _safe_float(eta.get("current"), 0.0)
+    if eta_req > 0:
+        progress_pct = (eta_cur / eta_req) * 100.0
+    else:
+        progress_pct = _safe_float(
+            eta.get("progressPct") or quest.get("progressPct") or quest.get("pct"),
+            0.0,
+        )
+    progress_pct = max(0.0, min(100.0, progress_pct))
+
     eta_text = str(
-        eta.get("etaText")
+        eta.get("etaShortText")
+        or eta.get("etaText")
         or eta.get("summary")
         or quest.get("etaText")
         or "-"
     )[:40]
-    next_bp = str(
-        bt_ladder.get("nextBreakpoint")
-        or bt_ladder.get("currentStep")
-        or bt_ladder.get("summaryText")
-        or eta.get("nextTarget")
-        or "-"
-    )[:48]
 
-    kills_raw = rates.get("killsPerHour") or rates.get("mobKillsPerHr") or rates.get("kills_hr") or 0
-    shards_raw = rates.get("shardsPerHour") or rates.get("shards_hr") or 0
-    fs_raw = rates.get("fsPerHour") or rates.get("fs_hr") or 0
+    next_bp = _format_next_breakpoint(bt_ladder, eta)
+
+    kills_raw = (
+        rates.get("Kills")
+        if rates.get("Kills") is not None
+        else (rates.get("killsPerHour") or rates.get("mobKillsPerHr") or rates.get("kills_hr") or 0)
+    )
+    shards_raw = (
+        rates.get("Shards")
+        if rates.get("Shards") is not None
+        else (rates.get("shardsPerHour") or rates.get("shards_hr") or 0)
+    )
+    fs_raw = (
+        rates.get("FS")
+        if rates.get("FS") is not None
+        else (rates.get("fsPerHour") or rates.get("fs_hr") or 0)
+    )
+
+    fs_hr_str = format_short_num(fs_raw)
+    top_shard_short = _extract_top_shard_rate_short(blitz_raw)
+    if top_shard_short:
+        spts_hud_rate_str = f"{fs_hr_str}/h \u00b7 {top_shard_short}"
+    elif _safe_float(shards_raw, 0.0) > 0:
+        spts_hud_rate_str = f"{fs_hr_str}/h \u00b7 {format_short_num(shards_raw)}"
+    else:
+        spts_hud_rate_str = f"{fs_hr_str}/h"
+
+    ram_mb = round(
+        _safe_float(
+            perf.get("ramMB")
+            or perf.get("ramMb")
+            or perf.get("ram_mb")
+            or diag.get("ramMB")
+            or diag.get("ramMb"),
+            0.0,
+        ),
+        1,
+    )
 
     return {
         "online": True,
@@ -452,24 +612,29 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         "doing": str(diag.get("doing") or "-")[:60],
         "kills_hr": format_short_num(kills_raw),
         "shards_hr": format_short_num(shards_raw),
-        "fs_hr": format_short_num(fs_raw),
+        "fs_hr": fs_hr_str,
         "active_quest": active_quest,
         "eta_text": eta_text,
-        "progress_pct": max(0.0, min(100.0, progress_pct)),
+        "progress_pct": progress_pct,
         "next_bp": next_bp,
-        "guardian_m1": _badge_text(m1_raw),
-        "guardian_m2": _badge_text(m2_raw),
-        "power_sense": _badge_text(ps_info.get("enabled") if "enabled" in ps_info else ps_info.get("state")),
-        "time_coins": format_short_num(tc_val),
+        "guardian_m1": guardian_m1,
+        "guardian_m2": guardian_m2,
+        "power_sense": power_sense,
+        "time_coins": format_short_num(time_coins_num),
+        "time_coins_num": time_coins_num,
         "x2_owned": x2_owned,
+        "x2_shortfall": x2_shortfall,
         "delta_key": key_snap,
         "fps": _safe_int(perf.get("fps") or diag.get("fps"), 0),
-        "ram_mb": round(_safe_float(perf.get("ramMb") or perf.get("ram_mb") or diag.get("ramMb"), 0.0), 1),
+        "ram_mb": ram_mb,
         "remotes_min": round(_safe_float(diag.get("remotesPerMin"), 0.0), 1),
         "deaths": _safe_int(diag.get("deaths"), 0),
         "stealth": bool(diag.get("strictStealth")),
         "watchdog_status": str(rate_health.get("status") or "OK")[:20],
-        "top_yields": _extract_top_yields(diag.get("blitzYield")),
+        "update_guard_paused": bool(update_guard.get("paused")),
+        "place_version": _safe_int(update_guard.get("placeVersion"), 0),
+        "spts_hud_rate_str": spts_hud_rate_str,
+        "top_yields": _extract_top_yields(blitz_raw),
         "updated_at": str(diag.get("timestamp") or "")[:32],
     }
 
@@ -531,7 +696,18 @@ def get_live_warnetopia_snapshot(instance_idx: int | None = None) -> dict:
         "serial": serial,
         "lot_id": diag.get("lotId"),
         "fps": _safe_int(perf.get("fps") or diag.get("fps"), 0),
-        "ram_mb": round(_safe_float(perf.get("ramMb") or perf.get("ram_mb") or diag.get("ramMb"), 0.0), 1),
+        "ram_mb": round(
+            _safe_float(
+                perf.get("robloxMemMb")
+                or perf.get("ramMB")
+                or perf.get("ramMb")
+                or perf.get("ram_mb")
+                or diag.get("robloxMemMb")
+                or diag.get("ramMb"),
+                0.0,
+            ),
+            1,
+        ),
         "recent_crafts": recent_crafts,
         "recent_logs": recent_logs,
         "updated_at": str(diag.get("exportedAt") or "")[:32],

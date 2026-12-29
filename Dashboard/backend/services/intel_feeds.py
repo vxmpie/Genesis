@@ -1035,6 +1035,102 @@ def fetch_tech_radar_intel(limit: int = 4, lang: str = "dual") -> dict:
     return {"embeds": [embed], "components": components}
 
 
+def fetch_cyber_cve_intel(limit: int = 6, lang: str = "dual") -> dict:
+    mode = normalize_lang(lang)
+    reg = load_feeds_registry()
+    tech_sources = [s for s in reg.get("tech", []) if s.get("enabled", True)]
+    cve_sources = [s for s in tech_sources if s.get("kind") == "json_cisa_kev"]
+    if not cve_sources:
+        cve_sources = [
+            {
+                "name": "CISA Zero-Day & KEV CVE Radar",
+                "kind": "json_cisa_kev",
+                "url": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+                "enabled": True,
+            }
+        ]
+
+    safe_limit = max(1, min(12, int(limit)))
+    vuln_lines: list[str] = []
+    vendor_counts: dict[str, int] = {}
+    raw_catalog_count = 0
+
+    for src in cve_sources:
+        try:
+            data = _fetch_json(src.get("url", ""), timeout=8.0)
+            vulns = data.get("vulnerabilities", []) if isinstance(data, dict) else []
+            if isinstance(vulns, list):
+                raw_catalog_count += len(vulns)
+                sorted_vulns = sorted(
+                    (v for v in vulns if isinstance(v, dict)),
+                    key=lambda v: str(v.get("dateAdded", "")),
+                    reverse=True,
+                )
+                for item in sorted_vulns[:safe_limit]:
+                    cve_id = strip_emojis(str(item.get("cveID") or "CVE-UNKNOWN"))
+                    vendor = strip_emojis(str(item.get("vendorProject") or "Vendor"))
+                    product = strip_emojis(str(item.get("product") or "")).strip()
+                    name = strip_emojis(str(item.get("vulnerabilityName") or "Vulnerability"))
+                    added = str(item.get("dateAdded") or "")
+                    due = str(item.get("dueDate") or "")
+                    ransomware = str(item.get("knownRansomwareCampaignUse") or "").lower() == "known"
+                    sev_badge = "\U0001F534 [RANSOMWARE]" if ransomware else "\U0001F7E0 [EXPLOITED]"
+                    target = f"{vendor} {product}".strip()
+                    vuln_lines.append(
+                        f"{sev_badge} **{cve_id}** - {target}\n"
+                        f"  {_truncate(name, 90)} (added `{added}`" + (f", due `{due}`)" if due else ")")
+                    )
+                    vendor_counts[vendor] = vendor_counts.get(vendor, 0) + 1
+        except Exception:
+            fallback_lines = _collect_feed_lines(src, limit=safe_limit)
+            vuln_lines.extend(fallback_lines)
+
+    top_vendors = sorted(vendor_counts.items(), key=lambda kv: kv[1], reverse=True)[:5]
+    summary_parts = [f"`{len(vuln_lines)}` latest entries"]
+    if raw_catalog_count > 0:
+        summary_parts.append(f"Catalog: `{raw_catalog_count}` KEVs")
+    if top_vendors:
+        summary_parts.append("Top Vendors: " + ", ".join(f"`{v}` ({c})" for v, c in top_vendors))
+
+    embed = {
+        "title": f"\U0001F6E1\uFE0F {tr(mode, 'CYBER CVE & ZERO-DAY RADAR', 'เรดาร์ช่องโหว่ไซเบอร์และ Zero-Day (CISA KEV)')}",
+        "description": tr_block(
+            mode,
+            "Focused security feed showing actively exploited vulnerabilities from CISA KEV.",
+            "ฟีดความปลอดภัยเฉพาะทาง แสดงช่องโหว่ที่ถูกโจมตีจริงจากฐานข้อมูล CISA KEV",
+        ),
+        "color": 0xEF4444,
+        "fields": [
+            {
+                "name": tr(mode, "Threat Summary", "สรุปสถานการณ์"),
+                "value": " | ".join(summary_parts)[:1020],
+                "inline": False,
+            },
+            {
+                "name": tr(mode, "Latest Exploited CVEs", "ช่องโหว่ล่าสุดที่ถูกใช้งานจริง"),
+                "value": _clip_field(
+                    vuln_lines,
+                    fallback=tr(mode, "CVE feed temporarily unavailable.", "ฟีด CVE ขัดข้องชั่วคราว"),
+                ),
+                "inline": False,
+            },
+        ],
+        "footer": {"text": f"Genesis Gamer Hub Security Radar | Mode: {mode.upper()} | Host: {socket.gethostname()}"},
+        "timestamp": _utc_iso_now(),
+    }
+    components = [
+        {
+            "type": 1,
+            "components": [
+                {"type": 2, "style": 1, "label": tr(mode, "Refresh CVE", "รีเฟรช CVE"), "custom_id": "cmd:tech", "emoji": {"name": "\U0001F6E1\uFE0F"}},
+                {"type": 2, "style": 2, "label": "AI & Papers", "custom_id": "cmd:ai", "emoji": {"name": "\U0001F916"}},
+                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:tech", "emoji": {"name": "\U0001F310"}},
+            ],
+        }
+    ]
+    return {"embeds": [embed], "components": components}
+
+
 def fetch_world_pulse_intel(limit: int = 5, lang: str = "dual") -> dict:
     mode = normalize_lang(lang)
     weather, markets = get_cached_hud_sensors_sync(max_age_sec=120.0)

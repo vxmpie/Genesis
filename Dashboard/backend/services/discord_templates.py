@@ -10,17 +10,78 @@ from backend.services.intel_feeds import (
     tr_block,
 )
 
-# --- Casual Gamer Hub v5.0 Topology Constants ---
-TOPOLOGY_VERSION = 5
+# --- Discord UI Icon Registry (Unicode Escapes Only) ---
+UI_ICONS: dict[str, str] = {
+    "stats": "\U0001F4CA",
+    "start": "\u2728",
+    "roblox": "\U0001F3AE",
+    "pc": "\U0001F5A5\uFE0F",
+    "feeds": "\U0001F4F0",
+    "chill": "\U0001F6CB\uFE0F",
+    "wave": "\U0001F44B",
+    "guide": "\U0001F4D8",
+    "swords": "\u2694\uFE0F",
+    "shop": "\U0001F3EA",
+    "key": "\U0001F511",
+    "siren": "\U0001F6A8",
+    "console": "\U0001F39B\uFE0F",
+    "warn": "\u26A0\uFE0F",
+    "gift": "\U0001F381",
+    "robot": "\U0001F916",
+    "globe": "\U0001F30D",
+    "chat": "\U0001F4AC",
+    "media": "\U0001F3AC",
+    "vault": "\U0001F4E6",
+    "headphones": "\U0001F3A7",
+    "music": "\U0001F3B5",
+    "sleep": "\U0001F4A4",
+    "phone": "\U0001F4F1",
+    "green": "\U0001F7E2",
+    "yellow": "\U0001F7E1",
+    "red": "\U0001F534",
+    "white": "\u26AA",
+    "shield": "\U0001F6E1\uFE0F",
+    "crown": "\U0001F451",
+    "refresh": "\U0001F504",
+    "camera": "\U0001F4F8",
+    "bolt": "\u26A1",
+    "broom": "\U0001F9F9",
+    "wrench": "\U0001F527",
+    "disk": "\U0001F4BE",
+    "search": "\U0001F50D",
+    "chart": "\U0001F4C8",
+    "doc": "\U0001F4C4",
+    "plus": "\u2795",
+    "trash": "\U0001F5D1\uFE0F",
+    "bell": "\U0001F514",
+    "pin": "\U0001F4CC",
+    "sync": "\U0001F501",
+    "tag": "\U0001F3F7\uFE0F",
+    "memo": "\U0001F4DD",
+    "fire": "\U0001F525",
+    "lock": "\U0001F512",
+    "unlock": "\U0001F513",
+    "clock": "\u23F1\uFE0F",
+    "star": "\u2B50",
+    "cpu": "\u2699\uFE0F",
+    "party": "\U0001F389",
+    "rocket": "\U0001F680",
+}
+
+_DOT_SEP = "\u30fb"
+_MID_DOT = "\u00b7"
+
+# --- Casual Gamer Hub v5.1 Topology Constants ---
+TOPOLOGY_VERSION = 6
 GUILD_HUB_NAME = "Genesis Gamer Hub"
 BOT_HUB_NICK = "Genesis Core"
 
-CATEGORY_STATS = "[00] LIVE STATUS"
-CATEGORY_START = "[01] START HERE"
-CATEGORY_ROBLOX = "[02] ROBLOX ARCADE"
-CATEGORY_PC = "[03] PC CONTROL"
-CATEGORY_FEEDS = "[04] NEWS & DROPS"
-CATEGORY_CHILL = "[05] CHILL & VOICE"
+CATEGORY_STATS = f"{UI_ICONS['stats']} LIVE STATUS"
+CATEGORY_START = f"{UI_ICONS['start']} START HERE"
+CATEGORY_ROBLOX = f"{UI_ICONS['roblox']} ROBLOX ARCADE"
+CATEGORY_PC = f"{UI_ICONS['pc']} PC CONTROL"
+CATEGORY_FEEDS = f"{UI_ICONS['feeds']} NEWS & DROPS"
+CATEGORY_CHILL = f"{UI_ICONS['chill']} CHILL & VOICE"
 
 ALL_CATEGORIES = (
     CATEGORY_STATS,
@@ -31,7 +92,34 @@ ALL_CATEGORIES = (
     CATEGORY_CHILL,
 )
 
-HUD_V5_PREFIXES = ("PC:", "MUMU:", "SPTS:", "KEY:")
+CHANNEL_NAMES: dict[str, str] = {
+    "welcome_hub": f"{UI_ICONS['wave']}{_DOT_SEP}welcome-hub",
+    "command_guide": f"{UI_ICONS['guide']}{_DOT_SEP}command-guide",
+    "spts_live": f"{UI_ICONS['swords']}{_DOT_SEP}spts-live",
+    "warnetopia_live": f"{UI_ICONS['shop']}{_DOT_SEP}warnetopia-live",
+    "delta_key": f"{UI_ICONS['key']}{_DOT_SEP}delta-key-hub",
+    "roblox_alerts": f"{UI_ICONS['siren']}{_DOT_SEP}roblox-alerts",
+    "pc_console": f"{UI_ICONS['console']}{_DOT_SEP}pc-console",
+    "pc_alerts": f"{UI_ICONS['warn']}{_DOT_SEP}pc-alerts",
+    "free_games": f"{UI_ICONS['gift']}{_DOT_SEP}free-games",
+    "google_ai_radar": f"{UI_ICONS['start']}{_DOT_SEP}google-ai-radar",
+    "tech_and_ai": f"{UI_ICONS['robot']}{_DOT_SEP}tech-and-ai",
+    "world_pulse": f"{UI_ICONS['globe']}{_DOT_SEP}world-pulse",
+    "chill_chat": f"{UI_ICONS['chat']}{_DOT_SEP}chill-chat",
+    "clips_media": f"{UI_ICONS['media']}{_DOT_SEP}clips-media",
+    "my_vault": f"{UI_ICONS['vault']}{_DOT_SEP}my-vault",
+    "voice_lobby": f"{UI_ICONS['headphones']} Lobby",
+    "voice_squad": f"{UI_ICONS['roblox']} Squad Gaming",
+    "voice_music": f"{UI_ICONS['music']} Music Lounge",
+    "voice_afk": f"{UI_ICONS['sleep']} AFK",
+}
+
+HUD_V5_PREFIXES = (
+    f"{UI_ICONS['pc']} PC:",
+    f"{UI_ICONS['phone']} MuMu:",
+    f"{UI_ICONS['swords']} SPTS:",
+    f"{UI_ICONS['key']} Key:",
+)
 
 ROLE_DEFINITIONS: list[dict] = [
     {"key": "owner", "name": "Owner", "color": 0xF59E0B, "hoist": True, "mentionable": True, "self_assign": False},
@@ -52,7 +140,7 @@ CHANNEL_TOPICS: dict[str, str] = {
     "spts-live": "Live SPTS telemetry deck synced from MuMu ADB (stats, rates, quest, ETA) | แดชบอร์ด SPTS สดจาก MuMu ADB (สเตตัส เรท เควสต์ ETA)",
     "warnetopia-live": "Live Warnetopia shop & crafting status from MuMu ADB | สถานะร้าน Warnetopia และล็อกคราฟต์สดจาก MuMu ADB",
     "delta-key-hub": "Delta Key countdown timer, renew tips, and ADB key paste bay | นับถอยหลัง Delta Key วิธีต่ออายุ และวางคีย์ผ่าน ADB",
-    "roblox-alerts": "Dedicated alerts for MuMu crashes, script stalls, and watchdog recoveries | แจ้งเตือนเฉพาะ MuMu ค้าง สคริปต์หลุด และการกู้คืนอัตโนมัติ",
+    "roblox-alerts": "Dedicated alerts for MuMu crashes, script stalls, milestones, and recoveries | แจ้งเตือนเฉพาะ MuMu ล่ม สคริปต์หลุด milestone และกู้คืนอัตโนมัติ",
     "pc-console": "Clean PC control panel: RAM Boost, MuMu Fleet, deep clean, and screenshots | แผงควบคุมพีซี: เคลียร์แรม ดูจอ MuMu ล้างขยะ และแคปจอ",
     "pc-alerts": "System alerts for RAM spikes, VM disk warnings, drift, and auto-clean | แจ้งเตือนระบบเครื่อง แรมเต็ม ดิสก์ VM และล้างขยะอัตโนมัติ",
     "free-games": "100% off Epic Games and PC giveaway drops | แจ้งเตือนเกมแจกฟรี 100% บน Epic Games และ PC",
@@ -90,14 +178,8 @@ def _ansi_block(lines: list[str]) -> str:
     return "```ansi\n" + "\n".join(lines) + "\n```"
 
 
-def _ansi_strip(text: str) -> str:
-    return (
-        text.replace("\x1b[32m", "")
-        .replace("\x1b[33m", "")
-        .replace("\x1b[36m", "")
-        .replace("\x1b[31m", "")
-        .replace("\x1b[0m", "")
-    )
+def _emoji(name: str) -> dict:
+    return {"name": UI_ICONS[name]}
 
 
 # --- [00] LIVE STATUS Voice HUD ---
@@ -121,22 +203,25 @@ def format_v5_hud_channel_names(
     ping_ms = round(float(m.get("network", {}).get("roblox_ping_ms", 0.0)))
 
     if sp.get("online"):
-        spts_str = f"SPTS: {sp.get('rank', 'Live')} | {sp.get('fps', 0)}FPS"
+        hud_rate = str(sp.get("spts_hud_rate_str") or "").strip()
+        if not hud_rate:
+            hud_rate = f"{sp.get('fs_hr', '0')}/h"
+        spts_str = f"{UI_ICONS['swords']} SPTS: {hud_rate}"
     else:
-        spts_str = "SPTS: OFFLINE"
+        spts_str = f"{UI_ICONS['swords']} SPTS: OFFLINE"
 
     if ks.get("tracked"):
         state = str(ks.get("state", "armed")).upper()
         if state == "EXPIRED":
-            key_str = "KEY: EXPIRED"
+            key_str = f"{UI_ICONS['red']} Key: EXPIRED"
         else:
-            key_str = f"KEY: {ks.get('short_text', format_remaining_short(ks.get('remaining_sec')))}"
+            key_str = f"{UI_ICONS['key']} Key: {ks.get('short_text', format_remaining_short(ks.get('remaining_sec')))}"
     else:
-        key_str = "KEY: UNTRACKED"
+        key_str = f"{UI_ICONS['white']} Key: Untracked"
 
     return [
-        f"PC: {cpu_pct}% | RAM {ram_used:.1f}/{ram_total:.0f}G"[:100],
-        f"MUMU: {mumu_count} ON | {ping_ms}MS"[:100],
+        f"{UI_ICONS['pc']} PC: {cpu_pct}% {_MID_DOT} {ram_used:.0f}/{ram_total:.0f}G"[:100],
+        f"{UI_ICONS['phone']} MuMu: {mumu_count} ON {_MID_DOT} {ping_ms}ms"[:100],
         spts_str[:100],
         key_str[:100],
     ]
@@ -156,24 +241,24 @@ def build_welcome_hub_payload(
     music_mention = f"<@&{rm['music']}>" if rm.get("music") else "`Music Bot`"
 
     server_map_lines = [
-        f"**[00] LIVE STATUS** - Real-time PC, MuMu, SPTS, and Delta Key counters",
-        f"**[01] START HERE** - {_ch_mention(cm, 'welcome_hub', 'welcome-hub')} | {_ch_mention(cm, 'command_guide', 'command-guide')}",
-        f"**[02] ROBLOX ARCADE** - {_ch_mention(cm, 'spts_live', 'spts-live')} | {_ch_mention(cm, 'warnetopia_live', 'warnetopia-live')} | {_ch_mention(cm, 'delta_key_hub', 'delta-key-hub')} | {_ch_mention(cm, 'roblox_alerts', 'roblox-alerts')}",
-        f"**[03] PC CONTROL** - {_ch_mention(cm, 'pc_console', 'pc-console')} | {_ch_mention(cm, 'pc_alerts', 'pc-alerts')}",
-        f"**[04] NEWS & DROPS** - {_ch_mention(cm, 'free_games', 'free-games')} | {_ch_mention(cm, 'google_ai_radar', 'google-ai-radar')} | {_ch_mention(cm, 'tech_and_ai', 'tech-and-ai')} | {_ch_mention(cm, 'world_pulse', 'world-pulse')}",
-        f"**[05] CHILL & VOICE** - {_ch_mention(cm, 'chill_chat', 'chill-chat')} | {_ch_mention(cm, 'clips_media', 'clips-media')} | {_ch_mention(cm, 'my_vault', 'my-vault')}",
+        f"**{CATEGORY_STATS}** - Real-time PC, MuMu, SPTS, and Delta Key counters",
+        f"**{CATEGORY_START}** - {_ch_mention(cm, 'welcome_hub', 'welcome-hub')} | {_ch_mention(cm, 'command_guide', 'command-guide')}",
+        f"**{CATEGORY_ROBLOX}** - {_ch_mention(cm, 'spts_live', 'spts-live')} | {_ch_mention(cm, 'warnetopia_live', 'warnetopia-live')} | {_ch_mention(cm, 'delta_key', 'delta-key-hub')} | {_ch_mention(cm, 'roblox_alerts', 'roblox-alerts')}",
+        f"**{CATEGORY_PC}** - {_ch_mention(cm, 'pc_console', 'pc-console')} | {_ch_mention(cm, 'pc_alerts', 'pc-alerts')}",
+        f"**{CATEGORY_FEEDS}** - {_ch_mention(cm, 'free_games', 'free-games')} | {_ch_mention(cm, 'google_ai_radar', 'google-ai-radar')} | {_ch_mention(cm, 'tech_and_ai', 'tech-and-ai')} | {_ch_mention(cm, 'world_pulse', 'world-pulse')}",
+        f"**{CATEGORY_CHILL}** - {_ch_mention(cm, 'chill_chat', 'chill-chat')} | {_ch_mention(cm, 'clips_media', 'clips-media')} | {_ch_mention(cm, 'my_vault', 'my-vault')}",
     ]
 
     ansi_header = _ansi_block(
         [
-            "\x1b[36mGENESIS GAMER HUB v5.0\x1b[0m  |  \x1b[32mSTATUS: ONLINE\x1b[0m",
-            "Design: Clean 6-Section Casual Hub | Ephemeral-First Controls",
-            f"Bots  : Genesis Core (System/Telemetry) + Jockie Music (Audio)",
+            "\x1b[36mGENESIS GAMER HUB v5.1\x1b[0m  |  \x1b[32mSTATUS: ONLINE\x1b[0m",
+            "Theme : 1-Glance Gaming Hub | Ephemeral-First Controls",
+            "Bots  : Genesis Core (Telemetry/ADB) + Jockie Music (Audio)",
         ]
     )
 
     embed = {
-        "title": f"[WELCOME] {tr(mode, 'GENESIS GAMER HUB v5.0', 'ยินดีต้อนรับสู่ Genesis Gamer Hub v5.0')}",
+        "title": f"{UI_ICONS['wave']} {tr(mode, 'GENESIS GAMER HUB v5.1', 'ยินดีต้อนรับสู่ Genesis Gamer Hub v5.1')}",
         "description": (
             ansi_header
             + "\n"
@@ -208,16 +293,16 @@ def build_welcome_hub_payload(
                 "inline": False,
             },
         ],
-        "footer": {"text": f"{GUILD_HUB_NAME} | Topology v{TOPOLOGY_VERSION} | Lang: {mode.upper()}"},
+        "footer": {"text": f"{GUILD_HUB_NAME} | v5.1 (Topology v{TOPOLOGY_VERSION}) | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
 
     role_options = [
-        {"label": "Roblox Ping", "value": "ping_roblox", "description": "MuMu crashes, script stalls, watchdog alerts"},
-        {"label": "PC Alerts", "value": "ping_pc", "description": "RAM spikes, VM disk warnings, drift alerts"},
-        {"label": "Free Games", "value": "ping_games", "description": "Epic Games & 100%-off PC drops"},
-        {"label": "AI & Tech", "value": "ping_ai", "description": "Gemini, Antigravity, GitHub & CVE updates"},
-        {"label": "Squad", "value": "ping_squad", "description": "Squad gaming sessions and voice pings"},
+        {"label": "Roblox Ping", "value": "ping_roblox", "description": "MuMu crashes, script stalls, milestones", "emoji": _emoji("roblox")},
+        {"label": "PC Alerts", "value": "ping_pc", "description": "RAM spikes, VM disk warnings, drift alerts", "emoji": _emoji("warn")},
+        {"label": "Free Games", "value": "ping_games", "description": "Epic Games & 100%-off PC drops", "emoji": _emoji("gift")},
+        {"label": "AI & Tech", "value": "ping_ai", "description": "Gemini, Antigravity, GitHub & CVE updates", "emoji": _emoji("robot")},
+        {"label": "Squad", "value": "ping_squad", "description": "Squad gaming sessions and voice pings", "emoji": _emoji("headphones")},
     ]
 
     components = [
@@ -237,9 +322,10 @@ def build_welcome_hub_payload(
         {
             "type": 1,
             "components": [
-                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:welcome"},
-                {"type": 2, "style": 2, "label": tr(mode, "Refresh Guide", "รีเฟรชหน้านี้"), "custom_id": "cmd:welcome_refresh"},
-                {"type": 2, "style": 1, "label": tr(mode, "Command Guide", "คู่มือคำสั่ง"), "custom_id": "cmd:wall"},
+                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:welcome", "emoji": _emoji("globe")},
+                {"type": 2, "style": 2, "label": tr(mode, "Refresh Guide", "รีเฟรชหน้านี้"), "custom_id": "cmd:welcome_refresh", "emoji": _emoji("refresh")},
+                {"type": 2, "style": 1, "label": tr(mode, "Command Guide", "คู่มือคำสั่ง"), "custom_id": "cmd:wall", "emoji": _emoji("guide")},
+                {"type": 2, "style": 2, "label": tr(mode, "Export Blueprint", "ส่งออกพิมพ์เขียว"), "custom_id": "cmd:server_blueprint", "emoji": _emoji("doc")},
             ],
         },
     ]
@@ -268,7 +354,7 @@ def build_command_guide_payload(
     ]
 
     embed_directory = {
-        "title": f"[GUIDE] {tr(mode, 'COMMAND DIRECTORY', 'คู่มือคำสั่งทั้งหมด')}",
+        "title": f"{UI_ICONS['guide']} {tr(mode, 'COMMAND DIRECTORY', 'คู่มือคำสั่งทั้งหมด')}",
         "description": tr_block(
             mode,
             "Type `/` in any channel to trigger autocomplete. Responses are ephemeral (only you see them) so boards stay clean.",
@@ -276,7 +362,7 @@ def build_command_guide_payload(
         ),
         "color": 0x06B6D4,
         "fields": directory_fields[:25],
-        "footer": {"text": f"Slash Commands: {len(slash_commands)} | Topology v{TOPOLOGY_VERSION} | Lang: {mode.upper()}"},
+        "footer": {"text": f"Slash Commands: {len(slash_commands)} | v5.1 (Topology v{TOPOLOGY_VERSION}) | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
 
@@ -289,8 +375,8 @@ def build_command_guide_payload(
         if custom_lines
         else tr(
             mode,
-            "No custom macros saved yet. Use `/cmd-add` to add quick links or notes.",
-            "ยังไม่มีคำสั่งลัดส่วนตัว ใช้ `/cmd-add` เพื่อเพิ่มลิงก์หรือมาโครที่ใช้บ่อยได้เลย",
+            "No custom macros saved yet. Click **New Macro** below or use `/cmd-add`.",
+            "ยังไม่มีคำสั่งลัดส่วนตัว กดปุ่ม **New Macro** ด้านล่างหรือใช้ `/cmd-add` ได้เลย",
         )
     )
 
@@ -301,7 +387,7 @@ def build_command_guide_payload(
         feed_lines.append(f"`{cat.upper()}` ({len(names)}): {', '.join(names) if names else 'None'}")
 
     embed_dynamic = {
-        "title": f"[MACROS & FEEDS] {tr(mode, 'CUSTOM COMMANDS & ACTIVE SOURCES', 'มาโครส่วนตัวและแหล่งข่าวที่เปิดอยู่')}",
+        "title": f"{UI_ICONS['wrench']} {tr(mode, 'CUSTOM MACROS & ACTIVE FEEDS', 'มาโครส่วนตัวและแหล่งข่าวที่เปิดอยู่')}",
         "color": 0x8B5CF6,
         "fields": [
             {
@@ -323,13 +409,20 @@ def build_command_guide_payload(
         {
             "type": 1,
             "components": [
-                {"type": 2, "style": 1, "label": tr(mode, "Refresh Guide", "รีเฟรชคู่มือ"), "custom_id": "cmd:wall_refresh"},
-                {"type": 2, "style": 2, "label": tr(mode, "List Feeds", "ดูแหล่งข่าว"), "custom_id": "cmd:feeds_list"},
-                {"type": 2, "style": 3, "label": tr(mode, "Sync All Feeds", "อัปเดตข่าว"), "custom_id": "cmd:sync_intel"},
-                {"type": 2, "style": 2, "label": tr(mode, "PC Console", "แผงพีซี"), "custom_id": "cmd:pc_console"},
-                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:wall"},
+                {"type": 2, "style": 3, "label": tr(mode, "New Macro", "สร้างมาโคร"), "custom_id": "cmd:macro_add_modal", "emoji": _emoji("plus")},
+                {"type": 2, "style": 1, "label": tr(mode, "Export Blueprint", "ส่งออกพิมพ์เขียว"), "custom_id": "cmd:server_blueprint", "emoji": _emoji("doc")},
+                {"type": 2, "style": 2, "label": tr(mode, "List Feeds", "ดูแหล่งข่าว"), "custom_id": "cmd:feeds_list", "emoji": _emoji("feeds")},
+                {"type": 2, "style": 2, "label": tr(mode, "Sync All Feeds", "อัปเดตข่าว"), "custom_id": "cmd:sync_intel", "emoji": _emoji("sync")},
             ],
-        }
+        },
+        {
+            "type": 1,
+            "components": [
+                {"type": 2, "style": 1, "label": tr(mode, "Refresh Guide", "รีเฟรชคู่มือ"), "custom_id": "cmd:wall_refresh", "emoji": _emoji("refresh")},
+                {"type": 2, "style": 2, "label": tr(mode, "PC Console", "แผงพีซี"), "custom_id": "cmd:pc_console", "emoji": _emoji("console")},
+                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:wall", "emoji": _emoji("globe")},
+            ],
+        },
     ]
     return {"embeds": [embed_directory, embed_dynamic], "components": components}
 
@@ -345,13 +438,18 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
 
     if online:
         status_ansi = "\x1b[32mONLINE\x1b[0m"
+        status_pill = f"{UI_ICONS['green']} ONLINE"
         color = 0x10B981
     else:
         status_ansi = "\x1b[31mOFFLINE\x1b[0m"
+        status_pill = f"{UI_ICONS['red']} OFFLINE"
         color = 0x64748B
 
     wd_status = str(s.get("watchdog_status") or "OFFLINE")
     wd_color = "\x1b[32m" if wd_status.upper() == "OK" else "\x1b[33m"
+    if s.get("update_guard_paused"):
+        status_pill = f"{UI_ICONS['yellow']} UPDATE GUARD"
+        color = 0xF59E0B
 
     flight_lines = [
         f"LINK : {status_ansi}  |  VER: {s.get('version', 'offline')}  |  WD: {wd_color}{wd_status}\x1b[0m",
@@ -370,12 +468,14 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
     yields = s.get("top_yields") if isinstance(s.get("top_yields"), list) else []
     yields_text = "\n".join(f"- {y}" for y in yields[:3]) if yields else tr(mode, "No blitz yield data yet.", "ยังไม่มีข้อมูล Blitz Yield")
 
-    stealth_badge = "ON" if s.get("stealth") else "OFF"
-    x2_badge = "OWNED" if s.get("x2_owned") else "NO"
+    stealth_badge = f"{UI_ICONS['shield']} STEALTH ON" if s.get("stealth") else f"{UI_ICONS['white']} STEALTH OFF"
+    x2_owned = bool(s.get("x2_owned"))
+    x2_shortfall = int(s.get("x2_shortfall", 0) or 0)
+    x2_badge = "OWNED" if x2_owned else (f"NEED {x2_shortfall}" if x2_shortfall > 0 else "READY")
 
     embed = {
-        "title": f"[SPTS LIVE] {tr(mode, 'FLIGHT DECK TELEMETRY', 'ข้อมูลสด SPTS จาก MuMu ADB')}",
-        "description": _ansi_block(flight_lines),
+        "title": f"{UI_ICONS['swords']} {tr(mode, 'SPTS LIVE FLIGHT DECK', 'ข้อมูลสด SPTS จาก MuMu ADB')}",
+        "description": f"**{status_pill}** | {UI_ICONS['crown']} `{s.get('rank', 'Offline')}` | {stealth_badge}\n" + _ansi_block(flight_lines),
         "color": color,
         "fields": [
             {
@@ -412,8 +512,8 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
                 "name": tr(mode, "Badges & Safety", "สถานะเสริมและความปลอดภัย"),
                 "value": (
                     f"Guardian: `M1 {s.get('guardian_m1', 'Off')}` / `M2 {s.get('guardian_m2', 'Off')}`\n"
-                    f"Power Sense: `{s.get('power_sense', 'Off')}` | Stealth: `{stealth_badge}`\n"
-                    f"TimeCoins: `{s.get('time_coins', '0')}` (x2: `{x2_badge}`) | Deaths: `{s.get('deaths', 0)}`\n"
+                    f"PowerSense: `{s.get('power_sense', 'Off')}` | Deaths: `{s.get('deaths', 0)}`\n"
+                    f"TimeCoins: `{s.get('time_coins', '0')}` (x2: `{x2_badge}`)\n"
                     f"Delta Key: {key_line}"
                 ),
                 "inline": True,
@@ -429,11 +529,11 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
         {
             "type": 1,
             "components": [
-                {"type": 2, "style": 1, "label": tr(mode, "Refresh", "รีเฟรช"), "custom_id": "cmd:spts_refresh"},
-                {"type": 2, "style": 2, "label": tr(mode, "Snap MuMu", "แคปจอ"), "custom_id": "cmd:screenshot_mumu"},
-                {"type": 2, "style": 2, "label": tr(mode, "Audit Summary", "สรุปย่อ"), "custom_id": "cmd:spts_audit"},
-                {"type": 2, "style": 4, "label": tr(mode, "Recover Roblox", "กู้คืนเกม"), "custom_id": "cmd:recover"},
-                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:spts"},
+                {"type": 2, "style": 1, "label": tr(mode, "Refresh", "รีเฟรช"), "custom_id": "cmd:spts_refresh", "emoji": _emoji("refresh")},
+                {"type": 2, "style": 2, "label": tr(mode, "Snap MuMu", "แคปจอ"), "custom_id": "cmd:screenshot_mumu", "emoji": _emoji("camera")},
+                {"type": 2, "style": 2, "label": tr(mode, "Audit Summary", "สรุปย่อ"), "custom_id": "cmd:spts_audit", "emoji": _emoji("chart")},
+                {"type": 2, "style": 4, "label": tr(mode, "Recover Roblox", "กู้คืนเกม"), "custom_id": "cmd:recover", "emoji": _emoji("siren")},
+                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:spts", "emoji": _emoji("globe")},
             ],
         }
     ]
@@ -445,6 +545,7 @@ def build_warnetopia_board_payload(snap: dict | None, lang: str | None = "dual")
     w = snap if isinstance(snap, dict) else {}
     online = bool(w.get("online"))
     status_ansi = "\x1b[32mONLINE\x1b[0m" if online else "\x1b[31mOFFLINE\x1b[0m"
+    status_pill = f"{UI_ICONS['green']} ONLINE" if online else f"{UI_ICONS['red']} OFFLINE"
     color = 0x38BDF8 if online else 0x64748B
 
     lot_id = w.get("lot_id")
@@ -463,8 +564,8 @@ def build_warnetopia_board_payload(snap: dict | None, lang: str | None = "dual")
     logs_text = "\n".join(f"`{ln}`" for ln in logs[-5:]) if logs else tr(mode, "No recent logs yet.", "ยังไม่มีล็อกล่าสุด")
 
     embed = {
-        "title": f"[WARNETOPIA LIVE] {tr(mode, 'SHOP & CRAFTING BOARD', 'กระดานร้านและคราฟต์สด Warnetopia')}",
-        "description": panel,
+        "title": f"{UI_ICONS['shop']} {tr(mode, 'WARNETOPIA LIVE BOARD', 'กระดานร้านและคราฟต์สด Warnetopia')}",
+        "description": f"**{status_pill}** | Lot `{lot_str}`\n" + panel,
         "color": color,
         "fields": [
             {
@@ -488,10 +589,10 @@ def build_warnetopia_board_payload(snap: dict | None, lang: str | None = "dual")
         {
             "type": 1,
             "components": [
-                {"type": 2, "style": 1, "label": tr(mode, "Refresh", "รีเฟรช"), "custom_id": "cmd:warnetopia_refresh"},
-                {"type": 2, "style": 2, "label": tr(mode, "Snap MuMu", "แคปจอ"), "custom_id": "cmd:screenshot_mumu"},
-                {"type": 2, "style": 4, "label": tr(mode, "Recover Roblox", "กู้คืนเกม"), "custom_id": "cmd:recover"},
-                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:warnetopia"},
+                {"type": 2, "style": 1, "label": tr(mode, "Refresh", "รีเฟรช"), "custom_id": "cmd:warnetopia_refresh", "emoji": _emoji("refresh")},
+                {"type": 2, "style": 2, "label": tr(mode, "Snap MuMu", "แคปจอ"), "custom_id": "cmd:screenshot_mumu", "emoji": _emoji("camera")},
+                {"type": 2, "style": 4, "label": tr(mode, "Recover Roblox", "กู้คืนเกม"), "custom_id": "cmd:recover", "emoji": _emoji("siren")},
+                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:warnetopia", "emoji": _emoji("globe")},
             ],
         }
     ]
@@ -507,13 +608,13 @@ def build_delta_key_hub_payload(snap: dict | None, lang: str | None = "dual") ->
     renewed_at = int(k.get("renewed_at") or 0)
 
     style_map = {
-        "ARMED": (0x10B981, "\x1b[32mARMED\x1b[0m"),
-        "WARNING": (0xF59E0B, "\x1b[33mWARN\x1b[0m"),
-        "LOCKED": (0xF97316, "\x1b[33mLOCKED\x1b[0m"),
-        "EXPIRED": (0xEF4444, "\x1b[31mLOCKED\x1b[0m"),
-        "UNTRACKED": (0x64748B, "\x1b[36mUNTRACKED\x1b[0m"),
+        "ARMED": (0x10B981, "\x1b[32mARMED\x1b[0m", f"{UI_ICONS['green']} ARMED"),
+        "WARNING": (0xF59E0B, "\x1b[33mWARN\x1b[0m", f"{UI_ICONS['yellow']} WARN"),
+        "LOCKED": (0xF97316, "\x1b[33mLOCKED\x1b[0m", f"{UI_ICONS['yellow']} LOCKED"),
+        "EXPIRED": (0xEF4444, "\x1b[31mEXPIRED\x1b[0m", f"{UI_ICONS['red']} EXPIRED"),
+        "UNTRACKED": (0x64748B, "\x1b[36mUNTRACKED\x1b[0m", f"{UI_ICONS['white']} UNTRACKED"),
     }
-    color, badge_ansi = style_map.get(state, (0x64748B, "\x1b[36mUNTRACKED\x1b[0m"))
+    color, badge_ansi, pill = style_map.get(state, (0x64748B, "\x1b[36mUNTRACKED\x1b[0m", f"{UI_ICONS['white']} UNTRACKED"))
     short_text = str(k.get("short_text") or "Untracked")
     rem_sec = int(k.get("remaining_sec") or 0) if tracked else 0
     pct_left = max(0.0, min(100.0, (rem_sec / 86400.0) * 100.0)) if tracked and rem_sec > 0 else 0.0
@@ -530,8 +631,8 @@ def build_delta_key_hub_payload(snap: dict | None, lang: str | None = "dual") ->
     renewed_val = f"<t:{renewed_at}:R>" if (tracked and renewed_at > 0) else "`-`"
 
     embed = {
-        "title": f"[DELTA KEY BAY] {tr(mode, 'KEY COUNTDOWN & RENEWAL HUB', 'ศูนย์นับถอยหลังและต่ออายุ Delta Key')}",
-        "description": panel,
+        "title": f"{UI_ICONS['key']} {tr(mode, 'DELTA KEY COUNTDOWN & RENEWAL HUB', 'ศูนย์นับถอยหลังและต่ออายุ Delta Key')}",
+        "description": f"**{pill}**\n" + panel,
         "color": color,
         "fields": [
             {
@@ -557,10 +658,10 @@ def build_delta_key_hub_payload(snap: dict | None, lang: str | None = "dual") ->
         {
             "type": 1,
             "components": [
-                {"type": 2, "style": 3, "label": tr(mode, "Paste Key (ADB)", "วางคีย์ (ADB)"), "custom_id": "cmd:key_inject_modal"},
-                {"type": 2, "style": 1, "label": tr(mode, "Reset 24h Timer", "รีเซ็ต 24 ชม."), "custom_id": "cmd:key_reset"},
-                {"type": 2, "style": 2, "label": tr(mode, "Sync Status", "เช็กสถานะ"), "custom_id": "cmd:key_refresh"},
-                {"type": 2, "style": 4, "label": tr(mode, "Clear Key Alerts", "ล้างแจ้งเตือน"), "custom_id": "cmd:purge_delta_key"},
+                {"type": 2, "style": 3, "label": tr(mode, "Paste Key (ADB)", "วางคีย์ (ADB)"), "custom_id": "cmd:key_inject_modal", "emoji": _emoji("key")},
+                {"type": 2, "style": 1, "label": tr(mode, "Reset 24h Timer", "รีเซ็ต 24 ชม."), "custom_id": "cmd:key_reset", "emoji": _emoji("clock")},
+                {"type": 2, "style": 2, "label": tr(mode, "Sync Status", "เช็กสถานะ"), "custom_id": "cmd:key_refresh", "emoji": _emoji("refresh")},
+                {"type": 2, "style": 4, "label": tr(mode, "Clear Key Alerts", "ล้างแจ้งเตือน"), "custom_id": "cmd:purge_delta_key", "emoji": _emoji("trash")},
             ],
         }
     ]
@@ -570,11 +671,11 @@ def build_delta_key_hub_payload(snap: dict | None, lang: str | None = "dual") ->
 def build_roblox_alerts_header_payload(lang: str | None = "dual") -> dict:
     mode = normalize_lang(lang)
     embed = {
-        "title": f"[ROBLOX ALERTS] {tr(mode, 'WATCHDOG & CRASH FEED', 'ห้องแจ้งเตือน MuMu และ Watchdog')}",
+        "title": f"{UI_ICONS['siren']} {tr(mode, 'ROBLOX WATCHDOG & MILESTONE FEED', 'ห้องแจ้งเตือน MuMu และ Milestone')}",
         "description": tr_block(
             mode,
-            "Receives only MuMu crashes, script stalls (with PNG screenshot), and automatic watchdog recoveries.",
-            "รับเฉพาะแจ้งเตือน MuMu ล่ม สคริปต์หลุด (พร้อมภาพหน้าจอ) และการกู้คืนอัตโนมัติ",
+            "Receives MuMu crashes, script stalls (with PNG screenshot), watchdog recoveries, and live SPTS milestones.",
+            "รับแจ้งเตือน MuMu ล่ม สคริปต์หลุด (พร้อมภาพหน้าจอ) การกู้คืนอัตโนมัติ และ SPTS milestone",
         ),
         "color": 0x38BDF8,
         "footer": {"text": f"{GUILD_HUB_NAME} | Dedicated Roblox Alert Route | Lang: {mode.upper()}"},
@@ -584,10 +685,10 @@ def build_roblox_alerts_header_payload(lang: str | None = "dual") -> dict:
         {
             "type": 1,
             "components": [
-                {"type": 2, "style": 4, "label": tr(mode, "Sweep Roblox Alerts", "ล้างแจ้งเตือน"), "custom_id": "cmd:purge_roblox_alerts"},
-                {"type": 2, "style": 2, "label": tr(mode, "MuMu Fleet", "ดูจอ MuMu"), "custom_id": "cmd:mumu"},
-                {"type": 2, "style": 2, "label": tr(mode, "Snap MuMu", "แคปจอ"), "custom_id": "cmd:screenshot_mumu"},
-                {"type": 2, "style": 1, "label": tr(mode, "Recover All", "กู้คืนทุกจอ"), "custom_id": "cmd:recover"},
+                {"type": 2, "style": 4, "label": tr(mode, "Sweep Roblox Alerts", "ล้างแจ้งเตือน"), "custom_id": "cmd:purge_roblox_alerts", "emoji": _emoji("trash")},
+                {"type": 2, "style": 2, "label": tr(mode, "MuMu Fleet", "ดูจอ MuMu"), "custom_id": "cmd:mumu", "emoji": _emoji("phone")},
+                {"type": 2, "style": 2, "label": tr(mode, "Snap MuMu", "แคปจอ"), "custom_id": "cmd:screenshot_mumu", "emoji": _emoji("camera")},
+                {"type": 2, "style": 1, "label": tr(mode, "Recover All", "กู้คืนทุกจอ"), "custom_id": "cmd:recover", "emoji": _emoji("siren")},
             ],
         }
     ]
@@ -641,8 +742,8 @@ def build_pc_console_payload(
     btc_line = f"`${mk['btc_usd']:,.0f}`" if mk.get("ok") else "`Offline`"
 
     embed = {
-        "title": f"[PC CONSOLE] {tr(mode, 'CLEAN HARDWARE & SYSTEM CONTROL', 'แผงควบคุมพีซีและบำรุงรักษา')}",
-        "description": panel,
+        "title": f"{UI_ICONS['console']} {tr(mode, 'PC CONSOLE & OPTIMIZER', 'แผงควบคุมพีซีและบำรุงรักษา')}",
+        "description": f"**{UI_ICONS['green']} ONLINE** | Auto Clean: `{'ON' if auto_on else 'OFF'}`\n" + panel,
         "color": 0x3B82F6,
         "fields": [
             {
@@ -669,24 +770,24 @@ def build_pc_console_payload(
     }
 
     maint_options = [
-        {"label": "Preview Deep Clean", "value": "clean_preview", "description": "Scan reclaimable cache size before deleting"},
-        {"label": "Run Deep Clean", "value": "clean", "description": "Execute safe system & cache deep clean"},
-        {"label": "Compact Stopped VDI", "value": "compact_vdi", "description": "Compact offline MuMu VDI disks safely"},
-        {"label": "Trim VM Cache", "value": "trim_vm", "description": "Trim caches inside running MuMu VMs"},
-        {"label": f"Toggle Auto-Clean ({'ON' if auto_on else 'OFF'})", "value": "toggle_auto_clean", "description": "Switch scheduled daily auto clean"},
-        {"label": "Top 10 Processes", "value": "processes", "description": "Show top 10 RAM consumers on host"},
-        {"label": "Omni-Briefing", "value": "briefing", "description": "Full hardware + weather + markets + AI briefing"},
+        {"label": "Preview Deep Clean", "value": "clean_preview", "description": "Scan reclaimable cache size before deleting", "emoji": _emoji("search")},
+        {"label": "Run Deep Clean", "value": "clean", "description": "Execute safe system & cache deep clean", "emoji": _emoji("broom")},
+        {"label": "Compact Stopped VDI", "value": "compact_vdi", "description": "Compact offline MuMu VDI disks safely", "emoji": _emoji("disk")},
+        {"label": "Trim VM Cache", "value": "trim_vm", "description": "Trim caches inside running MuMu VMs", "emoji": _emoji("wrench")},
+        {"label": f"Toggle Auto-Clean ({'ON' if auto_on else 'OFF'})", "value": "toggle_auto_clean", "description": "Switch scheduled daily auto clean", "emoji": _emoji("cpu")},
+        {"label": "Top 10 Processes", "value": "processes", "description": "Show top 10 RAM consumers on host", "emoji": _emoji("chart")},
+        {"label": "Omni-Briefing", "value": "briefing", "description": "Full hardware + weather + markets + AI briefing", "emoji": _emoji("globe")},
     ]
 
     components = [
         {
             "type": 1,
             "components": [
-                {"type": 2, "style": 1, "label": tr(mode, "Live Status", "สถานะเครื่อง"), "custom_id": "cmd:status"},
-                {"type": 2, "style": 3, "label": tr(mode, "RAM Boost", "เคลียร์แรม"), "custom_id": "cmd:boost"},
-                {"type": 2, "style": 2, "label": tr(mode, "MuMu Fleet", "จอ MuMu"), "custom_id": "cmd:mumu"},
-                {"type": 2, "style": 2, "label": tr(mode, "Snap Desktop", "แคปจอคอม"), "custom_id": "cmd:screenshot_host"},
-                {"type": 2, "style": 4, "label": tr(mode, "Clear All Alerts", "ล้างแจ้งเตือนหมด"), "custom_id": "cmd:purge_all_alerts"},
+                {"type": 2, "style": 1, "label": tr(mode, "Live Status", "สถานะเครื่อง"), "custom_id": "cmd:status", "emoji": _emoji("stats")},
+                {"type": 2, "style": 3, "label": tr(mode, "RAM Boost", "เคลียร์แรม"), "custom_id": "cmd:boost", "emoji": _emoji("bolt")},
+                {"type": 2, "style": 2, "label": tr(mode, "MuMu Fleet", "จอ MuMu"), "custom_id": "cmd:mumu", "emoji": _emoji("phone")},
+                {"type": 2, "style": 2, "label": tr(mode, "Snap Desktop", "แคปจอคอม"), "custom_id": "cmd:screenshot_host", "emoji": _emoji("camera")},
+                {"type": 2, "style": 4, "label": tr(mode, "Clear All Alerts", "ล้างแจ้งเตือนหมด"), "custom_id": "cmd:purge_all_alerts", "emoji": _emoji("trash")},
             ],
         },
         {
@@ -705,8 +806,8 @@ def build_pc_console_payload(
         {
             "type": 1,
             "components": [
-                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:bridge"},
-                {"type": 2, "style": 2, "label": tr(mode, "Refresh Console", "รีเฟรชแผง"), "custom_id": "cmd:deck_refresh"},
+                {"type": 2, "style": 3, "label": lang_button_label(mode), "custom_id": "cmd:lang_cycle:bridge", "emoji": _emoji("globe")},
+                {"type": 2, "style": 2, "label": tr(mode, "Refresh Console", "รีเฟรชแผง"), "custom_id": "cmd:deck_refresh", "emoji": _emoji("refresh")},
             ],
         },
     ]
@@ -716,7 +817,7 @@ def build_pc_console_payload(
 def build_pc_alerts_header_payload(lang: str | None = "dual") -> dict:
     mode = normalize_lang(lang)
     embed = {
-        "title": f"[PC ALERTS] {tr(mode, 'SYSTEM & HARDWARE GUARD FEED', 'ห้องแจ้งเตือนระบบและฮาร์ดแวร์พีซี')}",
+        "title": f"{UI_ICONS['warn']} {tr(mode, 'PC SYSTEM & HARDWARE GUARD', 'ห้องแจ้งเตือนระบบและฮาร์ดแวร์พีซี')}",
         "description": tr_block(
             mode,
             "Receives RAM critical warnings, VM disk alerts, drift checks, tunnel updates, net outages, and auto-clean summaries.",
@@ -730,9 +831,9 @@ def build_pc_alerts_header_payload(lang: str | None = "dual") -> dict:
         {
             "type": 1,
             "components": [
-                {"type": 2, "style": 4, "label": tr(mode, "Sweep PC Alerts", "ล้างแจ้งเตือน"), "custom_id": "cmd:purge"},
-                {"type": 2, "style": 3, "label": tr(mode, "RAM Boost", "เคลียร์แรม"), "custom_id": "cmd:boost"},
-                {"type": 2, "style": 1, "label": tr(mode, "Live Status", "สถานะเครื่อง"), "custom_id": "cmd:status"},
+                {"type": 2, "style": 4, "label": tr(mode, "Sweep PC Alerts", "ล้างแจ้งเตือน"), "custom_id": "cmd:purge", "emoji": _emoji("trash")},
+                {"type": 2, "style": 3, "label": tr(mode, "RAM Boost", "เคลียร์แรม"), "custom_id": "cmd:boost", "emoji": _emoji("bolt")},
+                {"type": 2, "style": 1, "label": tr(mode, "Live Status", "สถานะเครื่อง"), "custom_id": "cmd:status", "emoji": _emoji("stats")},
             ],
         }
     ]
@@ -750,18 +851,21 @@ def attach_tech_tab_menu(payload: dict, active_tab: str = "ai", lang: str | None
             "value": "ai",
             "description": "HuggingFace papers and AI updates",
             "default": active_tab == "ai",
+            "emoji": _emoji("robot"),
         },
         {
             "label": "Tech & GitHub Trending",
             "value": "tech",
             "description": "Hacker News and GitHub trending repos",
             "default": active_tab == "tech",
+            "emoji": _emoji("fire"),
         },
         {
             "label": "Cyber CVE Radar",
             "value": "cve",
             "description": "CISA Known Exploited Vulnerabilities",
             "default": active_tab == "cve",
+            "emoji": _emoji("shield"),
         },
     ]
     dropdown_row = {
@@ -787,7 +891,7 @@ def attach_tech_tab_menu(payload: dict, active_tab: str = "ai", lang: str | None
 def build_vault_header_payload(lang: str | None = "dual") -> dict:
     mode = normalize_lang(lang)
     embed = {
-        "title": f"[MY VAULT] {tr(mode, 'PERSONAL NOTES & DROPZONE', 'คลังโน้ตและลิงก์ส่วนตัว')}",
+        "title": f"{UI_ICONS['vault']} {tr(mode, 'MY VAULT & DROPZONE', 'คลังโน้ตและลิงก์ส่วนตัว')}",
         "description": tr_block(
             mode,
             "Drop any text, link, or file straight into this channel to archive automatically into `Dashboard/data/discord/notes.json` - or click **Add Quick Note** below.",
@@ -801,9 +905,90 @@ def build_vault_header_payload(lang: str | None = "dual") -> dict:
         {
             "type": 1,
             "components": [
-                {"type": 2, "style": 1, "label": tr(mode, "Add Quick Note", "จดโน้ตด่วน"), "custom_id": "cmd:vault_note_modal"},
-                {"type": 2, "style": 2, "label": tr(mode, "Refresh Vault Card", "รีเฟรชการ์ด"), "custom_id": "cmd:vault_refresh"},
+                {"type": 2, "style": 1, "label": tr(mode, "Add Quick Note", "จดโน้ตด่วน"), "custom_id": "cmd:vault_note_modal", "emoji": _emoji("memo")},
+                {"type": 2, "style": 2, "label": tr(mode, "Refresh Vault Card", "รีเฟรชการ์ด"), "custom_id": "cmd:vault_refresh", "emoji": _emoji("refresh")},
             ],
         }
     ]
     return {"embeds": [embed], "components": components}
+
+
+# --- Portfolio Blueprint Exporter ---
+def build_server_blueprint_markdown(state: dict | None = None, slash_commands: list[dict] | None = None) -> str:
+    st = state if isinstance(state, dict) else {}
+    cmds = slash_commands if isinstance(slash_commands, list) else []
+    ch_map = st.get("channel_ids", {}) if isinstance(st.get("channel_ids"), dict) else {}
+
+    lines: list[str] = [
+        f"# {GUILD_HUB_NAME} - Portfolio Blueprint (v5.1 / Topology v{TOPOLOGY_VERSION})",
+        "",
+        "Generated automatically from the active Genesis Discord architecture.",
+        "",
+        "## 1. Architecture Summary",
+        "- Edition: Casual Gamer Hub v5.1 (Portfolio Edition)",
+        f"- Topology Version: `{TOPOLOGY_VERSION}`",
+        f"- Bot Identity: `{BOT_HUB_NICK}` + Companion `Jockie Music`",
+        "- Interaction Model: Ephemeral-first (`flags: 64`) to keep pinned consoles spotless",
+        "- Telemetry Bridge: Live MuMu ADB (`spts_diag.json`, `warnetopia_diag.json`, `delta_key_state.json`)",
+        "- Alert Routing: Smart Multi-Channel Router (`pc_alerts`, `roblox_alerts`, `delta_key`) with webhook fallback",
+        "",
+        "## 2. Six-Section Topology & Channel Map",
+        "| Section | Channel | Type | Access | Route / ID |",
+        "| --- | --- | --- | --- | --- |",
+        f"| LIVE STATUS | PC / MuMu / SPTS / Key counters | Voice (4) | Locked view | HUD updater (6m) |",
+        f"| START HERE | welcome-hub | Text | Read-only board | `{ch_map.get('welcome_hub', 'unprovisioned')}` |",
+        f"| START HERE | command-guide | Text | Read-only board | `{ch_map.get('command_guide', 'unprovisioned')}` |",
+        f"| ROBLOX ARCADE | spts-live | Text | Read-only board | `{ch_map.get('spts_live', 'unprovisioned')}` |",
+        f"| ROBLOX ARCADE | warnetopia-live | Text | Read-only board | `{ch_map.get('warnetopia_live', 'unprovisioned')}` |",
+        f"| ROBLOX ARCADE | delta-key-hub | Text | Read-only board | `{ch_map.get('delta_key', 'unprovisioned')}` |",
+        f"| ROBLOX ARCADE | roblox-alerts | Text | Read-only alerts | `{ch_map.get('roblox_alerts', 'unprovisioned')}` |",
+        f"| PC CONTROL | pc-console | Text | Read-only board | `{ch_map.get('pc_console', 'unprovisioned')}` |",
+        f"| PC CONTROL | pc-alerts | Text | Read-only alerts | `{ch_map.get('pc_alerts', 'unprovisioned')}` |",
+        f"| NEWS & DROPS | free-games | Text | Read-only feed | `{ch_map.get('free_games', 'unprovisioned')}` |",
+        f"| NEWS & DROPS | google-ai-radar | Text | Read-only feed | `{ch_map.get('google_ai_radar', 'unprovisioned')}` |",
+        f"| NEWS & DROPS | tech-and-ai | Text | Read-only tabbed | `{ch_map.get('tech_and_ai', 'unprovisioned')}` |",
+        f"| NEWS & DROPS | world-pulse | Text | Read-only feed | `{ch_map.get('world_pulse', 'unprovisioned')}` |",
+        f"| CHILL & VOICE | chill-chat | Text | Open chat | `{ch_map.get('chill_chat', 'unprovisioned')}` |",
+        f"| CHILL & VOICE | clips-media | Text | Open media | `{ch_map.get('clips_media', 'unprovisioned')}` |",
+        f"| CHILL & VOICE | my-vault | Text | Auto-archive dropzone | `{ch_map.get('my_vault', 'unprovisioned')}` |",
+        "| CHILL & VOICE | Lobby / Squad Gaming / Music Lounge / AFK | Voice (4) | Open voice | Casual rooms |",
+        "",
+        "## 3. Role Hierarchy",
+        "| Role Key | Display Name | Color Hex | Hoisted | Self-Assign |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for r in ROLE_DEFINITIONS:
+        lines.append(
+            f"| `{r['key']}` | {r['name']} | `#{r['color']:06X}` | `{r['hoist']}` | `{r.get('self_assign', False)}` |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 4. Companion Bot Setup",
+            f"- **{BOT_HUB_NICK}**: Primary Python Gateway + REST v10 bot (handles slash commands, dropdowns, modals, ADB bridge, and alerts).",
+            "- **Jockie Music**: Optional voice audio companion assigned under the `Music Bot` role for `Music Lounge`.",
+            "",
+            "## 5. Smart Multi-Channel Alert Routing Matrix",
+            "| Event Type | Target Route | Channel | Ping Role (Critical) |",
+            "| --- | --- | --- | --- |",
+            "| `delta_key_alert` | `delta_key` | `delta-key-hub` | `Roblox Ping` |",
+            "| `script_dead` | `roblox_alerts` | `roblox-alerts` | `Roblox Ping` |",
+            "| `mumu_crash` | `roblox_alerts` | `roblox-alerts` | `Roblox Ping` |",
+            "| `watchdog_recovery` | `roblox_alerts` | `roblox-alerts` | - |",
+            "| `ram_critical` / `vm_disk_critical` | `pc_alerts` | `pc-alerts` | `PC Alerts` |",
+            "| `startup` / `drift` / `tunnel_change` / `net_outage` / `auto_clean` / `test` | `pc_alerts` | `pc-alerts` | - |",
+            "",
+            f"## 6. Slash Command Catalog ({len(cmds)} Commands)",
+            "| Command | Group | Description |",
+            "| --- | --- | --- |",
+        ]
+    )
+    for c in cmds:
+        name = str(c.get("name", ""))
+        grp = str(c.get("_group_en", "General"))
+        desc = str(c.get("description", ""))
+        lines.append(f"| `/{name}` | {grp} | {desc} |")
+
+    lines.append("")
+    return "\n".join(lines)

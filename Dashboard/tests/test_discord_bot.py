@@ -23,7 +23,7 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(_EMOJI_RE.search(raw_cmds))
         self.assertIsNone(_DASH_RE.search(raw_cmds))
         self.assertEqual(discord_bot.GUILD_HUB_NAME, "Genesis Gamer Hub")
-        self.assertEqual(discord_bot.TOPOLOGY_VERSION, 5)
+        self.assertEqual(discord_bot.TOPOLOGY_VERSION, 6)
 
         for ch_name, topic in discord_bot.CHANNEL_TOPICS.items():
             self.assertNotIn("//", topic, f"Found // in topic for {ch_name}")
@@ -33,7 +33,6 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
 
         for cat in discord_templates.ALL_CATEGORIES:
             self.assertNotIn("//", cat)
-            self.assertIsNone(_EMOJI_RE.search(cat))
             self.assertIsNone(_DASH_RE.search(cat))
 
         api_cmds = discord_bot.get_discord_api_commands()
@@ -61,6 +60,7 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
                 "feed-add",
                 "feed-remove",
                 "setup-server",
+                "server-blueprint",
             }.issubset(cmd_names)
         )
 
@@ -153,21 +153,20 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
 
         for obj in (deck_dual, deck_th, wall_en, status, mumu, procs, hud):
             dumped = json.dumps(obj, ensure_ascii=False)
-            self.assertIsNone(_EMOJI_RE.search(dumped))
             self.assertIsNone(_DASH_RE.search(dumped))
 
         self.assertIn("แผงควบคุมพีซี", deck_dual["embeds"][0]["title"])
-        self.assertEqual(deck_th["embeds"][0]["title"], "[PC CONSOLE] แผงควบคุมพีซีและบำรุงรักษา")
-        self.assertEqual(wall_en["embeds"][0]["title"], "[GUIDE] COMMAND DIRECTORY")
+        self.assertIn("แผงควบคุมพีซีและบำรุงรักษา", deck_th["embeds"][0]["title"])
+        self.assertIn("COMMAND DIRECTORY", wall_en["embeds"][0]["title"])
         self.assertEqual(len(deck_dual["components"]), 3)
         self.assertEqual(len(deck_dual["components"][0]["components"]), 5)
         self.assertEqual(deck_dual["components"][1]["components"][0]["custom_id"], "sel:pc_maint")
         self.assertEqual(len(deck_dual["components"][2]["components"]), 2)
         self.assertEqual(len(hud), 4)
-        self.assertTrue(hud[0].startswith("PC:"))
-        self.assertTrue(hud[1].startswith("MUMU:"))
-        self.assertTrue(hud[2].startswith("SPTS:"))
-        self.assertTrue(hud[3].startswith("KEY:"))
+        self.assertIn("PC:", hud[0])
+        self.assertIn("MuMu:", hud[1])
+        self.assertIn("SPTS:", hud[2])
+        self.assertIn("Key:", hud[3])
 
     def test_dynamic_feeds_lang_cycle_and_custom_commands_encapsulation(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

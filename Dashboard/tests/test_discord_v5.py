@@ -3,6 +3,7 @@ import copy
 import json
 import re
 import sys
+import tokenize
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -17,6 +18,7 @@ from backend.services import (  # noqa: E402
     discord_notifier,
     discord_roblox,
     discord_templates,
+    intel_feeds,
 )
 from backend.services.discord_notifier import DiscordNotifier, NotificationEvent  # noqa: E402
 
@@ -25,22 +27,21 @@ _DASH_RE = re.compile(r"[\u2013\u2014]")
 _FAKE_PNG = b"\x89PNG\r\n\x1a\n" + (b"\x00" * 64)
 
 
-# --- Formatters & Hygiene Tests ---
-class TestDiscordV5TemplatesAndHygiene(unittest.TestCase):
-    def test_v5_topology_constants_and_zero_emoji_dash_hygiene(self) -> None:
-        self.assertEqual(discord_templates.TOPOLOGY_VERSION, 5)
+# --- Formatters, v5.1 Emoji Theme & Comment Hygiene Tests ---
+class TestDiscordV51TemplatesAndHygiene(unittest.TestCase):
+    def test_v51_topology_icons_and_native_component_emojis(self) -> None:
+        self.assertEqual(discord_templates.TOPOLOGY_VERSION, 6)
         self.assertEqual(len(discord_templates.ALL_CATEGORIES), 6)
-        self.assertEqual(
-            discord_templates.ALL_CATEGORIES,
-            (
-                "[00] LIVE STATUS",
-                "[01] START HERE",
-                "[02] ROBLOX ARCADE",
-                "[03] PC CONTROL",
-                "[04] NEWS & DROPS",
-                "[05] CHILL & VOICE",
-            ),
-        )
+        self.assertEqual(discord_templates.CATEGORY_STATS, "\U0001F4CA LIVE STATUS")
+        self.assertEqual(discord_templates.CATEGORY_START, "\u2728 START HERE")
+        self.assertEqual(discord_templates.CATEGORY_ROBLOX, "\U0001F3AE ROBLOX ARCADE")
+        self.assertEqual(discord_templates.CATEGORY_PC, "\U0001F5A5\uFE0F PC CONTROL")
+        self.assertEqual(discord_templates.CATEGORY_FEEDS, "\U0001F4F0 NEWS & DROPS")
+        self.assertEqual(discord_templates.CATEGORY_CHILL, "\U0001F6CB\uFE0F CHILL & VOICE")
+
+        self.assertIn("spts-live", discord_templates.CHANNEL_NAMES["spts_live"])
+        self.assertIn("\u30fb", discord_templates.CHANNEL_NAMES["pc_console"])
+        self.assertEqual(discord_templates.CHANNEL_NAMES["voice_lobby"], "\U0001F3A7 Lobby")
 
         spts_snap = {
             "online": True,
@@ -58,16 +59,18 @@ class TestDiscordV5TemplatesAndHygiene(unittest.TestCase):
             "doing": "Training FS",
             "kills_hr": "120",
             "shards_hr": "45",
-            "fs_hr": "12T",
-            "active_quest": "Kill 50 Mobs",
+            "fs_hr": "13.6Oc",
+            "active_quest": "All Main Quests Complete (#31)",
             "eta_text": "14m",
             "progress_pct": 82.0,
-            "next_bp": "BT 15Qa",
-            "guardian_m1": "ON",
-            "guardian_m2": "Off",
-            "power_sense": "ON",
+            "next_bp": "Next Tier (62% | x10)",
+            "guardian_m1": "500/500 (DONE)",
+            "guardian_m2": "DONE",
+            "power_sense": "ACTIVE",
             "time_coins": "850",
+            "time_coins_num": 850,
             "x2_owned": True,
+            "x2_shortfall": 0,
             "delta_key": {"tracked": True, "state": "armed", "remaining_sec": 36000, "short_text": "10h 0m", "expires_at": 1800000000, "renewed_at": 1799913600, "source": "manual_reset", "serial": "127.0.0.1:16416"},
             "fps": 60,
             "ram_mb": 1240.5,
@@ -75,7 +78,10 @@ class TestDiscordV5TemplatesAndHygiene(unittest.TestCase):
             "deaths": 0,
             "stealth": True,
             "watchdog_status": "OK",
-            "top_yields": ["Plasma Gym: 12T/hr"],
+            "update_guard_paused": False,
+            "place_version": 1590,
+            "spts_hud_rate_str": "13.6Oc/h \u00b7 507M",
+            "top_yields": ["Z12: 507M/h (4.2s)"],
             "updated_at": "2026-12-29 13:00:00",
         }
         warn_snap = {
@@ -98,32 +104,50 @@ class TestDiscordV5TemplatesAndHygiene(unittest.TestCase):
             discord_templates.build_pc_console_payload(lang="dual"),
             discord_templates.build_pc_alerts_header_payload("dual"),
             discord_templates.build_vault_header_payload("dual"),
-            discord_templates.attach_tech_tab_menu({"embeds": [], "components": []}, "tech", "dual"),
-            discord_templates.ROLE_DEFINITIONS,
-            discord_templates.CHANNEL_TOPICS,
+            discord_templates.attach_tech_tab_menu({"embeds": [], "components": []}, "cve", "dual"),
         ]
         for p in payloads:
             dumped = json.dumps(p, ensure_ascii=False)
-            self.assertIsNone(_EMOJI_RE.search(dumped), f"Emoji found in template: {dumped[:120]}")
             self.assertIsNone(_DASH_RE.search(dumped), f"Em/En dash found in template: {dumped[:120]}")
+            for row in p.get("components", []):
+                for comp in row.get("components", []):
+                    if comp.get("type") == 2:
+                        self.assertIn("emoji", comp, f"Button missing native emoji: {comp}")
+                        self.assertTrue(comp["emoji"].get("name"))
+                    elif comp.get("type") == 3:
+                        for opt in comp.get("options", []):
+                            self.assertIn("emoji", opt, f"Select option missing native emoji: {opt}")
+                            self.assertTrue(opt["emoji"].get("name"))
 
-        spts_card = discord_templates.build_spts_board_payload(spts_snap, "dual")
-        self.assertIn("```ansi", spts_card["embeds"][0]["description"])
-        self.assertIn("<t:1800000000:R>", json.dumps(spts_card))
-        key_card = discord_templates.build_delta_key_hub_payload(spts_snap["delta_key"], "dual")
-        self.assertIn("<t:1800000000:R>", json.dumps(key_card))
+        guide_card = discord_templates.build_command_guide_payload(discord_bot.SLASH_COMMANDS, [], {}, "dual")
+        guide_ids = {c.get("custom_id") for row in guide_card["components"] for c in row.get("components", [])}
+        self.assertIn("cmd:macro_add_modal", guide_ids)
+        self.assertIn("cmd:server_blueprint", guide_ids)
 
-        pc_card = discord_templates.build_pc_console_payload(lang="dual")
-        self.assertEqual(len(pc_card["components"]), 3)
-        self.assertEqual(pc_card["components"][1]["components"][0]["type"], 3)
-        self.assertEqual(pc_card["components"][1]["components"][0]["custom_id"], "sel:pc_maint")
+        hud = discord_templates.format_v5_hud_channel_names(
+            {"cpu": {"total_percent": 24}, "ram": {"used_gb": 14, "total_gb": 32}, "network": {"roblox_ping_ms": 42}},
+            {"count": 1},
+            spts_snap,
+            spts_snap["delta_key"],
+        )
+        self.assertEqual(hud[0], "\U0001F5A5\uFE0F PC: 24% \u00b7 14/32G")
+        self.assertEqual(hud[1], "\U0001F4F1 MuMu: 1 ON \u00b7 42ms")
+        self.assertEqual(hud[2], "\u2694\uFE0F SPTS: 13.6Oc/h \u00b7 507M")
+        self.assertEqual(hud[3], "\U0001F511 Key: 10h 0m")
 
-        welcome_card = discord_templates.build_welcome_hub_payload({}, {}, "dual")
-        sel = welcome_card["components"][0]["components"][0]
-        self.assertEqual(sel["type"], 3)
-        self.assertEqual(sel["custom_id"], "sel:self_roles")
-        self.assertEqual(sel["min_values"], 0)
-        self.assertEqual(sel["max_values"], 5)
+        hud_offline = discord_templates.format_v5_hud_channel_names({}, {}, {"online": False}, {"tracked": False})
+        self.assertEqual(hud_offline[2], "\u2694\uFE0F SPTS: OFFLINE")
+        self.assertEqual(hud_offline[3], "\u26AA Key: Untracked")
+
+    def test_zero_emojis_in_python_comments_across_services(self) -> None:
+        svc_dir = Path(DASHBOARD_DIR) / "backend" / "services"
+        for fname in ("discord_roblox.py", "discord_templates.py", "discord_bot.py", "discord_notifier.py", "intel_feeds.py"):
+            fpath = svc_dir / fname
+            with fpath.open("rb") as fh:
+                for tok in tokenize.tokenize(fh.readline):
+                    if tok.type == tokenize.COMMENT:
+                        self.assertIsNone(_EMOJI_RE.search(tok.string), f"Emoji in comment {fname}:{tok.start[0]}")
+                        self.assertIsNone(_DASH_RE.search(tok.string), f"Em/En dash in comment {fname}:{tok.start[0]}")
 
     def test_short_num_and_ansi_bar(self) -> None:
         self.assertEqual(discord_roblox.format_short_num(999), "999")
@@ -132,56 +156,86 @@ class TestDiscordV5TemplatesAndHygiene(unittest.TestCase):
         self.assertEqual(discord_roblox.format_short_num(3e15), "3.00Qa")
         self.assertEqual(discord_roblox.format_short_num(4e33), "4.00Dc")
 
-        green = discord_roblox.build_ansi_bar(85)
-        yellow = discord_roblox.build_ansi_bar(55)
-        cyan = discord_roblox.build_ansi_bar(25)
-        red = discord_roblox.build_ansi_bar(5)
-        self.assertIn("\x1b[32m", green)
-        self.assertIn("85%", green)
-        self.assertIn("\x1b[33m", yellow)
-        self.assertIn("\x1b[36m", cyan)
-        self.assertIn("\x1b[31m", red)
+        self.assertIn("\x1b[32m", discord_roblox.build_ansi_bar(85))
+        self.assertIn("\x1b[33m", discord_roblox.build_ansi_bar(55))
+        self.assertIn("\x1b[36m", discord_roblox.build_ansi_bar(25))
+        self.assertIn("\x1b[31m", discord_roblox.build_ansi_bar(5))
 
 
-# --- discord_roblox ADB & Key Sanitization Tests ---
-class TestDiscordRobloxBridge(unittest.TestCase):
-    def test_spts_warnetopia_and_delta_key_snapshot_parsing(self) -> None:
-        fake_spts = {
+# --- Real v8.5.0 Schema Fidelity & Key Sanitization Tests ---
+class TestDiscordRobloxBridgeV51(unittest.TestCase):
+    def test_real_v850_spts_and_warnetopia_schema_mapping(self) -> None:
+        real_spts_v850 = {
             "version": "v8.5.0",
-            "rankName": "Titan",
-            "timestamp": "2026-12-29 13:10:00",
-            "stats": {"tp": 2500000, "fs": 1.2e12, "bt": 3.4e12, "pp": 5e9, "tokens": 12000, "shards": 450},
-            "rates": {"killsPerHour": 95, "shardsPerHour": 32, "fsPerHour": 5e10},
+            "rankName": "Overlord",
+            "timestamp": "2026-12-29 14:00:00",
+            "stats": {"TP": 1.5e24, "FS": 2.4e27, "BT": 9.1e27, "PP": 8.0e21, "Tokens": 95000, "Shards": 12400},
+            "rates": {"Kills": 412.0, "Shards": 507000000.0, "FS": 1.36e28, "Tokens": 12000.0, "BT": 5e26, "PP": 1e20},
             "activeMode": "Blitz",
-            "currentZone": "Safe Zone",
-            "doing": "Farming",
-            "nextQuestSummary": {"title": "Punch 100", "progressPct": 60},
-            "trainingEta": {"etaText": "20m"},
-            "btLadder": {"nextBreakpoint": "5T BT"},
-            "timeCoins": {"balance": 1200, "x2Owned": True},
-            "guardianAutopilot": {"m1State": "Active", "m2State": "Idle"},
-            "v138Live": {"powerSense": {"enabled": True}},
-            "perf": {"fps": 58, "ramMb": 1150.4},
-            "remotesPerMin": 14.5,
-            "deaths": 1,
+            "currentZone": "Zone 12",
+            "doing": "Blitz Farming",
+            "nextQuestSummary": "All Main Quests Complete (#31)",
+            "trainingEta": {
+                "questLabel": "BT Training Goal",
+                "current": 75,
+                "req": 100,
+                "etaText": "12 minutes",
+                "etaShortText": "12m",
+                "stat": "BT",
+                "ratePerSec": 1e22,
+            },
+            "btLadder": {
+                "nextBreakpoint": {
+                    "label": "Titan IV",
+                    "progressPct": 64.2,
+                    "req": 1e28,
+                    "jumpMult": 10,
+                    "stat": "BT",
+                }
+            },
+            "blitzYield": [
+                {"zoneId": 8, "shardsPerHr": 120_000_000, "waveRespawnSec": 5.5, "samples": 10},
+                {"zoneId": 12, "shardsPerHr": 507_000_000, "waveRespawnSec": 4.2, "samples": 14},
+                {"zoneId": 10, "shardsPerHr": 310_000_000, "waveRespawnSec": 4.8, "samples": 9},
+                {"zoneId": 5, "shardsPerHr": 50_000_000, "waveRespawnSec": 6.0, "samples": 5},
+            ],
+            "perf": {"fps": 59, "ramMB": 1423.7},
+            "guardianAutopilot": {
+                "mission1Pts": 500,
+                "mission1Goal": 500,
+                "mission2Min": 180,
+                "mission2Goal": 300,
+                "unlocked": True,
+                "powerSenseUnlocked": False,
+                "powerSenseActive": False,
+                "status": "Active",
+            },
+            "v138Live": {
+                "guardian": {"mission1Pts": 500, "mission1Goal": 500, "mission2Min": 180, "mission2Goal": 300, "unlocked": True, "powerSenseUnlocked": False},
+                "powerSense": {"active": True},
+            },
+            "timeCoins": {"coins": 620, "x2SkillSpeed": {"owned": False}},
+            "timeCoinOffers": {"coins": 620, "x2Owned": True, "x2Shortfall": 0},
+            "updateGuard": {"placeVersion": 1590, "paused": False},
+            "remotesPerMin": 21.4,
+            "deaths": 2,
             "strictStealth": True,
             "rateHealth": {"status": "OK"},
-            "blitzYield": {"bestFs": {"name": "Crystal", "rate": 5e10}},
         }
-        fake_warn = {
-            "lotId": 7,
-            "exportedAt": "2026-12-29 13:11:00",
-            "perf": {"fps": 49, "ramMb": 870.2},
-            "byteHistory": [{"name": "byte_craft", "detail": "item=RTX"}],
-            "logs": [{"time": "13:11:00", "name": "order_done", "detail": "ok"}],
+        real_warn = {
+            "lotId": 4,
+            "exportedAt": "2026-12-29 14:00:05",
+            "perf": {"fps": 52, "robloxMemMb": 994.3},
+            "byteHistory": [{"name": "byte_craft", "detail": "tier=5"}],
+            "logs": [{"time": "14:00:01", "name": "order_done", "detail": "ok"}],
         }
         fake_key = {"renewedAt": 1700000000, "expiresAt": 1700086400, "durationSec": 86400, "source": "manual_reset"}
 
         def fake_read(_adb, _serial, remote_path):
             if remote_path == discord_roblox.SPTS_DIAG_REMOTE_PATH:
-                return fake_spts
+                return real_spts_v850
             if remote_path == discord_roblox.WARNETOPIA_DIAG_REMOTE_PATH:
-                return fake_warn
+                return real_warn
             if remote_path == discord_roblox.DELTA_KEY_STATE_REMOTE_PATH:
                 return fake_key
             return None
@@ -191,25 +245,51 @@ class TestDiscordRobloxBridge(unittest.TestCase):
         ), patch.object(discord_roblox, "read_adb_json_file", side_effect=fake_read):
             sp = discord_roblox.get_live_spts_snapshot()
             wn = discord_roblox.get_live_warnetopia_snapshot()
-            dk = discord_roblox.get_live_delta_key_snapshot()
 
         self.assertTrue(sp["online"])
-        self.assertEqual(sp["rank"], "Titan")
-        self.assertEqual(sp["tp"], "2.50M")
-        self.assertEqual(sp["fs"], "1.20T")
+        self.assertEqual(sp["kills_hr"], "412")
+        self.assertEqual(sp["shards_hr"], "507M")
+        self.assertEqual(sp["fs_hr"], "13.6Oc")
+        self.assertEqual(sp["active_quest"], "BT Training Goal")
+        self.assertAlmostEqual(sp["progress_pct"], 75.0, places=1)
+        self.assertEqual(sp["eta_text"], "12m")
+        self.assertEqual(sp["next_bp"], "Titan IV (64% | x10)")
+        self.assertNotIn("{", sp["next_bp"])
+        self.assertEqual(
+            sp["top_yields"],
+            ["Z12: 507M/h (4.2s)", "Z10: 310M/h (4.8s)", "Z8: 120M/h (5.5s)"],
+        )
+        self.assertEqual(sp["ram_mb"], 1423.7)
+        self.assertEqual(sp["guardian_m1"], "500/500 (DONE)")
+        self.assertEqual(sp["guardian_m2"], "180/300m")
+        self.assertEqual(sp["power_sense"], "ACTIVE")
+        self.assertEqual(sp["time_coins_num"], 620)
         self.assertTrue(sp["x2_owned"])
-        self.assertEqual(sp["progress_pct"], 60.0)
-        self.assertTrue(sp["stealth"])
-        self.assertEqual(sp["top_yields"], ["Crystal: 50.0B"])
+        self.assertEqual(sp["x2_shortfall"], 0)
+        self.assertEqual(sp["place_version"], 1590)
+        self.assertFalse(sp["update_guard_paused"])
+        self.assertEqual(sp["spts_hud_rate_str"], "13.6Oc/h \u00b7 507M")
 
         self.assertTrue(wn["online"])
-        self.assertEqual(wn["lot_id"], 7)
-        self.assertEqual(wn["fps"], 49)
-        self.assertEqual(len(wn["recent_crafts"]), 1)
-        self.assertEqual(len(wn["recent_logs"]), 1)
+        self.assertEqual(wn["ram_mb"], 994.3)
+        self.assertEqual(wn["lot_id"], 4)
 
-        self.assertTrue(dk["tracked"])
-        self.assertEqual(dk["expires_at"], 1700086400)
+    def test_string_next_quest_summary_fallback(self) -> None:
+        diag = {
+            "version": "v8.5.0",
+            "rankName": "Overlord",
+            "nextQuestSummary": "All Main Quests Complete (#31)",
+            "trainingEta": {},
+            "stats": {},
+            "rates": {},
+            "perf": {"ramMB": 512.0},
+        }
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
+            discord_roblox, "_ensure_adb_connected"
+        ), patch.object(discord_roblox, "read_adb_json_file", return_value=diag):
+            sp = discord_roblox.get_live_spts_snapshot()
+        self.assertEqual(sp["active_quest"], "All Main Quests Complete (#31)")
+        self.assertEqual(sp["ram_mb"], 512.0)
 
     def test_inject_delta_key_sanitizes_and_never_leaks_raw_key(self) -> None:
         raw_secret = "SECRET_DELTA_KEY_98765;rm -rf /"
@@ -239,9 +319,9 @@ class TestDiscordRobloxBridge(unittest.TestCase):
         self.assertTrue(any("pending_delta_key.txt" in " ".join(c) for c in cmds))
 
 
-# --- Smart Multi-Channel Alert Router Tests ---
+# --- Smart Multi-Channel Alert Router & Critical Ping Tests ---
 class TestDiscordNotifierSmartRouter(unittest.IsolatedAsyncioTestCase):
-    async def test_routes_pc_roblox_and_delta_key_plus_webhook_fallback(self) -> None:
+    async def test_routes_pc_roblox_delta_key_pings_and_webhook_fallback(self) -> None:
         bot_calls: list[tuple[str, str, dict]] = []
         bot_mp_calls: list[tuple[str, bytes, str]] = []
         webhook_calls: list[tuple[str, dict]] = []
@@ -267,11 +347,8 @@ class TestDiscordNotifierSmartRouter(unittest.IsolatedAsyncioTestCase):
             }
         }
         station = {
-            "channel_ids": {
-                "delta_key": "1001",
-                "roblox_alerts": "1002",
-                "pc_alerts": "1003",
-            }
+            "channel_ids": {"delta_key": "1001", "roblox_alerts": "1002", "pc_alerts": "1003"},
+            "roles": {"ping_roblox": "9001", "ping_pc": "9002"},
         }
 
         n = DiscordNotifier(
@@ -296,11 +373,17 @@ class TestDiscordNotifierSmartRouter(unittest.IsolatedAsyncioTestCase):
         finally:
             await n.stop()
 
-        urls = [u for _, u, _ in bot_calls]
-        self.assertTrue(any("/channels/1001/messages" in u for u in urls))
-        self.assertEqual(sum(1 for u in urls if "/channels/1002/messages" in u), 2)
-        self.assertEqual(sum(1 for u in urls if "/channels/1003/messages" in u), 2)
-        self.assertTrue(all("username" not in p for _, _, p in bot_calls))
+        mumu_call = next(p for _, u, p in bot_calls if "/channels/1002/messages" in u and "MuMu Crash" in p["embeds"][0]["title"])
+        self.assertEqual(mumu_call.get("content"), "<@&9001>")
+        self.assertEqual(mumu_call.get("allowed_mentions"), {"roles": ["9001"]})
+
+        ram_call = next(p for _, u, p in bot_calls if "/channels/1003/messages" in u and "RAM High" in p["embeds"][0]["title"])
+        self.assertEqual(ram_call.get("content"), "<@&9002>")
+        self.assertEqual(ram_call.get("allowed_mentions"), {"roles": ["9002"]})
+
+        info_call = next(p for _, u, p in bot_calls if "/channels/1003/messages" in u and "Cleaned" in p["embeds"][0]["title"])
+        self.assertNotIn("content", info_call)
+
         self.assertEqual(len(bot_mp_calls), 1)
         self.assertIn("/channels/1002/messages", bot_mp_calls[0][0])
         self.assertEqual(len(webhook_calls), 1)
@@ -333,9 +416,9 @@ class TestDiscordNotifierSmartRouter(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured_exclude, {"pin_pc_1", "pin_console_2", "pin_google_3"})
 
 
-# --- Dropdown Handlers & v4->v5 Migration Tests ---
-class TestDiscordV5InteractionsAndMigration(unittest.IsolatedAsyncioTestCase):
-    async def test_select_menus_pc_maint_and_self_roles(self) -> None:
+# --- Phase 9B Modals, Blueprint, CVE Tab, Milestones & v5->v5.1 Migration ---
+class TestDiscordV51FeaturesAndMigration(unittest.IsolatedAsyncioTestCase):
+    async def test_macro_add_modal_and_server_blueprint_and_cve_tab(self) -> None:
         api_calls: list[tuple[str, str, dict | None]] = []
 
         async def fake_api(method: str, path: str, _token=None, payload=None, **_kw):
@@ -344,86 +427,180 @@ class TestDiscordV5InteractionsAndMigration(unittest.IsolatedAsyncioTestCase):
 
         mock_state = {
             "guild_id": "g1",
-            "roles": {
-                "ping_roblox": "r_roblox",
-                "ping_pc": "r_pc",
-                "ping_games": "r_games",
-            },
-            "channel_ids": {"pc_console": "c_pc"},
+            "roles": {"owner": "r1"},
+            "channel_ids": {"command_guide": "c_guide", "tech_and_ai": "c_tech"},
         }
         svc = discord_bot.DiscordBotService()
 
         with patch.object(discord_bot, "load_station_state", return_value=mock_state), patch.object(
-            discord_bot, "_discord_api", side_effect=fake_api
-        ), patch.object(
-            discord_bot, "_execute_command_action", new_callable=AsyncMock, return_value=({"embeds": [{"title": "[PREVIEW] Clean"}]}, None)
-        ) as mock_exec:
+            discord_bot, "save_station_state"
+        ), patch.object(discord_bot, "_discord_api", side_effect=fake_api), patch.object(
+            discord_bot, "upsert_custom_command", return_value={"action": "added", "command": {"name": "dash", "description": "Open UI", "response": "https://node.ts.net"}}
+        ) as mock_upsert, patch.object(
+            discord_bot, "refresh_command_guide", new_callable=AsyncMock
+        ) as mock_ref_guide, patch.object(
+            discord_bot, "fetch_cyber_cve_intel", return_value={"embeds": [{"title": "CVE"}], "components": []}
+        ) as mock_cve:
             await svc._handle_interaction(
                 {
-                    "id": "i1",
-                    "token": "t1",
+                    "id": "m_open",
+                    "token": "t_open",
                     "application_id": "a1",
                     "type": 3,
-                    "channel_id": "c_pc",
-                    "data": {"component_type": 3, "custom_id": "sel:pc_maint", "values": ["clean_preview"]},
+                    "channel_id": "c_guide",
+                    "data": {"component_type": 2, "custom_id": "cmd:macro_add_modal"},
                 },
                 "tok",
             )
-            mock_exec.assert_called_once()
-            self.assertEqual(mock_exec.call_args[0][0], "clean_preview")
+            open_cb = api_calls[-1][2]
+            self.assertEqual(open_cb["type"], 9)
+            self.assertEqual(open_cb["data"]["custom_id"], "modal:macro_add")
+            self.assertEqual(len(open_cb["data"]["components"]), 3)
 
             await svc._handle_interaction(
                 {
-                    "id": "i2",
-                    "token": "t2",
+                    "id": "m_sub",
+                    "token": "t_sub",
                     "application_id": "a1",
-                    "guild_id": "g1",
-                    "type": 3,
-                    "channel_id": "c_welcome",
-                    "member": {"roles": ["r_pc"], "user": {"id": "u1", "username": "player"}},
-                    "data": {"component_type": 3, "custom_id": "sel:self_roles", "values": ["ping_roblox"]},
+                    "type": 5,
+                    "channel_id": "c_guide",
+                    "data": {
+                        "custom_id": "modal:macro_add",
+                        "components": [
+                            {"components": [{"custom_id": "macro_name", "value": "dash"}]},
+                            {"components": [{"custom_id": "macro_desc", "value": "Open UI"}]},
+                            {"components": [{"custom_id": "macro_resp", "value": "https://node.ts.net"}]},
+                        ],
+                    },
                 },
                 "tok",
             )
+            mock_upsert.assert_called_once_with("dash", "Open UI", "https://node.ts.net")
+            mock_ref_guide.assert_awaited_once()
 
-        self.assertTrue(any(m == "PUT" and p.endswith("/members/u1/roles/r_roblox") for m, p, _ in api_calls))
-        self.assertTrue(any(m == "DELETE" and p.endswith("/members/u1/roles/r_pc") for m, p, _ in api_calls))
-        callbacks = [pl for m, p, pl in api_calls if m == "POST" and p.endswith("/callback")]
-        self.assertTrue(all(cb == {"type": 5, "data": {"flags": 64}} for cb in callbacks))
+            await svc._handle_interaction(
+                {
+                    "id": "tab_cve",
+                    "token": "t_cve",
+                    "application_id": "a1",
+                    "type": 3,
+                    "channel_id": "c_tech",
+                    "data": {"component_type": 3, "custom_id": "sel:tech_tab", "values": ["cve"]},
+                },
+                "tok",
+            )
+            mock_cve.assert_called_once()
 
-    async def test_provision_guild_station_migrates_v4_to_v5_without_duplicates(self) -> None:
+        with patch.object(discord_bot, "load_station_state", return_value=mock_state):
+            bp_payload, bp_files = await discord_bot._execute_command_action("server-blueprint")
+        self.assertEqual(bp_payload["attachments"][0]["filename"], "genesis_gamer_hub_blueprint.md")
+        self.assertIsNotNone(bp_files)
+        md_content = bp_files[0][2].decode("utf-8")
+        self.assertIn("Six-Section Topology", md_content)
+        self.assertIn("Role Hierarchy", md_content)
+        self.assertIn("Smart Multi-Channel Alert Routing Matrix", md_content)
+        body, _ctype = discord_bot.encode_multipart_form_data(bp_payload, bp_files)
+        self.assertIn(b"Content-Type: text/markdown; charset=utf-8", body)
+
+        mock_cisa = {
+            "vulnerabilities": [
+                {
+                    "cveID": "CVE-2026-1234",
+                    "vendorProject": "Microsoft",
+                    "product": "Exchange",
+                    "vulnerabilityName": "Zero-Day RCE",
+                    "dateAdded": "2026-12-28",
+                    "dueDate": "2027-01-18",
+                    "knownRansomwareCampaignUse": "Known",
+                }
+            ]
+        }
+        with patch.object(intel_feeds, "_fetch_json", return_value=mock_cisa):
+            cve_board = intel_feeds.fetch_cyber_cve_intel(limit=3, lang="dual")
+        self.assertIn("CVE-2026-1234", json.dumps(cve_board))
+        self.assertIn("RANSOMWARE", json.dumps(cve_board))
+
+    async def test_spts_milestone_alerts_seed_silently_and_dedupe(self) -> None:
+        posted: list[dict] = []
+        state: dict = {
+            "channel_ids": {"roblox_alerts": "ch_r_alerts"},
+            "roles": {"ping_roblox": "r_rblx"},
+        }
+
+        async def fake_api(method: str, path: str, _token=None, payload=None, **_kw):
+            if method == "POST" and "/channels/ch_r_alerts/messages" in path:
+                posted.append(payload or {})
+                return 200, {"id": "a1"}, ""
+            return 200, {}, ""
+
+        base_snap = {
+            "online": True,
+            "rank": "Titan",
+            "time_coins_num": 500,
+            "x2_owned": False,
+            "power_sense": "Locked",
+            "update_guard_paused": False,
+            "place_version": 1590,
+            "watchdog_status": "OK",
+            "doing": "Farming",
+        }
+
+        with patch.object(discord_bot, "load_station_state", side_effect=lambda: state), patch.object(
+            discord_bot, "save_station_state", side_effect=lambda s: state.update(s)
+        ), patch.object(discord_bot, "_discord_api", side_effect=fake_api):
+            first = await discord_bot.check_and_dispatch_spts_milestones("FAKE_TOK", base_snap)
+            self.assertEqual(first, [])
+            self.assertEqual(len(posted), 0)
+
+            upgraded_snap = dict(
+                base_snap,
+                rank="Overlord",
+                time_coins_num=805,
+                power_sense="UNLOCKED",
+                update_guard_paused=True,
+                place_version=1591,
+                watchdog_status="STALLED",
+            )
+            fired = await discord_bot.check_and_dispatch_spts_milestones("FAKE_TOK", upgraded_snap)
+            self.assertEqual(
+                set(fired),
+                {"rank_up", "x2_skill_speed_ready", "powersense_unlocked", "update_guard", "watchdog_stalled"},
+            )
+            self.assertEqual(len(posted), 5)
+            self.assertTrue(all(p.get("content") == "<@&r_rblx>" for p in posted))
+
+            repeat = await discord_bot.check_and_dispatch_spts_milestones("FAKE_TOK", upgraded_snap)
+            self.assertEqual(repeat, [])
+            self.assertEqual(len(posted), 5)
+
+    async def test_provision_migrates_v5_plain_names_to_v51_emoji_in_place(self) -> None:
         channels = [
-            {"id": "cat_hud_old", "name": "[00] TELEMETRY ARRAY", "type": 4},
-            {"id": "cat_br_old", "name": "[01] BRIDGE COMMAND", "type": 4},
-            {"id": "cat_in_old", "name": "[02] INTEL CORTEX", "type": 4},
-            {"id": "cat_cr_old", "name": "[03] CREW QUARTERS", "type": 4},
-            {"id": "ch_bridge", "name": "bridge-command", "type": 0, "parent_id": "cat_br_old"},
-            {"id": "ch_wall", "name": "command-wall", "type": 0, "parent_id": "cat_br_old"},
-            {"id": "ch_central", "name": "central-command", "type": 0, "parent_id": "cat_br_old"},
-            {"id": "ch_reactor", "name": "reactor-telemetry", "type": 0, "parent_id": "cat_br_old"},
-            {"id": "ch_datacore", "name": "captain-datacore", "type": 0, "parent_id": "cat_br_old"},
-            {"id": "ch_google", "name": "google-gemini-radar", "type": 0, "parent_id": "cat_in_old"},
-            {"id": "ch_ai", "name": "ai-singularity-feed", "type": 0, "parent_id": "cat_in_old"},
-            {"id": "ch_tech", "name": "tech-cyber-radar", "type": 0, "parent_id": "cat_in_old"},
-            {"id": "ch_world", "name": "world-market-pulse", "type": 0, "parent_id": "cat_in_old"},
-            {"id": "ch_loot", "name": "free-games-loot", "type": 0, "parent_id": "cat_in_old"},
-            {"id": "ch_chat", "name": "observation-lounge", "type": 0, "parent_id": "cat_cr_old"},
-            {"id": "ch_clips", "name": "holodeck-archives", "type": 0, "parent_id": "cat_cr_old"},
+            {"id": "cat_0", "name": "[00] LIVE STATUS", "type": 4},
+            {"id": "cat_1", "name": "[01] START HERE", "type": 4},
+            {"id": "cat_2", "name": "[02] ROBLOX ARCADE", "type": 4},
+            {"id": "cat_3", "name": "[03] PC CONTROL", "type": 4},
+            {"id": "cat_4", "name": "[04] NEWS & DROPS", "type": 4},
+            {"id": "cat_5", "name": "[05] CHILL & VOICE", "type": 4},
+            {"id": "c_welcome", "name": "welcome-hub", "type": 0, "parent_id": "cat_1"},
+            {"id": "c_guide", "name": "command-guide", "type": 0, "parent_id": "cat_1"},
+            {"id": "c_spts", "name": "spts-live", "type": 0, "parent_id": "cat_2"},
+            {"id": "c_pc", "name": "pc-console", "type": 0, "parent_id": "cat_3"},
+            {"id": "c_chill", "name": "chill-chat", "type": 0, "parent_id": "cat_5"},
+            {"id": "v_lobby", "name": "Lobby", "type": 2, "parent_id": "cat_5"},
         ]
-        next_id = 5000
-        deleted_ids: list[str] = []
+        next_id = 7000
         created_names: list[str] = []
 
         async def fake_api(method: str, path: str, _token=None, payload=None, **_kw):
             nonlocal next_id
             if method == "GET" and path == "/users/@me":
                 return 200, {"id": "bot_1"}, ""
-            if method == "GET" and path == "/channels/ch_reactor":
-                return 200, {"id": "ch_reactor", "guild_id": "g_1"}, ""
+            if method == "GET" and path == "/channels/c_pc_alerts":
+                return 200, {"id": "c_pc_alerts", "guild_id": "g_1"}, ""
             if method == "GET" and path == "/guilds/g_1":
                 return 200, {"id": "g_1", "owner_id": "owner_1"}, ""
             if method == "GET" and path == "/guilds/g_1/roles":
-                return 200, [{"id": "r_old_ov", "name": "OVERLORD"}], ""
+                return 200, [], ""
             if method == "POST" and path == "/guilds/g_1/roles":
                 next_id += 1
                 return 200, {"id": f"r_{next_id}", "name": (payload or {}).get("name", "")}, ""
@@ -442,38 +619,25 @@ class TestDiscordV5InteractionsAndMigration(unittest.IsolatedAsyncioTestCase):
                         c.update(payload or {})
                         return 200, c, ""
                 return 404, {}, ""
-            if method == "DELETE" and path.startswith("/channels/"):
-                cid = path.split("/")[-1]
-                deleted_ids.append(cid)
-                channels[:] = [c for c in channels if c["id"] != cid]
-                return 204, {}, ""
             if method == "PUT" and path.endswith("/commands"):
                 return 200, [], ""
             return 200, {}, ""
 
         saved_state: dict = {
-            "command_deck_channel_id": "ch_bridge",
-            "command_wall_channel_id": "ch_wall",
-            "central_command_channel_id": "ch_central",
-            "reactor_channel_id": "ch_reactor",
-            "dropzone_channel_id": "ch_datacore",
-            "intel_channel_ids": {
-                "google": "ch_google",
-                "ai": "ch_ai",
-                "tech": "ch_tech",
-                "world": "ch_world",
-                "loot": "ch_loot",
+            "topology_version": 5,
+            "channel_ids": {
+                "welcome_hub": "c_welcome",
+                "command_guide": "c_guide",
+                "spts_live": "c_spts",
+                "pc_console": "c_pc",
+                "chill_chat": "c_chill",
             },
         }
 
-        def fake_save(st: dict) -> None:
-            saved_state.clear()
-            saved_state.update(st)
-
         with patch.object(discord_bot, "_discord_api", side_effect=fake_api), patch.object(
             discord_bot, "load_station_state", side_effect=lambda: dict(saved_state)
-        ), patch.object(discord_bot, "save_station_state", side_effect=fake_save), patch.object(
-            discord_bot, "format_hud_channel_names", return_value=["PC: 10%", "MUMU: 1 ON", "SPTS: Live", "KEY: 12h"]
+        ), patch.object(discord_bot, "save_station_state", side_effect=lambda s: saved_state.update(s)), patch.object(
+            discord_bot, "format_hud_channel_names", return_value=["\U0001F5A5\uFE0F PC: 10%", "\U0001F4F1 MuMu: 1 ON", "\u2694\uFE0F SPTS: Live", "\U0001F511 Key: 12h"]
         ), patch.object(discord_bot, "check_local_antigravity_delta_sync", return_value=([], False)), patch.object(
             discord_bot, "check_google_external_feeds_delta_sync", return_value=([], False)
         ), patch.object(discord_bot, "refresh_welcome_hub", new_callable=AsyncMock), patch.object(
@@ -485,28 +649,22 @@ class TestDiscordV5InteractionsAndMigration(unittest.IsolatedAsyncioTestCase):
         ), patch.object(discord_bot, "refresh_pc_console", new_callable=AsyncMock), patch.object(
             discord_bot, "refresh_vault_header", new_callable=AsyncMock
         ), patch.object(discord_bot, "sync_intel_channels", new_callable=AsyncMock, return_value={"ok": True}):
-            res = await discord_bot.provision_guild_station("FAKE_TOKEN", "ch_reactor")
+            res = await discord_bot.provision_guild_station("FAKE_TOKEN", "c_pc_alerts")
 
         self.assertTrue(res["ok"])
-        self.assertEqual(res["topology_version"], 5)
-        self.assertEqual(saved_state["topology_version"], 5)
-        self.assertEqual(saved_state["channel_ids"]["pc_console"], "ch_bridge")
-        self.assertEqual(saved_state["channel_ids"]["pc_alerts"], "ch_reactor")
-        self.assertEqual(saved_state["channel_ids"]["command_guide"], "ch_wall")
-        self.assertEqual(saved_state["channel_ids"]["my_vault"], "ch_datacore")
-        self.assertEqual(saved_state["channel_ids"]["tech_and_ai"], "ch_ai")
-        self.assertIn("ch_central", deleted_ids)
-        self.assertIn("ch_tech", deleted_ids)
-        self.assertNotIn("ch_chat", deleted_ids)
-        self.assertNotIn("ch_clips", deleted_ids)
-        self.assertNotIn("pc-console", created_names)
-        self.assertNotIn("pc-alerts", created_names)
-        self.assertNotIn("chill-chat", created_names)
-        self.assertIn("spts-live", created_names)
-        self.assertIn("warnetopia-live", created_names)
-        self.assertIn("delta-key-hub", created_names)
-        self.assertIn("roblox-alerts", created_names)
-        self.assertIn("welcome-hub", created_names)
+        self.assertEqual(res["topology_version"], 6)
+        self.assertEqual(saved_state["channel_ids"]["welcome_hub"], "c_welcome")
+        self.assertEqual(saved_state["channel_ids"]["spts_live"], "c_spts")
+        self.assertEqual(saved_state["channel_ids"]["pc_console"], "c_pc")
+        by_id = {c["id"]: c["name"] for c in channels}
+        self.assertEqual(by_id["c_welcome"], discord_templates.CHANNEL_NAMES["welcome_hub"])
+        self.assertEqual(by_id["c_spts"], discord_templates.CHANNEL_NAMES["spts_live"])
+        self.assertEqual(by_id["c_pc"], discord_templates.CHANNEL_NAMES["pc_console"])
+        self.assertEqual(by_id["v_lobby"], discord_templates.CHANNEL_NAMES["voice_lobby"])
+        self.assertEqual(by_id["cat_0"], discord_templates.CATEGORY_STATS)
+        self.assertNotIn(discord_templates.CHANNEL_NAMES["welcome_hub"], created_names)
+        self.assertNotIn(discord_templates.CHANNEL_NAMES["spts_live"], created_names)
+        self.assertNotIn(discord_templates.CHANNEL_NAMES["voice_lobby"], created_names)
 
 
 if __name__ == "__main__":

@@ -66,6 +66,12 @@ EVENT_CHANNEL_ROUTE_MAP: dict[str, str] = {
     "test": "pc_alerts",
 }
 
+ROUTE_CRITICAL_ROLE_KEY: dict[str, str] = {
+    "roblox_alerts": "ping_roblox",
+    "delta_key": "ping_roblox",
+    "pc_alerts": "ping_pc",
+}
+
 _STATION_STATE_PATH = DATA_DIR / "discord" / "station.json"
 
 
@@ -533,6 +539,16 @@ class DiscordNotifier:
     ) -> dict:
         full_payload = build_embed_payload(event)
         bot_payload = {k: v for k, v in full_payload.items() if k != "username"}
+        if event.severity == "critical" and route in ROUTE_CRITICAL_ROLE_KEY:
+            try:
+                station = self._station_state_provider() or {}
+            except Exception:
+                station = {}
+            roles_map = station.get("roles", {}) if isinstance(station, dict) else {}
+            role_id = str(roles_map.get(ROUTE_CRITICAL_ROLE_KEY[route], "") or "").strip() if isinstance(roles_map, dict) else ""
+            if role_id and role_id.isdigit():
+                bot_payload["content"] = f"<@&{role_id}>"
+                bot_payload["allowed_mentions"] = {"roles": [role_id]}
         url = f"{DISCORD_API_BASE}/channels/{channel_id}/messages"
         last_status = 0
         last_error = ""
