@@ -2810,7 +2810,7 @@ function TrainService.stepSafeHpRegenTrain()
 
     local stat, reason = TrainService.resolveTargetStat()
     if (not stat) or reason == "quest_mob" then
-        stat = tostring(Config.get("tr_fallback_stat") or "PP")
+        stat = tostring(Config.get("tr_fallback_stat") or "BT")
     end
 
     if stat == "PP" then

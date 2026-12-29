@@ -949,7 +949,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.2",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -1238,6 +1238,9 @@ function Watcher.pollRemoteCommand(handler)
     local okCall, okRes, detail = pcall(handler, action, args, cmd)
     local ackOk = okCall and (okRes == true)
     local ackDetail = okCall and tostring(detail or "") or tostring(okRes or "handler_error")
+    if ackOk == true then
+        pcall(Watcher.dumpNow)
+    end
     writeJsonAtomic(REMOTE_CMD_ACK_PATH, {
         id = cmdId,
         action = action,
@@ -1582,7 +1585,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.2",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,

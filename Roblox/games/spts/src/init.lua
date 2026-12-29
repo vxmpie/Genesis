@@ -123,19 +123,26 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.6.1 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.6.2 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
-    if Config.get("perf_extreme_afk") ~= true then
+    local needOptimalSync = Config.get("perf_extreme_afk") == true
+    local needRestorePopups = Config.get("perf_silence_game_popups") == false
+    if not needOptimalSync and not needRestorePopups then
         return
     end
     local deadline = os.clock() + 15
     while State.running and _G.GenesisSessionToken == sessionToken and not State.isSaveLoaded() and os.clock() < deadline do
         task.wait(0.5)
     end
-    if State.running and _G.GenesisSessionToken == sessionToken and Config.get("perf_extreme_afk") == true and State.isSaveLoaded() then
-        pcall(TrainService.syncOptimalGameSettingsIfNeeded)
+    if State.running and _G.GenesisSessionToken == sessionToken and State.isSaveLoaded() then
+        if Config.get("perf_extreme_afk") == true then
+            pcall(TrainService.syncOptimalGameSettingsIfNeeded)
+        end
+        if Config.get("perf_silence_game_popups") == false then
+            pcall(TrainService.applySilencePopupSettings, false)
+        end
     end
 end)
 
@@ -188,7 +195,8 @@ local REMOTE_SET_MODE_PATCHES = {
 local function handleRemoteCommand(action, args)
     local a = type(args) == "table" and args or {}
     if action == "auto_best" then
-        local profile = (type(a.profile) == "string" and #a.profile > 0) and a.profile or "auto_optimal"
+        local rawProf = a.profile or a.preset
+        local profile = (type(rawProf) == "string" and #rawProf > 0) and rawProf or "best_afk"
         local res = AutoBest.apply(UI.hub, UI.ctx, profile)
         return res.ok == true, tostring(res.summary or res.error or "auto_best")
     elseif action == "set_mode" then

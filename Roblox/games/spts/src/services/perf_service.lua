@@ -180,7 +180,7 @@ local function shouldHideDropVfx()
 end
 
 local function shouldHideXpPopups()
-    return Config.get("perf_hide_xp_popups") == true or Config.get("perf_extreme_afk") == true
+    return Config.get("perf_hide_xp_popups") == true
 end
 
 local function isDodgeTrackingActive()
@@ -1701,7 +1701,7 @@ function PerfService.applyExtremeAfk(enabled)
         applyModernNightAndMapKillSwitch(potatoGen)
         PerfService.applyVfxNuke(true)
         PerfService.applyHideDropVfx(true)
-        PerfService.applyHideXpPopups(true)
+        PerfService.applyHideXpPopups(Config.get("perf_hide_xp_popups") == true)
         suppressLowHealthGui(true)
         if universalCtrl and type(universalCtrl.setLowGfx) == "function" then
             pcall(universalCtrl.setLowGfx, true)

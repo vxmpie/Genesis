@@ -245,6 +245,7 @@ local DEFAULTS = {
     _v800_stealth_defaults_migrated = true,
     _v811_instant_tp_restored = true,
     _v861_clean_travel_migrated = true,
+    _v862_restore_xp_popups_migrated = true,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -437,6 +438,13 @@ function Config.load()
         values.tr_fallback_stat = "BT"
         values.q_periodic_eta_filter = false
         values._v861_clean_travel_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v862_restore_xp_popups_migrated ~= true then
+        values.perf_silence_game_popups = false
+        values.perf_hide_xp_popups = false
+        values._v862_restore_xp_popups_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end

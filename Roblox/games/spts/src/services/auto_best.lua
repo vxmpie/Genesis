@@ -139,7 +139,8 @@ local function buildOptimalBasePatch(isPrivate)
         perf_extreme_afk = true,
         perf_vfx_nuke = true,
         perf_hide_drop_vfx = true,
-        perf_silence_game_popups = true,
+        perf_hide_xp_popups = false,
+        perf_silence_game_popups = false,
         perf_auto_save = true,
         wh_auto_recover = true,
         remote_cmd_bridge_enabled = true,
@@ -253,14 +254,22 @@ function AutoBest.apply(hub, ctx, profileName)
     syncHubControls(hub, ctx, patch)
 
     local meta = type(metaOrErr) == "table" and metaOrErr or {}
-    if meta.profile == "best_afk" then
-        local okTs, ts = pcall(require, "services/train_service")
-        if okTs and type(ts) == "table" and type(ts.applyOptimalGameSettings) == "function" then
+    local okTs, ts = pcall(require, "services/train_service")
+    if okTs and type(ts) == "table" then
+        if meta.profile == "best_afk" and type(ts.applyOptimalGameSettings) == "function" then
             pcall(ts.applyOptimalGameSettings)
         end
-        local okPs, ps = pcall(require, "services/perf_service")
-        if okPs and type(ps) == "table" and type(ps.applyExtremeAfk) == "function" then
-            pcall(ps.applyExtremeAfk, true)
+        if type(ts.applySilencePopupSettings) == "function" then
+            pcall(ts.applySilencePopupSettings, patch.perf_silence_game_popups == true)
+        end
+    end
+    local okPs, ps = pcall(require, "services/perf_service")
+    if okPs and type(ps) == "table" then
+        if type(ps.applyExtremeAfk) == "function" then
+            pcall(ps.applyExtremeAfk, patch.perf_extreme_afk == true)
+        end
+        if type(ps.applyHideXpPopups) == "function" then
+            pcall(ps.applyHideXpPopups, patch.perf_hide_xp_popups == true)
         end
     end
 
