@@ -832,7 +832,7 @@ local function readRewardFromMeta(meta)
     if type(meta) ~= "table" then
         return 0
     end
-    for _, field in ipairs({ "Reward", "Token", "Tokens", "RewardToken", "RewardTokens" }) do
+    for _, field in ipairs({ "reward", "Reward", "Token", "Tokens", "RewardToken", "RewardTokens" }) do
         local v = parsePeriodicRewardValue(meta[field])
         if v > 0 then
             return v
@@ -1402,6 +1402,47 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
     local evRoutingEnabled = Config.get("q_periodic_ev_routing") ~= false
+    local weeklyBucketIdx = nil
+    for i, b in ipairs(order) do
+        if b == "Weekly" then
+            weeklyBucketIdx = i
+            break
+        end
+    end
+    local nonPeriodicBeforeWeeklyEligible = false
+    if weeklyBucketIdx ~= nil then
+        for i = 1, weeklyBucketIdx - 1 do
+            local b = order[i]
+            if b == "Main" or b == "Special" then
+                local rows = bucketTargets[b]
+                if type(rows) == "table" then
+                    local isExemptB = (b == "Main")
+                    for _, t in ipairs(rows) do
+                        local skippedB = skipMsJf
+                            and isExemptB
+                            and (t.statCode == "MS" or t.statCode == "JF")
+                            and not (concurrentMsJfBlocked and isExemptB)
+                        if t.eligible == true and not skippedB and (filterStat == nil or t.statCode == filterStat) then
+                            nonPeriodicBeforeWeeklyEligible = true
+                            break
+                        end
+                    end
+                end
+            end
+            if nonPeriodicBeforeWeeklyEligible then
+                break
+            end
+        end
+    end
+    local function isUrgentDaily(t)
+        if type(t) ~= "table" or t.questType ~= "Daily" then
+            return false
+        end
+        local etaSec = tonumber(t.etaSec) or math.huge
+        local resetSecNum = tonumber(t.resetSec) or 0
+        local resetSecLim = tonumber(t.resetSec) or math.huge
+        return etaSec <= (resetSecNum * 0.92) and resetSecLim <= (etaSec + 7200)
+    end
     local chosen = nil
     local chosenBucket = nil
     local chosenBucketIdx = nil
@@ -1412,8 +1453,11 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         end
         local isPeriodicBucket = (bucket == "Daily" or bucket == "Weekly")
         if evRoutingEnabled and isPeriodicBucket then
+            local evPool = (bucket == "Daily" and nonPeriodicBeforeWeeklyEligible)
+                and { "Daily" }
+                or { "Daily", "Weekly" }
             local evCandidates = {}
-            for _, pBucket in ipairs({ "Daily", "Weekly" }) do
+            for _, pBucket in ipairs(evPool) do
                 local pRows = bucketTargets[pBucket]
                 if type(pRows) == "table" then
                     for _, t in ipairs(pRows) do
@@ -1428,6 +1472,11 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
             end
             if #evCandidates > 0 then
                 table.sort(evCandidates, function(a, b)
+                    local ua = isUrgentDaily(a)
+                    local ub = isUrgentDaily(b)
+                    if ua ~= ub then
+                        return ua
+                    end
                     local eva = tonumber(a.evTokensPerHr) or 0
                     local evb = tonumber(b.evTokensPerHr) or 0
                     if eva ~= evb then

@@ -1637,6 +1637,35 @@ function State.getRankTokenPerMin()
     return 0
 end
 
+local function inferRepTierFromStatus()
+    local statusLow = string.lower(tostring(State.getStat("Status") or ""))
+    if statusLow == "" then
+        return 0
+    end
+    if string.find(statusLow, "legend", 1, true) then
+        return 5
+    elseif string.find(statusLow, "superhero", 1, true) then
+        return 4
+    elseif string.find(statusLow, "hero", 1, true) then
+        return 3
+    elseif string.find(statusLow, "guardian", 1, true) then
+        return 2
+    elseif string.find(statusLow, "protector", 1, true) then
+        return 1
+    elseif string.find(statusLow, "devilish", 1, true) then
+        return -5
+    elseif string.find(statusLow, "supervillain", 1, true) then
+        return -4
+    elseif string.find(statusLow, "villain", 1, true) then
+        return -3
+    elseif string.find(statusLow, "criminal", 1, true) then
+        return -2
+    elseif string.find(statusLow, "lawbreaker", 1, true) then
+        return -1
+    end
+    return 0
+end
+
 function State.getReputationBonusInfo()
     local rt = v138State.rankTokens
     if rt.loaded == true and (tonumber(rt.repTier) or 0) ~= 0 then
@@ -1655,6 +1684,7 @@ function State.getReputationBonusInfo()
             bonusPct = bonusPct,
         }
     end
+    local guiText = nil
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     local sg = pg and pg:FindFirstChild("ScreenGui")
     local mf = sg and sg:FindFirstChild("MenuFrame")
@@ -1662,10 +1692,28 @@ function State.getReputationBonusInfo()
     local card = inf and inf:FindFirstChild("RepBonus_Card")
     local txtLbl = card and card:FindFirstChild("RepBonus_Txt")
     if txtLbl and txtLbl:IsA("TextLabel") and type(txtLbl.Text) == "string" and #txtLbl.Text > 0 then
+        guiText = txtLbl.Text
+    end
+    local inferredTier = inferRepTierFromStatus()
+    if inferredTier ~= 0 then
+        local side = inferredTier > 0 and "Good" or "Bad"
+        local bonusPct = math.abs(inferredTier) * (inferredTier > 0 and 5 or 10)
+        local text = guiText or (inferredTier > 0
+            and string.format("+%d%% Tokens/min (Tier %d)", bonusPct, inferredTier)
+            or string.format("+%d%% PvP DMG/MaxHP/DEF (Tier %d)", bonusPct, math.abs(inferredTier)))
         return {
-            text = txtLbl.Text,
+            text = text,
+            source = "status_inferred",
+            side = side,
+            tier = inferredTier,
+            bonusPct = bonusPct,
+        }
+    end
+    if guiText ~= nil then
+        return {
+            text = guiText,
             source = "gui",
-            side = (string.find(string.lower(txtLbl.Text), "token", 1, true) ~= nil) and "Good" or "Bad",
+            side = (string.find(string.lower(guiText), "token", 1, true) ~= nil) and "Good" or "Bad",
             tier = 0,
             bonusPct = 0,
         }

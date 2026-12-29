@@ -199,12 +199,12 @@ function UpgradeService.getAllowedStats()
         if (not VALID_STAT_SET[primary]) and VALID_STAT_SET[longTerm] and syncLabel == "ROI" then
             syncLabel = "LongTerm->" .. longTerm
         end
-        if (trainReason == "zone_push" or trainReason == "breakpoint_push") and VALID_STAT_SET[primary] then
+        if (trainReason == "zone_push" or trainReason == "breakpoint_push" or trainReason == "breakpoint_snipe") and VALID_STAT_SET[primary] then
             local pushPrice = UpgradeService.getUpgradeInfo(primary)
             if pushPrice > 0 then
                 seen[primary] = true
                 table.insert(allowed, primary)
-                syncLabel = (trainReason == "breakpoint_push" and "Breakpoint->" or "ZonePush->") .. primary
+                syncLabel = ((trainReason == "breakpoint_push" or trainReason == "breakpoint_snipe") and "Breakpoint->" or "ZonePush->") .. primary
             end
         end
         local candidates = {}

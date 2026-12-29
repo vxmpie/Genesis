@@ -655,9 +655,12 @@ function TabCommand.resolveNextBestAction(snap)
         end
     end
     if Config.get("rep_hero_opportunist") == true then
-        local okG, gInfo = pcall(State.getGuardianInfo)
-        if okG and type(gInfo) == "table" and gInfo.powerSenseUnlocked == true then
-            return "Hero Opp Ready", "Watch villains (+5%/t)", "info"
+        local okR, repSvc = pcall(require, "services/rep_service")
+        if okR and type(repSvc) == "table" and type(repSvc.getHeroOppStatus) == "function" then
+            local okSt, st = pcall(repSvc.getHeroOppStatus)
+            if okSt and type(st) == "table" and st.state == "ARMED" then
+                return "Hero Opp Ready", "Watch villains (+5%/t)", "info"
+            end
         end
     end
     if type(s.goalLabel) == "string"
