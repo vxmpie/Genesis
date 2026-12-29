@@ -6,6 +6,7 @@ local Watcher = require("watcher")
 local QuestService = require("services/quest_service")
 local TrainService = require("services/train_service")
 local Theme = require("ui/theme")
+local Telemetry = require("ui/telemetry")
 
 -- --- Module ---
 local TabTraining = {}
@@ -414,11 +415,190 @@ local function buildWeightsChainsSubTab(ctx, box)
     end
 end
 
+-- --- Flight Deck Helpers ---
+local function syncToggleKey(hub, key, val)
+    local flag = val == true
+    Config.set(key, flag)
+    local tog = hub and hub.Toggles and hub.Toggles[key]
+    if tog and type(tog.SetValue) == "function" then
+        pcall(tog.SetValue, tog, flag)
+    end
+end
+
+local function updateTrainingHero(ctx)
+    if not ctx or not ctx.trainHeroCard then
+        return
+    end
+    local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+    local shortZone = Telemetry.shortenZoneLabel(State.currentZone)
+    local liveSec = tonumber(State.getRollingRatePerSec(stat)) or 0
+    local rateHr = (Theme.isFiniteNum(liveSec) and liveSec > 0) and (liveSec * 3600) or 0
+    local rawHp = tonumber(State.getHpPercent())
+    local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+    local hpCol = hpPct >= 60 and Theme.GREEN or (hpPct >= 30 and Theme.GOLD or Theme.RED)
+
+    local tag, stState, accent = "IDLE", "idle", "muted"
+    if State.isDumbbellMobSync == true then
+        tag, stState, accent = "SYNC", "blitz", "blitz"
+    elseif Config.get("tr_enabled") == true then
+        local btMode = tostring(Config.get("tr_bt_mode") or "")
+        if stat == "BT" and string.find(btMode, "Death", 1, true) then
+            tag, stState, accent = "DEATH-TRAIN", "gold", "gold"
+        else
+            tag, stState, accent = "ACTIVE", "active", "active"
+        end
+    end
+    local metrics = string.format(
+        "Zone: %s | Rate: +%s/hr\n<font color=\"%s\">HP %d%%</font> | Mode: %s",
+        Theme.escapeRichText(shortZone),
+        State.formatNumber(rateHr),
+        hpCol,
+        hpPct,
+        Theme.escapeRichText(tostring(Config.get("tr_mode") or "Quest Priority Auto"))
+    )
+    pcall(function()
+        ctx.trainHeroCard:setTitle("Training " .. stat)
+        ctx.trainHeroCard:setStatus(tag, stState)
+        ctx.trainHeroCard:setAccent(accent)
+        ctx.trainHeroCard:setMetrics(metrics)
+    end)
+end
+
+local function updateTrainingGoalBar(ctx)
+    if not ctx or not ctx.trainGoalBar then
+        return
+    end
+    local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+    local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
+    local okEta, eta = false, nil
+    if okZp and type(zpEta) == "table" then
+        okEta, eta = true, zpEta
+    else
+        okEta, eta = pcall(QuestService.getActiveTrainingEta, stat)
+    end
+    if okEta and type(eta) == "table" and (tonumber(eta.req) or 0) > 0 then
+        local pct = math.clamp(((tonumber(eta.current) or 0) / tonumber(eta.req)) * 100, 0, 100)
+        local lbl = tostring(eta.questLabel or ("Goal " .. stat))
+        local valTxt = string.format("%.1f%% | ETA %s", pct, tostring(eta.etaShortText or eta.etaText or "?"))
+        pcall(ctx.trainGoalBar.setProgress, ctx.trainGoalBar, pct, lbl, valTxt, "gold")
+        return
+    end
+    local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
+    if okBp and type(bp) == "table" and (tonumber(bp.req) or 0) > 0 then
+        local pct = math.clamp(tonumber(bp.progressPct) or 0, 0, 100)
+        local liveSec = tonumber(State.getRollingRatePerSec(stat)) or 0
+        local rem = math.max(0, (tonumber(bp.req) or 0) - (tonumber(bp.current) or 0))
+        local etaTxt = (Theme.isFiniteNum(liveSec) and liveSec > 0) and State.formatDuration(rem / liveSec) or ("Need " .. State.formatNumber(rem))
+        pcall(ctx.trainGoalBar.setProgress, ctx.trainGoalBar, pct, "Next BP: " .. tostring(bp.label or stat), string.format("%.1f%% | %s", pct, etaTxt), "blitz")
+    else
+        pcall(ctx.trainGoalBar.setProgress, ctx.trainGoalBar, 100, "Training " .. stat, "Max Tier", "active")
+    end
+end
+
+local function updateTrainingChips(ctx)
+    if not ctx or not ctx.trainStatusChips or type(ctx.trainStatusChips.setChips) ~= "function" then
+        return
+    end
+    local hub = ctx.hub
+    local function makeChip(label, key, onText, offText, onCol, extraKey)
+        local isOn = Config.get(key) == true
+        return {
+            label = label,
+            value = isOn and onText or offText,
+            color = isOn and (onCol or "active") or "muted",
+            onTap = function()
+                local nextVal = not (Config.get(key) == true)
+                syncToggleKey(hub, key, nextVal)
+                if extraKey then
+                    local extTog = hub and hub.Toggles and hub.Toggles[extraKey]
+                    if extTog and type(extTog.SetValue) == "function" then
+                        pcall(extTog.SetValue, extTog, nextVal)
+                    end
+                end
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Training", label .. ": " .. (nextVal and onText or offText), 2, "zap")
+                end
+            end,
+        }
+    end
+    pcall(ctx.trainStatusChips.setChips, ctx.trainStatusChips, {
+        makeChip("TRAIN", "tr_enabled", "ON", "OFF", "active", "dash_tr_enabled"),
+        makeChip("DB+MOB", "tr_dumbbell_farm_mobs", "ON", "OFF", "blitz"),
+        makeChip("CHAIN", "tr_auto_chain", "ON", "OFF", "gold"),
+        makeChip("WEIGHT", "tr_auto_weight", "ON", "OFF", "info"),
+        makeChip("BT-RET", "tr_bt_hp_retreat", "ON", "OFF", "active"),
+        makeChip("X2-PIV", "tr_weekend_x2_pivot", "ON", "OFF", "gold"),
+    })
+end
+
+local function updateTrainingBreakpointTable(ctx)
+    if not ctx or not ctx.trainBpTable or type(ctx.trainBpTable.setRows) ~= "function" then
+        return
+    end
+    local hub = ctx.hub
+    local ok, rows = pcall(Telemetry.getBreakpointLadderRows, State.activeTrainStat)
+    if not ok or type(rows) ~= "table" then
+        return
+    end
+    for _, r in ipairs(rows) do
+        local statCode = tostring(r.code or r.left or "")
+        if statCode == "FS" or statCode == "BT" or statCode == "PP" then
+            r.onTap = function()
+                Config.set("tr_stat", statCode)
+                local dd = hub and hub.Options and hub.Options.tr_stat
+                if dd and type(dd.SetValue) == "function" then
+                    pcall(dd.SetValue, dd, statCode)
+                end
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Training", "Training Target: " .. statCode .. " (used in Single Stat mode)", 2, "zap")
+                end
+            end
+        end
+    end
+    pcall(ctx.trainBpTable.setRows, ctx.trainBpTable, rows)
+end
+
+local function buildTrainingDecks(ctx, tab)
+    local hub = ctx.hub
+    local deckLeft = hub:addLeftGroupbox(tab, "Training Flight Deck", "activity")
+    ctx.trainHeroCard = hub:addHeroCard(deckLeft, {
+        title = "Training",
+        statusTag = "IDLE",
+        statusState = "idle",
+        accent = "muted",
+        metrics = "Zone: None | Rate: +0/hr",
+    })
+    ctx.trainGoalBar = hub:addProgressBar(deckLeft, {
+        label = "Active Goal",
+        valueText = "0%",
+        progress = 0,
+        state = "gold",
+    })
+    ctx.trainStatusChips = hub:addStatusChips(deckLeft, { maxChips = 6, columns = 3, chipHeight = 24 })
+    updateTrainingHero(ctx)
+    updateTrainingGoalBar(ctx)
+    updateTrainingChips(ctx)
+
+    local deckRight = hub:addRightGroupbox(tab, "Breakpoint & Ladder Deck", "trending-up")
+    ctx.trainKpiGrid = hub:addKpiGrid(deckRight, {})
+    local okKpi, cells = pcall(Telemetry.getTrainingKpiCells)
+    if okKpi and type(cells) == "table" then
+        pcall(ctx.trainKpiGrid.setCells, ctx.trainKpiGrid, cells)
+    end
+    hub:addSectionHeader(deckRight, "NEXT BREAKPOINTS (TAP STAT)")
+    ctx.trainBpTable = hub:addMetricTable(deckRight, { maxRows = 3, rowHeight = 28, showBars = true })
+    updateTrainingBreakpointTable(ctx)
+end
+
 -- --- Public API ---
 function TabTraining.build(ctx)
     local hub = ctx.hub
     local tab = hub:addTab("Training", "zap")
     ctx.trainingTab = tab
+
+    Theme.safeSection(hub, Watcher, "Training/FlightDeck", function()
+        buildTrainingDecks(ctx, tab)
+    end)
 
     local leftTabbox = hub:addLeftTabbox(tab, "Training")
     local pilotBox = (leftTabbox and leftTabbox:AddTab("Pilot")) or hub:addLeftGroupbox(tab, "Pilot", "zap")
@@ -452,6 +632,17 @@ function TabTraining.refresh(ctx, now, lastRefreshAt)
         return
     end
     lastRefreshAt["trainTier2"] = now
+
+    updateTrainingHero(ctx)
+    updateTrainingGoalBar(ctx)
+    updateTrainingChips(ctx)
+    if ctx.trainKpiGrid and type(ctx.trainKpiGrid.setCells) == "function" then
+        local okKpi, cells = pcall(Telemetry.getTrainingKpiCells)
+        if okKpi and type(cells) == "table" then
+            pcall(ctx.trainKpiGrid.setCells, ctx.trainKpiGrid, cells)
+        end
+    end
+    updateTrainingBreakpointTable(ctx)
 
     if ctx.trainEtaLabel and Theme.isLabelVisible(ctx.trainEtaLabel) then
         local ok, txt = pcall(TabTraining.formatQuestEtaLine)

@@ -12,6 +12,7 @@ local QuestService = require("services/quest_service")
 local RadarService = require("services/radar_service")
 local TrainService = require("services/train_service")
 local Theme = require("ui/theme")
+local Telemetry = require("ui/telemetry")
 
 -- --- Module ---
 local TabSurvival = {}
@@ -40,8 +41,7 @@ local function buildStealthBootSubTab(ctx, box)
         end
     end)
     Theme.addToggle(box, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
-    Theme.addToggle(box, "surv_native_skill_tp", "Native Skill_Teleport Movement", "Route mid/long travel through SPTS Skill_Teleport remote when ready, with CFrame fallback")
-    box:AddDropdown("surv_travel_mode", {
+    local travelModeDd = box:AddDropdown("surv_travel_mode", {
         Values = { "Ghost-Step (Safe)", "Instant (Fast)" },
         Default = Config.get("surv_travel_mode") or "Ghost-Step (Safe)",
         Text = "Travel Mode",
@@ -50,8 +50,11 @@ local function buildStealthBootSubTab(ctx, box)
             Config.set("surv_travel_mode", tostring(val))
         end,
     })
-    Theme.addToggle(box, "surv_ghost_temp_unequip_weight", "Ghost Unequip Weight", "Temporarily unequip leg weights during Ghost-Step travel")
-    Theme.addToggle(box, "surv_ghost_fly_glide", "Ghost Fly Glide", "Use fly glide on eligible mid-range Ghost-Step legs")
+    local ghostDep = hub:addDependencyBox(box)
+    Theme.addToggle(ghostDep, "surv_native_skill_tp", "Native Skill_Teleport Movement", "Route mid/long travel through SPTS Skill_Teleport remote when ready, with CFrame fallback")
+    Theme.addToggle(ghostDep, "surv_ghost_temp_unequip_weight", "Ghost Unequip Weight", "Temporarily unequip leg weights during Ghost-Step travel")
+    Theme.addToggle(ghostDep, "surv_ghost_fly_glide", "Ghost Fly Glide", "Use fly glide on eligible mid-range Ghost-Step legs")
+    Theme.bindDependency(hub, ghostDep, { { travelModeDd or "surv_travel_mode", "Ghost-Step (Safe)" } })
     Theme.addToggle(box, "surv_auto_guard_squad", "Auto-Guard Squadmate (Mission 2)", "Automatically guard a nearby squadmate to advance Guardian Mission 2")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
 
@@ -133,13 +136,15 @@ local function buildProximitySubTab(ctx, box)
                 Config.set(proxProf.prefix .. "action", tostring(val))
             end,
         })
-        Theme.addToggle(pDep, proxProf.prefix .. "allow_friends", "Allow Friends Nearby", "Ignore Roblox friends inside radius")
-        Theme.addToggle(pDep, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
-        Theme.addToggle(pDep, proxProf.prefix .. "smart_only", "Smart Only (>=50% MaxHP or TP)", "Ignore players under 50% of your MaxHP or Total Power; always react to BlackList/Enemy/Revenge")
         if proxProf.prefix == "surv_prox_farm_" then
             Theme.addToggle(pDep, "surv_prox_farm_zone_sidestep", "Sidestep Occupied Zone (45s)", "Skip to another safe mob zone for 45s before hopping when non-hostile player enters radius")
         end
         Theme.bindDependency(hub, pDep, { { pTog or (proxProf.prefix .. "enabled"), true } })
+        local pExpertDep = hub:addDependencyBox(box)
+        Theme.addToggle(pExpertDep, proxProf.prefix .. "allow_friends", "Allow Friends Nearby", "Ignore Roblox friends inside radius")
+        Theme.addToggle(pExpertDep, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
+        Theme.addToggle(pExpertDep, proxProf.prefix .. "smart_only", "Smart Only (>=50% MaxHP or TP)", "Ignore players under 50% of your MaxHP or Total Power; always react to BlackList/Enemy/Revenge")
+        Theme.bindDependency(hub, pExpertDep, { { pTog or (proxProf.prefix .. "enabled"), true }, { "ui_expert_mode", true } })
     end
 end
 
@@ -647,6 +652,11 @@ local function buildKillLogSquadSubTab(ctx, box)
         Text = KillLogService.getSummaryText(),
         DoesWrap = true,
     }))
+    ctx.survDefeatTable = hub:addMetricTable(box, { maxRows = 4, rowHeight = 24, showBars = false })
+    local okDef, defRows = pcall(Telemetry.getRecentDefeatRows, 4)
+    if okDef and type(defRows) == "table" then
+        pcall(ctx.survDefeatTable.setRows, ctx.survDefeatTable, defRows)
+    end
     Theme.addToggle(box, "squad_prevent_ally_dmg", "Prevent Damage to Ally Squads", "Keep game AllyFriendlyFire setting enabled")
     Theme.addToggle(box, "squad_hide_online", "Hide Squad Online", "Hide your online status from squad members (opt-in)", function(val)
         KillLogService.setSquadPrivacy("HideSquadOnline", val)
@@ -760,6 +770,58 @@ local function buildQuickTravelSubTab(ctx, box)
         return opts
     end
 
+    local function warpBestTrainingArea(statKey)
+        local areas = Registry.getTrainingAreas(statKey) or {}
+        local bestArea = nil
+        local bestGive = -1
+        for _, area in ipairs(areas) do
+            if type(area) == "table" and area.part then
+                local canUse = true
+                if type(Registry.canUseTrainingArea) == "function" then
+                    local okU, resU = pcall(Registry.canUseTrainingArea, area)
+                    canUse = okU and resU == true
+                end
+                local give = tonumber(area.give) or 0
+                if canUse and give >= bestGive then
+                    bestGive = give
+                    bestArea = area
+                end
+            end
+        end
+        if not bestArea then
+            hub:notify("Quick Travel", "No usable " .. statKey .. " area found", 2, "alert-triangle")
+            return
+        end
+        local cf, useSky = Registry.computeSafeStandCFrame(bestArea.part, statKey)
+        local okTp = cf and Movement.tpTo(cf, { skyPlatform = useSky }) ~= false
+        hub:notify("Quick Travel", okTp and ("Warped to Top " .. statKey) or ("Failed Top " .. statKey), 2, okTp and "compass" or "alert-triangle")
+    end
+
+    hub:addSectionHeader(box, "QUICK TRAVEL")
+    ctx.survTravelGrid = hub:addPresetGrid(box, {
+        { id = "safezone", label = "SafeZone", accent = "active", onClick = function()
+            local okTp = Movement.tpToSafeZone() ~= false
+            hub:notify("Quick Travel", okTp and "Warped to SafeZone" or "SafeZone warp failed", 2, okTp and "compass" or "alert-triangle")
+        end },
+        { id = "sky_perch", label = "Sky Perch", accent = "info", onClick = function()
+            local okTp = Movement.tpToSkyPerch() ~= false
+            hub:notify("Quick Travel", okTp and "Warped to Sky Perch" or "Sky Perch warp failed", 2, okTp and "compass" or "alert-triangle")
+        end },
+        { id = "outside_sz", label = "Outside SZ", accent = "gold", onClick = function()
+            local okTp = Movement.tpToOutsideSafeZone() ~= false
+            hub:notify("Quick Travel", okTp and "Warped Outside SafeZone" or "Outside SZ warp failed", 2, okTp and "compass" or "alert-triangle")
+        end },
+        { id = "top_fs", label = "Top FS", accent = "danger", onClick = function()
+            warpBestTrainingArea("FS")
+        end },
+        { id = "top_bt", label = "Top BT", accent = "gold", onClick = function()
+            warpBestTrainingArea("BT")
+        end },
+        { id = "top_pp", label = "Top PP", accent = "blitz", onClick = function()
+            warpBestTrainingArea("PP")
+        end },
+    }, { columns = 3 })
+
     local tpOpts = buildTpOptions()
     local selectedTp = tpOpts[1]
     local tpDd = box:AddDropdown("quick_tp_dd", {
@@ -822,11 +884,62 @@ local function buildQuickTravelSubTab(ctx, box)
     })
 end
 
+-- --- Defense Deck Helpers ---
+local function updateSurvivalChips(ctx)
+    if not ctx or not ctx.survStatusChips or type(ctx.survStatusChips.setChips) ~= "function" then
+        return
+    end
+    local hub = ctx.hub
+    local function makeChip(label, key, onCol)
+        local isOn = Config.get(key) == true
+        return {
+            label = label,
+            value = isOn and "ON" or "OFF",
+            color = isOn and (onCol or "active") or "muted",
+            onTap = function()
+                local nextVal = not (Config.get(key) == true)
+                Config.set(key, nextVal)
+                local tog = hub and hub.Toggles and hub.Toggles[key]
+                if tog and type(tog.SetValue) == "function" then
+                    pcall(tog.SetValue, tog, nextVal)
+                end
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Survival", label .. ": " .. (nextVal and "ON" or "OFF"), 2, "shield")
+                end
+            end,
+        }
+    end
+    pcall(ctx.survStatusChips.setChips, ctx.survStatusChips, {
+        makeChip("INVIS", "surv_auto_invis", "active"),
+        makeChip("AURA", "surv_auto_conceal_aura", "active"),
+        makeChip("UI-DODGE", "surv_ui_dodge", "blitz"),
+        makeChip("PROX-TR", "surv_prox_train_enabled", "gold"),
+        makeChip("PROX-FM", "surv_prox_farm_enabled", "gold"),
+        makeChip("ADMIN", "surv_admin_guard", "danger"),
+    })
+end
+
+local function buildDefenseDeck(ctx, tab)
+    local hub = ctx.hub
+    local deckBox = hub:addLeftGroupbox(tab, "Defense Telemetry Deck", "shield")
+    ctx.survKpiGrid = hub:addKpiGrid(deckBox, {})
+    local okKpi, cells = pcall(Telemetry.getSurvivalKpiCells)
+    if okKpi and type(cells) == "table" then
+        pcall(ctx.survKpiGrid.setCells, ctx.survKpiGrid, cells)
+    end
+    ctx.survStatusChips = hub:addStatusChips(deckBox, { maxChips = 6, columns = 3, chipHeight = 24 })
+    updateSurvivalChips(ctx)
+end
+
 -- --- Public API ---
 function TabSurvival.build(ctx)
     local hub = ctx.hub
     local tab = hub:addTab("Survival", "shield-alert")
     ctx.survivalTab = tab
+
+    Theme.safeSection(hub, Watcher, "Survival/DefenseDeck", function()
+        buildDefenseDeck(ctx, tab)
+    end)
 
     local leftTabbox = hub:addLeftTabbox(tab, "Protection")
     local stealthBox = (leftTabbox and leftTabbox:AddTab("Stealth")) or hub:addLeftGroupbox(tab, "Stealth", "shield")
@@ -867,6 +980,19 @@ end
 function TabSurvival.refresh(ctx, now, lastRefreshAt)
     if (now - (lastRefreshAt["survTier2"] or 0)) >= 2.0 then
         lastRefreshAt["survTier2"] = now
+        if ctx.survKpiGrid and type(ctx.survKpiGrid.setCells) == "function" then
+            local okKpi, cells = pcall(Telemetry.getSurvivalKpiCells)
+            if okKpi and type(cells) == "table" then
+                pcall(ctx.survKpiGrid.setCells, ctx.survKpiGrid, cells)
+            end
+        end
+        updateSurvivalChips(ctx)
+        if ctx.survDefeatTable and type(ctx.survDefeatTable.setRows) == "function" then
+            local okDef, defRows = pcall(Telemetry.getRecentDefeatRows, 4)
+            if okDef and type(defRows) == "table" then
+                pcall(ctx.survDefeatTable.setRows, ctx.survDefeatTable, defRows)
+            end
+        end
         if ctx.selectedRadarPlayer and not ctx.selectedRadarPlayer.Parent and type(ctx.refreshRadarPlayers) == "function" then
             pcall(ctx.refreshRadarPlayers, false, false)
         elseif ctx.radarHeroCard

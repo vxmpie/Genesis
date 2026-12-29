@@ -7,6 +7,7 @@ local CombatService = require("services/combat_service")
 local QuestService = require("services/quest_service")
 local RepService = require("services/rep_service")
 local Theme = require("ui/theme")
+local Telemetry = require("ui/telemetry")
 
 -- --- Module ---
 local TabCombat = {}
@@ -85,12 +86,15 @@ local function buildMobBlitzSubTab(ctx, box)
 
     local blitzDep = hub:addDependencyBox(box)
     Theme.addToggle(blitzDep, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
-    Theme.addToggle(blitzDep, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
     Theme.addToggle(blitzDep, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "35% Relative Yield Floor + Marginal-Yield Optimizer (>2% net cycle shards/s gain)")
-    Theme.addToggle(blitzDep, "cb_blitz_dual_perch", "Dual-Zone Sniper Perch", "Anchor on higher-yield primary zone or midpoint perch to snipe paired zones <= 260 studs without warping")
-    Theme.addToggle(blitzDep, "cb_blitz_sniper_weave", "Weave Sniper Zones in Blitz (Risky)", "Opt-in: weave unsafe Glass-Cannon Sniper zones (Zone 10 Overlord) into Shard Blitz (OFF = 100% Safe Zones only)")
-    Theme.addToggle(blitzDep, "cb_blitz_idle_bt_dip", "Blitz Idle BT+FS Dip", "Opt-in: dip into best 0-damage BT area during long Shard Blitz idle gaps (OFF by default for max Shards/hr and minimal map warping)")
     Theme.bindDependency(hub, blitzDep, { { zModeDd or "cb_zone_mode", "Shard Blitz (All Safe)" } })
+
+    local blitzExpertDep = hub:addDependencyBox(box)
+    Theme.addToggle(blitzExpertDep, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
+    Theme.addToggle(blitzExpertDep, "cb_blitz_dual_perch", "Dual-Zone Sniper Perch", "Anchor on higher-yield primary zone or midpoint perch to snipe paired zones <= 260 studs without warping")
+    Theme.addToggle(blitzExpertDep, "cb_blitz_sniper_weave", "Weave Sniper Zones in Blitz (Risky)", "Opt-in: weave unsafe Glass-Cannon Sniper zones (Zone 10 Overlord) into Shard Blitz (OFF = 100% Safe Zones only)")
+    Theme.addToggle(blitzExpertDep, "cb_blitz_idle_bt_dip", "Blitz Idle BT+FS Dip", "Opt-in: dip into best 0-damage BT area during long Shard Blitz idle gaps (OFF by default for max Shards/hr and minimal map warping)")
+    Theme.bindDependency(hub, blitzExpertDep, { { zModeDd or "cb_zone_mode", "Shard Blitz (All Safe)" }, { "ui_expert_mode", true } })
 
     local autoSafeDep = hub:addDependencyBox(box)
     Theme.addToggle(autoSafeDep, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones when primary zone is empty and snap back on respawn")
@@ -264,11 +268,13 @@ local function buildStanceSkillsSubTab(ctx, box)
     })
     Theme.bindDependency(hub, manualSkillDep, { { skillModeDd or "cb_skill_mode", "Manual" } })
 
-    Theme.addToggle(box, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
     Theme.addToggle(box, "cb_use_killing_intent", "Auto Killing Intent (PvE)", "Disables Invisibility while active; defeats monsters within 30 studs when PP > 1,000x zone PP (auto-suppresses when a Stealth visual witness is within radius)")
     Theme.addToggle(box, "cb_auto_max_skill_lvl", "Auto Max Skill LVL", "Automatically level up BulletPunch (10), SpherePunch (21), and SoulAttack (20) to max unlocked tier if you own Skill LVL Selector pass")
     Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
-    Theme.addToggle(box, "cb_predictive_combat", "Predictive Combat (0.65s Soft-Dead)", "Parallel cooldown target splitting with 0.65s Soft-Dead Lock on guaranteed 1-shot casts")
+    local skillExpertDep = hub:addDependencyBox(box)
+    Theme.addToggle(skillExpertDep, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+    Theme.addToggle(skillExpertDep, "cb_predictive_combat", "Predictive Combat (0.65s Soft-Dead)", "Parallel cooldown target splitting with 0.65s Soft-Dead Lock on guaranteed 1-shot casts")
+    Theme.bindDependency(hub, skillExpertDep, { { "ui_expert_mode", true } })
 
     local modeLookup = {}
     local function buildSpecialModeOpts()
@@ -393,6 +399,145 @@ local function buildSafetySubTab(ctx, box)
     Theme.bindDependency(hub, hpRetreatDep, { { hpRetreatTog or "cb_hp_retreat_enabled", true } })
 end
 
+-- --- Tactical Deck Helpers ---
+local function updateCombatHero(ctx)
+    if not ctx or not ctx.combatHeroCard then
+        return
+    end
+    local mode = tostring(Config.get("cb_zone_mode") or "Auto Best Safe")
+    local title = "Combat Standby"
+    local tag, stState, accent = "IDLE", "idle", "muted"
+    if State.isDumbbellMobSync == true then
+        title, tag, stState, accent = "Dumbbell + Blitz", "SYNC", "blitz", "blitz"
+    elseif Config.get("cb_hunt_index_enabled") == true then
+        title, tag, stState, accent = "Hunt Index Pilot", "INDEX", "gold", "gold"
+    elseif Config.get("cb_enabled") == true then
+        if string.find(mode, "Blitz", 1, true) then
+            title, tag, stState, accent = "Shard Blitz", "BLITZ", "blitz", "blitz"
+        else
+            title, tag, stState, accent = "Auto Mob Farm", "ACTIVE", "active", "active"
+        end
+    end
+    local gains = State.getSessionGains() or {}
+    local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
+    local killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
+    local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
+    local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
+    local rawHp = tonumber(State.getHpPercent())
+    local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+    local hpCol = hpPct >= 60 and Theme.GREEN or (hpPct >= 30 and Theme.GOLD or Theme.RED)
+    local shortZone = Telemetry.shortenZoneLabel(State.currentZone)
+    local metrics = string.format(
+        "Zone: %s | Stance: %s\n%s K/hr | +%s Shd/hr | <font color=\"%s\">HP %d%%</font>",
+        Theme.escapeRichText(shortZone),
+        Theme.escapeRichText(tostring(Config.get("cb_position_mode") or "Auto Smart")),
+        State.formatNumber(killHr),
+        State.formatNumber(shardHr),
+        hpCol,
+        hpPct
+    )
+    pcall(function()
+        ctx.combatHeroCard:setTitle(title)
+        ctx.combatHeroCard:setStatus(tag, stState)
+        ctx.combatHeroCard:setAccent(accent)
+        ctx.combatHeroCard:setMetrics(metrics)
+    end)
+end
+
+local function updateCombatChips(ctx)
+    if not ctx or not ctx.combatStatusChips or type(ctx.combatStatusChips.setChips) ~= "function" then
+        return
+    end
+    local hub = ctx.hub
+    local function makeChip(label, key, onCol, extraKey)
+        local isOn = Config.get(key) == true
+        return {
+            label = label,
+            value = isOn and "ON" or "OFF",
+            color = isOn and (onCol or "active") or "muted",
+            onTap = function()
+                local nextVal = not (Config.get(key) == true)
+                Config.set(key, nextVal)
+                local tog = hub and hub.Toggles and hub.Toggles[key]
+                if tog and type(tog.SetValue) == "function" then
+                    pcall(tog.SetValue, tog, nextVal)
+                end
+                if extraKey then
+                    local extTog = hub and hub.Toggles and hub.Toggles[extraKey]
+                    if extTog and type(extTog.SetValue) == "function" then
+                        pcall(extTog.SetValue, extTog, nextVal)
+                    end
+                end
+                if hub and type(hub.notify) == "function" then
+                    hub:notify("Combat", label .. ": " .. (nextVal and "ON" or "OFF"), 2, "swords")
+                end
+            end,
+        }
+    end
+    pcall(ctx.combatStatusChips.setChips, ctx.combatStatusChips, {
+        makeChip("MOB", "cb_enabled", "blitz", "dash_cb_enabled"),
+        makeChip("INDEX", "cb_hunt_index_enabled", "gold"),
+        makeChip("STEALTH", "cb_stealth_mode", "active"),
+        makeChip("DODGE", "cb_mob_auto_dodge", "active"),
+        makeChip("DUMBBELL", "cb_hold_dumbbell", "info"),
+        makeChip("KI", "cb_use_killing_intent", "danger"),
+    })
+end
+
+local function updateCombatRadarTable(ctx)
+    if not ctx or not ctx.combatDashTable or type(ctx.combatDashTable.setRows) ~= "function" then
+        return
+    end
+    local activeId = (ctx.combatDashTabs and type(ctx.combatDashTabs.getActive) == "function" and ctx.combatDashTabs:getActive())
+        or ctx.combatDashTabId
+        or "YIELD"
+    local ok, rows
+    if activeId == "ZONES" then
+        ok, rows = pcall(Telemetry.getZoneSafetyRows, 6)
+    else
+        ok, rows = pcall(Telemetry.getBlitzYieldRows, 6)
+    end
+    if ok and type(rows) == "table" then
+        pcall(ctx.combatDashTable.setRows, ctx.combatDashTable, rows)
+    end
+end
+
+local function buildCombatDecks(ctx, tab)
+    local hub = ctx.hub
+    local deckLeft = hub:addLeftGroupbox(tab, "Combat Tactical Deck", "swords")
+    ctx.combatHeroCard = hub:addHeroCard(deckLeft, {
+        title = "Combat Standby",
+        statusTag = "IDLE",
+        statusState = "idle",
+        accent = "muted",
+        metrics = "Zone: None | 0 K/hr",
+    })
+    ctx.combatKpiGrid = hub:addKpiGrid(deckLeft, {})
+    local okKpi, cells = pcall(Telemetry.getCombatKpiCells)
+    if okKpi and type(cells) == "table" then
+        pcall(ctx.combatKpiGrid.setCells, ctx.combatKpiGrid, cells)
+    end
+    ctx.combatStatusChips = hub:addStatusChips(deckLeft, { maxChips = 6, columns = 3, chipHeight = 24 })
+    updateCombatHero(ctx)
+    updateCombatChips(ctx)
+
+    local deckRight = hub:addRightGroupbox(tab, "Tactical Yield & Safety Radar", "radar")
+    ctx.combatDashTabId = "YIELD"
+    ctx.combatDashTabs = hub:addSegmentedTabs(deckRight, {
+        { id = "YIELD", label = "YIELD" },
+        { id = "ZONES", label = "ZONES" },
+    }, {
+        height = 24,
+        activeId = "YIELD",
+        onSelect = function(segId)
+            ctx.combatDashTabId = segId
+            updateCombatRadarTable(ctx)
+        end,
+    })
+    ctx.combatDashTable = hub:addMetricTable(deckRight, { maxRows = 6, rowHeight = 26, showBars = true })
+    updateCombatRadarTable(ctx)
+end
+
 -- --- Public API ---
 function TabCombat.build(ctx)
     local hub = ctx.hub
@@ -402,6 +547,10 @@ function TabCombat.build(ctx)
     local function safeSection(name, fn)
         Theme.safeSection(hub, Watcher, "Combat/" .. tostring(name), fn)
     end
+
+    safeSection("TacticalDeck", function()
+        buildCombatDecks(ctx, tab)
+    end)
 
     local leftTabbox = hub:addLeftTabbox(tab, "Targets")
     local mobBox = (leftTabbox and leftTabbox:AddTab("Mobs")) or hub:addLeftGroupbox(tab, "Mobs", "crosshair")
@@ -441,6 +590,16 @@ function TabCombat.refresh(ctx, now, lastRefreshAt)
         return
     end
     lastRefreshAt["combatTier2"] = now
+
+    updateCombatHero(ctx)
+    updateCombatChips(ctx)
+    if ctx.combatKpiGrid and type(ctx.combatKpiGrid.setCells) == "function" then
+        local okKpi, cells = pcall(Telemetry.getCombatKpiCells)
+        if okKpi and type(cells) == "table" then
+            pcall(ctx.combatKpiGrid.setCells, ctx.combatKpiGrid, cells)
+        end
+    end
+    updateCombatRadarTable(ctx)
 
     if ctx.repLabel and Theme.isLabelVisible(ctx.repLabel) then
         local ok, txt = pcall(RepService.getTelemetryText)

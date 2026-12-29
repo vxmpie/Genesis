@@ -10,6 +10,7 @@ local QuestService = require("services/quest_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local Theme = require("ui/theme")
+local Telemetry = require("ui/telemetry")
 
 -- --- Module ---
 local TabProgression = {}
@@ -295,12 +296,14 @@ local function buildQuestsSubTab(ctx, box)
     }))
     hub:addSectionHeader(box, "AUTO CLAIMS")
     Theme.addToggle(box, "q_auto_main", "Auto Claim Main Quest", "Automatically turn in Sath Main Quest when every requirement is met")
-    Theme.addToggle(box, "q_auto_tutorial", "Auto Complete Tutorial", "Complete safe unfinished TutorialRemote steps every 15s")
     Theme.addToggle(box, "q_auto_daily", "Auto Claim Daily Quests", "Claim completed Daily Quests automatically")
     Theme.addToggle(box, "q_auto_weekly", "Auto Claim Weekly Quests", "Claim completed Weekly Quests automatically")
     Theme.addToggle(box, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
     Theme.addToggle(box, "q_auto_index", "Auto Claim Index Sets", "Claim completed 5-piece Hunt Index set rewards")
     Theme.addToggle(box, "q_auto_token_gift", "Auto Claim 4x Token Gift (v1.38)", "Automatically claim pending v1.38 4x Token Gift rewards")
+    local tutExpertDep = hub:addDependencyBox(box)
+    Theme.addToggle(tutExpertDep, "q_auto_tutorial", "Auto Complete Tutorial", "Complete safe unfinished TutorialRemote steps every 15s")
+    Theme.bindDependency(hub, tutExpertDep, { { "ui_expert_mode", true } })
 
     hub:addSectionHeader(box, "MANUAL ACTIONS")
     hub:addPairedButtons(box, {
@@ -342,6 +345,11 @@ local function buildPrioritySubTab(ctx, box)
         Text = TabProgression.formatQuestPriorityRichText(),
         DoesWrap = true,
     }))
+    ctx.progPeriodicTable = hub:addMetricTable(box, { maxRows = 6, rowHeight = 26, showBars = true })
+    local okPer, perRows = pcall(Telemetry.getPeriodicQuestRows, 6)
+    if okPer and type(perRows) == "table" then
+        pcall(ctx.progPeriodicTable.setRows, ctx.progPeriodicTable, perRows)
+    end
     local choices = { "Daily", "Main", "Weekly", "Special", "None" }
     for idx = 1, 4 do
         local key = "q_priority_" .. tostring(idx)
@@ -566,6 +574,28 @@ local function buildMultipliersSubTab(ctx, box)
     })
     Theme.bindDependency(hub, upExpertDep, { { "ui_expert_mode", true } })
 
+    hub:addSectionHeader(box, "MULTIPLIER MATRIX (TAP TO BUY)")
+    ctx.progMultiTable = hub:addMetricTable(box, { maxRows = 5, rowHeight = 26, showBars = true })
+    local okMult, multRows = pcall(Telemetry.getMultiplierMatrixRows)
+    if okMult and type(multRows) == "table" then
+        for _, r in ipairs(multRows) do
+            local statCode = tostring(r.code or r.left or "")
+            if statCode ~= "" then
+                r.onTap = function()
+                    local price = UpgradeService.getUpgradeInfo(statCode)
+                    local ok = UpgradeService.upgradeStat(statCode)
+                    hub:notify(
+                        "Multiplier",
+                        ok and ("Upgraded " .. statCode .. " (" .. State.formatNumber(price) .. " Tokens)") or ("Cannot upgrade " .. statCode .. " (need " .. State.formatNumber(price) .. ")"),
+                        2,
+                        ok and "check" or "alert-triangle"
+                    )
+                end
+            end
+        end
+        pcall(ctx.progMultiTable.setRows, ctx.progMultiTable, multRows)
+    end
+
     hub:addSectionHeader(box, "MANUAL UPGRADES")
     ctx.upgradeBtns = {}
     local function makeUpgradeBtnSpec(code)
@@ -769,6 +799,12 @@ end
 
 local function buildPacksShopSubTab(ctx, box)
     local hub = ctx.hub
+    ctx.progPackBar = hub:addProgressBar(box, {
+        label = "Shard Packs",
+        valueText = "0/0",
+        progress = 0,
+        state = "gold",
+    })
     local okPlan, initPlanTxt = pcall(function()
         return select(1, GearService.getPackPlannerSummary())
     end)
@@ -969,11 +1005,81 @@ local function buildPacksShopSubTab(ctx, box)
     })
 end
 
+-- --- Progression Deck Helpers ---
+local function updateMultiMatrix(ctx)
+    if not ctx or not ctx.progMultiTable or type(ctx.progMultiTable.setRows) ~= "function" then
+        return
+    end
+    local hub = ctx.hub
+    local okMult, multRows = pcall(Telemetry.getMultiplierMatrixRows)
+    if not okMult or type(multRows) ~= "table" then
+        return
+    end
+    for _, r in ipairs(multRows) do
+        local statCode = tostring(r.code or r.left or "")
+        if statCode ~= "" then
+            r.onTap = function()
+                local price = UpgradeService.getUpgradeInfo(statCode)
+                local ok = UpgradeService.upgradeStat(statCode)
+                hub:notify(
+                    "Multiplier",
+                    ok and ("Upgraded " .. statCode .. " (" .. State.formatNumber(price) .. " Tokens)") or ("Cannot upgrade " .. statCode .. " (need " .. State.formatNumber(price) .. ")"),
+                    2,
+                    ok and "check" or "alert-triangle"
+                )
+            end
+        end
+    end
+    pcall(ctx.progMultiTable.setRows, ctx.progMultiTable, multRows)
+end
+
+local function updatePackBar(ctx)
+    if not ctx or not ctx.progPackBar then
+        return
+    end
+    local packs = Registry.getPacks() or {}
+    local totalPacks = #packs
+    if totalPacks <= 0 then
+        pcall(ctx.progPackBar.setProgress, ctx.progPackBar, 0, "Shard Packs", "Loading...", "muted")
+        return
+    end
+    local completed = 0
+    for _, p in ipairs(packs) do
+        local okOwn, isDone = pcall(GearService.isPackOwned, p.id)
+        if okOwn and isDone == true then
+            completed = completed + 1
+        end
+    end
+    local pct = math.clamp((completed / totalPacks) * 100, 0, 100)
+    pcall(
+        ctx.progPackBar.setProgress,
+        ctx.progPackBar,
+        pct,
+        "Shard Packs",
+        string.format("%d/%d (%.0f%%)", completed, totalPacks, pct),
+        completed >= totalPacks and "active" or "gold"
+    )
+end
+
+local function buildProgressionDeck(ctx, tab)
+    local hub = ctx.hub
+    local deckBox = hub:addLeftGroupbox(tab, "Progression Overview Deck", "award")
+    ctx.progKpiGrid = hub:addKpiGrid(deckBox, {})
+    local okKpi, cells = pcall(Telemetry.getProgressionKpiCells)
+    if okKpi and type(cells) == "table" then
+        pcall(ctx.progKpiGrid.setCells, ctx.progKpiGrid, cells)
+    end
+end
+
 -- --- Public API ---
 function TabProgression.build(ctx)
     local hub = ctx.hub
     local tab = hub:addTab("Progression", "award")
     ctx.progressionTab = tab
+
+    Theme.safeSection(hub, Watcher, "Progression/OverviewDeck", function()
+        buildProgressionDeck(ctx, tab)
+    end)
 
     local leftTabbox = hub:addLeftTabbox(tab, "Quests")
     local qBox = (leftTabbox and leftTabbox:AddTab("Quests")) or hub:addLeftGroupbox(tab, "Quests", "check-circle")
@@ -1015,6 +1121,20 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
     if (now - (lastRefreshAt["progTier2"] or 0)) >= 2.0 then
         lastRefreshAt["progTier2"] = now
 
+        if ctx.progKpiGrid and type(ctx.progKpiGrid.setCells) == "function" then
+            local okKpi, cells = pcall(Telemetry.getProgressionKpiCells)
+            if okKpi and type(cells) == "table" then
+                pcall(ctx.progKpiGrid.setCells, ctx.progKpiGrid, cells)
+            end
+        end
+        if ctx.progPeriodicTable and type(ctx.progPeriodicTable.setRows) == "function" then
+            local okPer, perRows = pcall(Telemetry.getPeriodicQuestRows, 6)
+            if okPer and type(perRows) == "table" then
+                pcall(ctx.progPeriodicTable.setRows, ctx.progPeriodicTable, perRows)
+            end
+        end
+        updateMultiMatrix(ctx)
+
         if ctx.questLabel and Theme.isLabelVisible(ctx.questLabel) then
             local ok, txt = pcall(QuestService.getDetailedMainQuestText)
             if ok and type(txt) == "string" then
@@ -1029,6 +1149,14 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
                         end
                         local avgPct = sumPct / #targets
                         pcall(ctx.questBar.setProgress, ctx.questBar, avgPct, "Sath Main Quest", string.format("%.1f%%", avgPct), avgPct >= 100 and "active" or "gold")
+                    else
+                        local okQds, qds = pcall(Registry.getQuestDataStatus)
+                        local curNo = tonumber(State.getStat("MainQuestNo")) or 0
+                        if okQds and type(qds) == "table" and qds.questInfoLoaded == true and curNo > 0 then
+                            pcall(ctx.questBar.setProgress, ctx.questBar, 100, "Sath Main Quest", string.format("All Complete (#%d)", curNo), "active")
+                        else
+                            pcall(ctx.questBar.setProgress, ctx.questBar, 0, "Sath Main Quest", "Syncing...", "muted")
+                        end
                     end
                 end
             end
@@ -1045,10 +1173,23 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
                 ctx.setLabelIfChanged("liveEvents", ctx.liveEventsLabel, txt)
                 if ctx.liveEventsBar then
                     local snap = Registry.getLiveEventsSnapshot() or {}
-                    local q = snap.quests and snap.quests[1]
-                    local pct = q and (tonumber(q.readinessPct) or 0) or 0
-                    local qName = q and tostring(q.name or "Event") or "No Active Event"
-                    pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, pct, qName, string.format("%.1f%%", pct), pct >= 100 and "active" or "blitz")
+                    local qList = type(snap.quests) == "table" and snap.quests or {}
+                    local activeQ = nil
+                    for _, item in ipairs(qList) do
+                        if type(item) == "table" and item.claimed ~= true and item.done ~= true then
+                            activeQ = item
+                            break
+                        end
+                    end
+                    if activeQ then
+                        local pct = tonumber(activeQ.readinessPct) or 0
+                        local qName = tostring(activeQ.name or "Event")
+                        pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, pct, qName, string.format("%.1f%%", pct), pct >= 100 and "active" or "blitz")
+                    elseif #qList > 0 then
+                        pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, 100, "Live Events", "All Events Complete", "active")
+                    else
+                        pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, 0, "No Active Event", "0%", "muted")
+                    end
                 end
             end
         end
@@ -1086,6 +1227,7 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
 
     if (now - (lastRefreshAt["progTier3"] or 0)) >= 4.0 then
         lastRefreshAt["progTier3"] = now
+        updatePackBar(ctx)
         if ctx.loadoutLabel and Theme.isLabelVisible(ctx.loadoutLabel) then
             local ok, txt = pcall(Theme.getEquippedLoadoutText)
             if ok and type(txt) == "string" then
