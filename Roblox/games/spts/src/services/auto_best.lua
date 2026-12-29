@@ -1,6 +1,3 @@
--- --- Services ---
-local Players = game:GetService("Players")
-
 -- --- Modules ---
 local Config = require("config")
 local Registry = require("registry")
@@ -11,29 +8,13 @@ local Watcher = require("watcher")
 local AutoBest = {}
 
 local VALID_PROFILES = {
+    best_afk = true,
     auto_optimal = true,
     max_shards = true,
-    pure_2x_grind = true,
     ultra_stealth = true,
 }
 
 -- --- Helpers ---
-local function hasCometSleigh()
-    local lp = Players.LocalPlayer
-    if not lp then
-        return false
-    end
-    local char = lp.Character
-    if char and char:FindFirstChild("CometSleigh") ~= nil then
-        return true
-    end
-    local bp = lp:FindFirstChildOfClass("Backpack")
-    if bp and bp:FindFirstChild("CometSleigh") ~= nil then
-        return true
-    end
-    return false
-end
-
 local function isPrivateServer()
     local okTs, ts = pcall(require, "services/train_service")
     if okTs and type(ts) == "table" and type(ts.getPrivateServerInfo) == "function" then
@@ -45,76 +26,37 @@ local function isPrivateServer()
     return false
 end
 
-local function resolveFallbackStat()
-    local fs = tonumber(State.getStat("FS")) or 0
-    local bt = tonumber(State.getStat("BT")) or 0
-    local pp = tonumber(State.getStat("PP")) or 0
-    local vals = { FS = fs, BT = bt, PP = pp }
-    local maxCore = math.max(fs, bt, pp)
-
-    if maxCore > 0 then
-        local worstStat = nil
-        local worstRatio = 0
-        for _, code in ipairs({ "PP", "FS", "BT" }) do
-            local v = vals[code]
-            if v > 0 then
-                local ratio = maxCore / v
-                if ratio >= 500 and ratio > worstRatio then
-                    worstRatio = ratio
-                    worstStat = code
-                end
-            end
-        end
-        if worstStat then
-            return worstStat, "lag_ratio_" .. tostring(math.floor(worstRatio)) .. "x"
-        end
-    end
-
-    if type(Registry.getNextTrainingBreakpoint) == "function" then
-        local bestStat = nil
-        local bestLev = -1
-        for _, code in ipairs({ "PP", "FS", "BT" }) do
-            local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, code)
-            if okBp and type(bp) == "table" and bp.unlocked ~= false then
-                local jm = tonumber(bp.jumpMult) or 1
-                local pct = math.max(1, tonumber(bp.progressPct) or 0)
-                local lev = jm * pct
-                if lev > bestLev then
-                    bestLev = lev
-                    bestStat = code
-                end
-            end
-        end
-        if bestStat then
-            return bestStat, "bp_leverage"
-        end
-    end
-
-    return "PP", "default"
-end
-
-local function buildOptimalBasePatch(fallbackStat, isPrivate)
+local function buildOptimalBasePatch(isPrivate)
     local patch = {
+        pause_all = false,
         tr_enabled = true,
         tr_mode = "Quest Priority Auto",
         tr_bt_mode = "Death-Train",
+        tr_fallback_stat = "BT",
         tr_auto_weight = true,
         tr_auto_chain = true,
+        tr_bt_hp_retreat = true,
+        tr_bt_hp_retreat_pct = 40,
+        tr_bt_hp_deep_retreat_pct = 25,
+        tr_bt_hp_emergency_pct = 15,
+        tr_bt_hp_return_pct = 85,
+        tr_dual_bt_fs = false,
+        tr_dual_bt_pp_fly = false,
         tr_auto_dumbbell = true,
         tr_dumbbell_farm_mobs = true,
+        tr_dumbbell_fallback_spot = "Best Safe BT Zone (BT+FS)",
         tr_concurrent_ms_jf = true,
-        tr_auto_push_next_zone = true,
-        tr_auto_snipe_breakpoint = true,
-        tr_auto_snipe_min_pct = 90,
-        tr_auto_catchup_lag_stat = true,
-        tr_catchup_lag_ratio = 500,
-        tr_catchup_min_jump = 20,
-        tr_catchup_max_eta_min = 720,
+        tr_ms_jf_method = "Remote",
+        tr_auto_push_next_zone = false,
+        tr_auto_snipe_breakpoint = false,
         tr_weekend_x2_pivot = false,
-        tr_fallback_stat = fallbackStat,
 
-        cb_enabled = true,
+        cb_enabled = false,
         cb_zone_mode = "Shard Blitz (All Safe)",
+        cb_hunt_index_enabled = false,
+        cb_glass_cannon_sniper = false,
+        event_xmas_auto_enabled = false,
+        event_xmas_farm_armor = false,
         cb_blitz_adaptive_yield = true,
         cb_blitz_prune_low_yield = true,
         cb_blitz_dual_perch = true,
@@ -122,6 +64,12 @@ local function buildOptimalBasePatch(fallbackStat, isPrivate)
         cb_blitz_idle_bt_dip = false,
         cb_hold_dumbbell = true,
         cb_prioritize_mob_over_train = true,
+        cb_stealth_mode = true,
+        cb_stealth_witness_radius = 450,
+        cb_stealth_witness_sidestep = true,
+        cb_use_killing_intent = true,
+        cb_protect_alive_time = true,
+        cb_avoid_unsafe_neighbor = true,
         cb_auto_max_skill_lvl = true,
         cb_mob_auto_dodge = true,
         cb_hp_retreat_enabled = true,
@@ -135,11 +83,12 @@ local function buildOptimalBasePatch(fallbackStat, isPrivate)
         q_auto_index = true,
         q_auto_token_gift = true,
         q_auto_claim_legacy_trophy = true,
-        q_periodic_eta_filter = true,
-        q_daily_max_eta_min = 180,
-        q_weekly_max_eta_min = 720,
+        q_periodic_eta_filter = false,
+        event_auto_accept_enabled = true,
+        event_auto_claim_enabled = true,
         up_auto_multi = true,
         up_buy_mode = "Smart ROI (Min ETA)",
+        up_strict_priority = true,
         up_auto_buy_x2_skill_speed = true,
         gear_auto_best = true,
         gear_auto_best_on_stat_switch = true,
@@ -148,9 +97,11 @@ local function buildOptimalBasePatch(fallbackStat, isPrivate)
         surv_strict_stealth = true,
         surv_auto_invis = true,
         surv_auto_conceal_aura = true,
+        surv_bloxy_guard = true,
         surv_f2p_guard = true,
         surv_admin_guard = true,
         surv_admin_action = "Server Hop",
+        surv_threat_alert_action = "Server Hop",
         surv_delta_key_lock_enabled = true,
         surv_delta_key_lock_min = 30,
         surv_ui_dodge = true,
@@ -159,12 +110,33 @@ local function buildOptimalBasePatch(fallbackStat, isPrivate)
         surv_auto_rejoin = true,
         surv_block_game_rejoin = true,
         surv_human_input_ping = true,
+        surv_keep_outside_safezone = true,
         surv_auto_guard_squad = true,
         surv_auto_power_sense = true,
-        surv_travel_mode = "Hybrid (Fast Short / Ghost Long)",
-        surv_ghost_comet_sleigh = true,
+        surv_prox_train_enabled = true,
+        surv_prox_train_radius = 140,
+        surv_prox_train_action = "Server Hop",
+        surv_prox_train_smart_only = true,
+        surv_prox_train_allow_friends = true,
+        surv_prox_train_allow_squad = true,
+        surv_prox_farm_enabled = true,
+        surv_prox_farm_radius = 160,
+        surv_prox_farm_action = "Server Hop",
+        surv_prox_farm_smart_only = true,
+        surv_prox_farm_allow_friends = true,
+        surv_prox_farm_allow_squad = true,
+        surv_prox_farm_zone_sidestep = true,
+        surv_prox_hop_grace_sec = 30,
+        surv_low_pop_hop = true,
+        surv_hop_max_players = 6,
+        surv_crowd_hop_enabled = true,
+        surv_crowd_hop_grace = 20,
+        surv_crowd_hop_fallback = "Smart (Lower Only)",
+        surv_travel_mode = "Instant (Fast)",
+        surv_ghost_comet_sleigh = false,
         surv_native_skill_tp = true,
 
+        perf_extreme_afk = true,
         perf_vfx_nuke = true,
         perf_hide_drop_vfx = true,
         perf_silence_game_popups = true,
@@ -194,12 +166,7 @@ local function syncHubControls(hub, ctx, patch)
                 if tog and type(tog.SetValue) == "function" then
                     pcall(tog.SetValue, tog, v)
                 end
-            elseif type(v) == "number" then
-                local opt = hub.Options and hub.Options[k]
-                if opt and type(opt.SetValue) == "function" then
-                    pcall(opt.SetValue, opt, v)
-                end
-            elseif type(v) == "string" then
+            elseif type(v) == "number" or type(v) == "string" then
                 local opt = hub.Options and hub.Options[k]
                 if opt and type(opt.SetValue) == "function" then
                     pcall(opt.SetValue, opt, v)
@@ -222,10 +189,11 @@ end
 
 -- --- Public API ---
 function AutoBest.computeBestPatch(profileName)
-    local key = (profileName == nil or profileName == "") and "auto_optimal" or tostring(profileName)
+    local key = (profileName == nil or profileName == "") and "best_afk" or tostring(profileName)
     if not VALID_PROFILES[key] then
         return nil, "unknown_profile"
     end
+    local canonical = (key == "auto_optimal") and "best_afk" or key
 
     local weekendStatus = "Unknown"
     if type(Registry.detectWeekendStatsStatus) == "function" then
@@ -235,21 +203,14 @@ function AutoBest.computeBestPatch(profileName)
         end
     end
     local x2Active = (weekendStatus == "Active (x2)")
-    local sleighOwned = hasCometSleigh()
     local isPrivate = isPrivateServer()
-    local fallbackStat, fallbackReason = resolveFallbackStat()
+    local patch = buildOptimalBasePatch(isPrivate)
 
-    local patch = buildOptimalBasePatch(fallbackStat, isPrivate)
-
-    if key == "max_shards" then
+    if canonical == "max_shards" then
         patch.cb_enabled = true
         patch.cb_prioritize_mob_over_train = true
         patch.tr_weekend_x2_pivot = false
-        patch.tr_auto_catchup_lag_stat = false
-    elseif key == "pure_2x_grind" then
-        patch.tr_weekend_x2_pivot = true
-        patch.cb_enabled = false
-    elseif key == "ultra_stealth" then
+    elseif canonical == "ultra_stealth" then
         patch.surv_travel_mode = "Ghost-Step (Safe)"
         patch.perf_extreme_afk = true
         patch.cb_stealth_mode = true
@@ -257,12 +218,11 @@ function AutoBest.computeBestPatch(profileName)
     end
 
     return patch, {
-        profile = key,
-        fallbackStat = fallbackStat,
-        fallbackReason = fallbackReason,
+        profile = canonical,
+        fallbackStat = "BT",
+        fallbackReason = "fixed_bt",
         weekendStatus = weekendStatus,
         x2Active = x2Active,
-        sleighOwned = sleighOwned,
         isPrivate = isPrivate,
     }
 end
@@ -275,7 +235,7 @@ function AutoBest.apply(hub, ctx, profileName)
             profile = tostring(profileName or ""),
             changedCount = 0,
             error = tostring(metaOrErr or "unknown_profile"),
-            summary = "Auto Best failed: " .. tostring(metaOrErr or "unknown_profile"),
+            summary = "Best AFK Farm failed: " .. tostring(metaOrErr or "unknown_profile"),
         }
     end
 
@@ -287,24 +247,38 @@ function AutoBest.apply(hub, ctx, profileName)
         end
     end
 
+    if patch.pause_all ~= nil then
+        State.setPaused(patch.pause_all == true or State.updateGuardPaused == true)
+    end
     syncHubControls(hub, ctx, patch)
-    Config.flushIfDirty(true)
 
     local meta = type(metaOrErr) == "table" and metaOrErr or {}
+    if meta.profile == "best_afk" then
+        local okTs, ts = pcall(require, "services/train_service")
+        if okTs and type(ts) == "table" and type(ts.applyOptimalGameSettings) == "function" then
+            pcall(ts.applyOptimalGameSettings)
+        end
+        local okPs, ps = pcall(require, "services/perf_service")
+        if okPs and type(ps) == "table" and type(ps.applyExtremeAfk) == "function" then
+            pcall(ps.applyExtremeAfk, true)
+        end
+    end
+
+    Config.flushIfDirty(true)
+
     local summary = string.format(
-        "Profile=%s | %d changed | Fallback=%s | X2=%s | Sleigh=%s | %s",
-        tostring(meta.profile or "auto_optimal"),
+        "Best AFK (%s) | %d changed | Fallback=BT | Travel=%s | X2=%s | %s",
+        tostring(meta.profile or "best_afk"),
         changedCount,
-        tostring(meta.fallbackStat or "PP"),
+        tostring(patch.surv_travel_mode or "Instant (Fast)"),
         meta.x2Active and "ON" or "OFF",
-        meta.sleighOwned and "YES" or "NO",
         meta.isPrivate and "Private" or "Public"
     )
     Watcher.recordAction("AUTO_BEST", summary)
 
     return {
         ok = true,
-        profile = tostring(meta.profile or "auto_optimal"),
+        profile = tostring(meta.profile or "best_afk"),
         changedCount = changedCount,
         summary = summary,
         meta = meta,

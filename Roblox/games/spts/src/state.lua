@@ -2480,8 +2480,8 @@ function State.getTimeCoinOfferSummary()
     local coins = math.max(0, tonumber(timeCoinState.coins) or 0)
     local perCoin = math.max(1, tonumber(timeCoinState.perCoin) or 3600)
     local coinsPerHour = math.max(1, math.floor(3600 / perCoin + 0.5))
-    local x2Owned = info and info.hasX2SkillSpeed == true or false
-    local x2Price = (info and tonumber(info.x2SkillSpeedPrice)) or 799
+    local x2Owned = (type(info) == "table" and type(info.x2SkillSpeed) == "table" and info.x2SkillSpeed.owned == true) or State.hasFastSkillSpeed()
+    local x2Price = (type(info) == "table" and type(info.x2SkillSpeed) == "table" and (tonumber(info.x2SkillSpeed.price) or 0) > 0) and tonumber(info.x2SkillSpeed.price) or 799
     local x2Shortfall = x2Owned and 0 or math.max(0, x2Price - coins)
     local activeOffers = {}
     local seenIds = {}

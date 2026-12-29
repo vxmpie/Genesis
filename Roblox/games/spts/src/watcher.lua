@@ -847,7 +847,6 @@ function Watcher.dumpNow()
     local remotesPerMin = math.floor(((State.remoteCount or 0) / elapsedMin) * 10) / 10
     local btRetreat = nil
     local btLadder = nil
-    local lagCatchup = nil
     local okTs, ts = pcall(require, "services/train_service")
     if okTs and type(ts) == "table" then
         if type(ts.getBtRetreatState) == "function" then
@@ -860,12 +859,6 @@ function Watcher.dumpNow()
             local okLad, lad = pcall(ts.getBtLadderTelemetry)
             if okLad then
                 btLadder = lad
-            end
-        end
-        if type(ts.getActiveLagCatchup) == "function" then
-            local okLc, lc = pcall(ts.getActiveLagCatchup)
-            if okLc then
-                lagCatchup = lc
             end
         end
     end
@@ -944,9 +937,8 @@ function Watcher.dumpNow()
     end
 
     local guardianAutopilot = nil
-    local okTs, tsMod = pcall(require, "services/train_service")
-    if okTs and type(tsMod) == "table" and type(tsMod.getGuardianAutopilotStatus) == "function" then
-        local okGa, gaRes = pcall(tsMod.getGuardianAutopilotStatus)
+    if okTs and type(ts) == "table" and type(ts.getGuardianAutopilotStatus) == "function" then
+        local okGa, gaRes = pcall(ts.getGuardianAutopilotStatus)
         if okGa then
             guardianAutopilot = gaRes
         end
@@ -957,7 +949,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.1",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -1006,7 +998,6 @@ function Watcher.dumpNow()
         remotesPerMin = remotesPerMin,
         btRetreat = btRetreat,
         btLadder = btLadder,
-        lagCatchup = lagCatchup,
         rateHealth = Watcher.getRateHealth(),
         presenceAura = presenceAura,
         tokenRoi = tokenRoi,
@@ -1591,7 +1582,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.6.1",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,

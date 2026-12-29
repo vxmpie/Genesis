@@ -1867,8 +1867,11 @@ function Registry.detectWeekendStatsStatus()
             local sf = mf and mf:FindFirstChild("SpecialFrame")
             local eht = sf and sf:FindFirstChild("EventHeaderTxt")
             local title = eht and eht:FindFirstChild("Title")
-            if title and title:IsA("TextLabel") and string.find(string.lower(tostring(title.Text or "")), "christmas", 1, true) then
-                result = "Active (x2)"
+            if title and title:IsA("TextLabel") then
+                local lowTitle = string.lower(tostring(title.Text or ""))
+                if string.find(lowTitle, "2x", 1, true) or string.find(lowTitle, "x2", 1, true) then
+                    result = "Active (x2)"
+                end
             end
         end
         if sg and result == "Unknown" then

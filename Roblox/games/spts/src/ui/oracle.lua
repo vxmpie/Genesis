@@ -291,7 +291,7 @@ function Oracle.getAutoSnipeTarget(minPct)
                         areaUnlocked = false
                         for _, a in ipairs(areas) do
                             if type(a) == "table" and a.verified == true then
-                                if type(Registry.canUseTrainingArea) ~= "function" or Registry.canUseTrainingArea(stat, a) then
+                                if type(Registry.canUseTrainingArea) ~= "function" or Registry.canUseTrainingArea(a, stat) then
                                     areaUnlocked = true
                                     break
                                 end

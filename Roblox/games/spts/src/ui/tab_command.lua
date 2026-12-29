@@ -148,12 +148,6 @@ local function resolveDecisionTraceBase()
                 return string.format("Breakpoint Snipe: %s -> %s", tostring(snipe.stat), tostring(snipe.label or (snipe.stat .. " Next Tier")))
             end
         end
-        if type(TrainService.getActiveLagCatchup) == "function" then
-            local catch = TrainService.getActiveLagCatchup()
-            if type(catch) == "table" and catch.stat then
-                return string.format("Lag Catch-Up: %s -> %s (x%.0f)", tostring(catch.stat), tostring(catch.label or (catch.stat .. " Next Tier")), tonumber(catch.jumpMult) or 1)
-            end
-        end
         if State.activeTrainReason == "zone_push" then
             local zp = TrainService.getActiveZonePushInfo()
             if type(zp) == "table" then
@@ -1005,7 +999,7 @@ function TabCommand.formatQuestEtaRichText(sharedSnap)
         if sum and sum.metadataLoading == true then
             table.insert(lines, '<font color="#F5B82E"><b>Loading Quest Data...</b></font>')
         elseif skipped > 0 or alivePending > 0 or mobPending > 0 then
-            local fallbackStat = tostring(Config.get("tr_fallback_stat") or "PP")
+            local fallbackStat = tostring(Config.get("tr_fallback_stat") or "BT")
             local pendingTxt = formatPendingPeriodicTags(sum)
             table.insert(lines, string.format(
                 '<font color="#F5B82E"><b>ETA-Filtered -&gt; %s Fallback (%s)</b></font>',
@@ -1307,20 +1301,6 @@ local function buildHeroAndControls(ctx, tab)
     updateKpiGrid(ctx, initSnap)
 
     local ctrlBox = hub:addLeftGroupbox(tab, "Quick Controls", "sliders")
-    ctrlBox:AddButton({
-        Text = "Auto Best Setting",
-        Tooltip = "Apply adaptive optimal profile (keeps Dumbbell+Blitz sync during X2 events)",
-        Func = function()
-            local res = AutoBest.apply(hub, ctx, "auto_optimal")
-            if ctx and ctx.cmdPresetGrid and type(ctx.cmdPresetGrid.setActive) == "function" then
-                ctx.cmdPresetGrid:setActive("auto_best")
-            end
-            if ctx and ctx.cmdSpecialPresetGrid and type(ctx.cmdSpecialPresetGrid.setActive) == "function" then
-                ctx.cmdSpecialPresetGrid:setActive(nil)
-            end
-            hub:notify("Auto Best Setting", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle")
-        end,
-    })
     hub:addSectionHeader(ctrlBox, "MASTER LOOPS")
     local pauseTog = Theme.addToggle(ctrlBox, "pause_all", "Pause All", "Pause all training, combat, quest, and upgrade loops", function(val)
         State.setPaused(val == true or State.updateGuardPaused == true)
@@ -1489,98 +1469,28 @@ local function buildHeroAndControls(ctx, tab)
     })
 end
 
+local function resolveHighestNonEventZoneLabel()
+    local bestId = -1
+    if type(Registry.getMonsterZones) == "function" then
+        local okZ, zones = pcall(Registry.getMonsterZones)
+        if okZ and type(zones) == "table" then
+            for _, z in ipairs(zones) do
+                if type(z) == "table" and z.isEventZone ~= true then
+                    local id = tonumber(z.id) or -1
+                    if id > bestId then
+                        bestId = id
+                    end
+                end
+            end
+        end
+    end
+    if bestId > 0 then
+        return "Zone " .. tostring(bestId)
+    end
+    return "Zone 10"
+end
+
 local PRESET_PATCHES = {
-    best_afk_farm = {
-        label = "Best AFK Farm",
-        icon = "crown",
-        extra = function()
-            pcall(TrainService.applyOptimalGameSettings)
-        end,
-        patch = {
-            pause_all = false,
-            tr_enabled = true,
-            cb_enabled = false,
-            cb_zone_mode = "Shard Blitz (All Safe)",
-            cb_hunt_index_enabled = false,
-            cb_glass_cannon_sniper = false,
-            event_xmas_auto_enabled = false,
-            event_xmas_farm_armor = false,
-            tr_mode = "Quest Priority Auto",
-            tr_bt_mode = "Death-Train",
-            tr_auto_chain = true,
-            tr_bt_hp_retreat = true,
-            tr_bt_hp_retreat_pct = 40,
-            tr_bt_hp_deep_retreat_pct = 25,
-            tr_bt_hp_emergency_pct = 15,
-            tr_bt_hp_return_pct = 85,
-            tr_dual_bt_fs = false,
-            tr_dual_bt_pp_fly = false,
-            tr_auto_weight = true,
-            tr_auto_dumbbell = true,
-            tr_concurrent_ms_jf = true,
-            tr_ms_jf_method = "Remote",
-            tr_dumbbell_farm_mobs = true,
-            tr_dumbbell_fallback_spot = "Best Safe BT Zone (BT+FS)",
-            cb_stealth_mode = true,
-            cb_stealth_witness_radius = 450,
-            cb_stealth_witness_sidestep = true,
-            cb_use_killing_intent = true,
-            cb_blitz_adaptive_yield = true,
-            cb_blitz_prune_low_yield = true,
-            cb_prioritize_mob_over_train = true,
-            cb_hold_dumbbell = true,
-            cb_protect_alive_time = true,
-            cb_avoid_unsafe_neighbor = true,
-            cb_mob_auto_dodge = true,
-            up_auto_multi = true,
-            up_buy_mode = "Match Active Training",
-            up_strict_priority = true,
-            gear_auto_best = true,
-            gear_auto_best_on_stat_switch = true,
-            q_auto_main = true,
-            q_auto_daily = true,
-            q_auto_weekly = true,
-            q_auto_collection = true,
-            q_auto_index = true,
-            event_auto_accept_enabled = true,
-            event_auto_claim_enabled = true,
-            surv_prox_train_enabled = true,
-            surv_prox_train_radius = 140,
-            surv_prox_train_action = "Server Hop",
-            surv_prox_train_smart_only = true,
-            surv_prox_train_allow_friends = true,
-            surv_prox_train_allow_squad = true,
-            surv_prox_farm_enabled = true,
-            surv_prox_farm_radius = 160,
-            surv_prox_farm_action = "Server Hop",
-            surv_prox_farm_smart_only = true,
-            surv_prox_farm_allow_friends = true,
-            surv_prox_farm_allow_squad = true,
-            surv_prox_farm_zone_sidestep = true,
-            surv_prox_hop_grace_sec = 30,
-            surv_low_pop_hop = true,
-            surv_hop_max_players = 6,
-            surv_crowd_hop_enabled = true,
-            surv_crowd_hop_grace = 20,
-            surv_crowd_hop_fallback = "Smart (Lower Only)",
-            surv_auto_invis = true,
-            surv_auto_conceal_aura = true,
-            surv_bloxy_guard = true,
-            surv_human_input_ping = true,
-            surv_block_game_rejoin = true,
-            surv_auto_rejoin = true,
-            surv_keep_outside_safezone = true,
-            surv_ui_dodge = true,
-            surv_admin_guard = true,
-            surv_admin_action = "Server Hop",
-            surv_threat_alert_action = "Server Hop",
-            perf_extreme_afk = true,
-            perf_vfx_nuke = true,
-            perf_hide_drop_vfx = true,
-            perf_auto_save = true,
-            wh_auto_recover = true,
-        },
-    },
     quest_pilot = {
         label = "Quest Pilot",
         icon = "zap",
@@ -1718,8 +1628,7 @@ local function detectActiveBasePreset()
         return "christmas_event"
     end
     if Config.get("cb_hunt_index_enabled") == true then
-        local tgt = tostring(Config.get("cb_hunt_index_target") or "")
-        if Config.get("cb_glass_cannon_sniper") == true and string.find(tgt, "Zone 10", 1, true) then
+        if Config.get("cb_glass_cannon_sniper") == true then
             return "zone10_sniper"
         end
         return "hunt_index"
@@ -1745,18 +1654,18 @@ local function detectActiveBasePreset()
 end
 
 function TabCommand.applyPreset(hub, ctx, presetId)
-    if presetId == "auto_best" then
-        local res = AutoBest.apply(hub, ctx, "auto_optimal")
+    if presetId == "best_afk_farm" or presetId == "auto_best" then
+        local res = AutoBest.apply(hub, ctx, "best_afk")
         if ctx then
             if ctx.cmdPresetGrid and type(ctx.cmdPresetGrid.setActive) == "function" then
-                ctx.cmdPresetGrid:setActive("auto_best")
+                ctx.cmdPresetGrid:setActive("best_afk_farm")
             end
             if ctx.cmdSpecialPresetGrid and type(ctx.cmdSpecialPresetGrid.setActive) == "function" then
                 ctx.cmdSpecialPresetGrid:setActive(nil)
             end
         end
         if hub and type(hub.notify) == "function" then
-            hub:notify("Auto Best Setting", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle")
+            hub:notify("Best AFK Farm", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle")
         end
         return res.ok == true
     end
@@ -1764,7 +1673,15 @@ function TabCommand.applyPreset(hub, ctx, presetId)
     if not def then
         return false
     end
-    applyConfigPatch(hub, def.patch, ctx)
+    local patch = def.patch
+    if presetId == "zone10_sniper" then
+        patch = {}
+        for k, v in pairs(def.patch) do
+            patch[k] = v
+        end
+        patch.cb_hunt_index_target = resolveHighestNonEventZoneLabel()
+    end
+    applyConfigPatch(hub, patch, ctx)
     if type(def.extra) == "function" then
         def.extra()
     end
@@ -1791,7 +1708,6 @@ local function buildPresetSwitcher(ctx, tab)
     local isCore = (activeBase == "best_afk_farm" or activeBase == "quest_pilot" or activeBase == "shard_blitz" or activeBase == "bt_death")
     hub:addSectionHeader(presetBox, "CORE FARM MODES")
     local corePresets = {
-        { id = "auto_best", label = "Auto Best", accent = "active", onClick = function() TabCommand.applyPreset(hub, ctx, "auto_best") end },
         { id = "best_afk_farm", label = "Best AFK Farm", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "best_afk_farm") end },
         { id = "quest_pilot", label = "Quest Pilot", accent = "active", onClick = function() TabCommand.applyPreset(hub, ctx, "quest_pilot") end },
         { id = "shard_blitz", label = "Shard Blitz", accent = "blitz", onClick = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },

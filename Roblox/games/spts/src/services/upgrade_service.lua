@@ -25,13 +25,6 @@ local tcBuyState = {
     lastItemBuyAt = {},
     buyInFlight = false,
 }
-local EVENT_GEAR_PRIORITY = {
-    { key = "MerryYeti", price = 19 },
-    { key = "KrampusKing", price = 49 },
-    { key = "MrFlurry", price = 99 },
-    { key = "NorthStarSeller", price = 199 },
-    { key = "CandyReaper", price = 499 },
-}
 
 -- --- Helpers ---
 local function parseNumeric(val)
@@ -928,21 +921,15 @@ local function stepAutoTimeCoinPass(now)
     if wantEventGear and type(tc) == "table" and tc.loaded == true and (now - tcBuyState.lastEventGearAttemptAt) >= 30.0 then
         local snap = (type(Registry.getLiveEventsSnapshot) == "function") and Registry.getLiveEventsSnapshot() or nil
         if type(snap) == "table" and type(snap.eventShop) == "table" and #snap.eventShop > 0 then
-            local shopByKey = {}
-            for _, item in ipairs(snap.eventShop) do
-                if type(item) == "table" and item.npcKey then
-                    shopByKey[tostring(item.npcKey)] = item
-                end
-            end
             local coins = tonumber(tc.coins) or 0
-            for _, target in ipairs(EVENT_GEAR_PRIORITY) do
-                local item = shopByKey[target.key]
-                if item and item.owned ~= true and item.started ~= true then
-                    local price = (tonumber(item.price) and item.price > 0) and item.price or target.price
-                    if coins >= price then
+            for _, item in ipairs(snap.eventShop) do
+                if type(item) == "table" and item.npcKey and item.owned ~= true and item.started ~= true then
+                    local price = tonumber(item.price) or 0
+                    if price > 0 and coins >= price then
+                        local npcKey = tostring(item.npcKey)
                         tcBuyState.lastEventGearAttemptAt = now
                         task.spawn(function()
-                            pcall(UpgradeService.buyEventNpcWithTimeCoins, target.key)
+                            pcall(UpgradeService.buyEventNpcWithTimeCoins, npcKey)
                         end)
                         break
                     end

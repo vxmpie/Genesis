@@ -845,11 +845,41 @@ local function scoreItemForContext(meta, context)
     return dmg + bt + fs + pp
 end
 
-local function getEquippedNonAuraBySlot(data, cfgItems)
+local function resolveDynamicSmartSlots(cfgItems)
+    if type(cfgItems) ~= "table" or next(cfgItems) == nil then
+        return VERIFIED_SMART_SLOTS, VERIFIED_SMART_SLOT_SET
+    end
+    local slotSet = { Wing = true }
+    local armorCats = {}
+    local seen = { Wing = true }
+    for _, meta in pairs(cfgItems) do
+        if type(meta) == "table" and meta.Type == "Armor" and meta.Category ~= nil then
+            local cat = tostring(meta.Category)
+            if #cat > 0 and not seen[cat] then
+                seen[cat] = true
+                slotSet[cat] = true
+                table.insert(armorCats, cat)
+            end
+        end
+    end
+    if #armorCats == 0 then
+        return VERIFIED_SMART_SLOTS, VERIFIED_SMART_SLOT_SET
+    end
+    table.sort(armorCats)
+    local slots = {}
+    for _, cat in ipairs(armorCats) do
+        table.insert(slots, cat)
+    end
+    table.insert(slots, "Wing")
+    return slots, slotSet
+end
+
+local function getEquippedNonAuraBySlot(data, cfgItems, slotSet)
     local equipped = {}
     if type(data) ~= "table" then
         return equipped
     end
+    local activeSlotSet = type(slotSet) == "table" and slotSet or select(2, resolveDynamicSmartSlots(cfgItems))
     for _, fieldName in ipairs({ "Equipped", "Equipment", "EquippedItems" }) do
         local tbl = data[fieldName]
         if type(tbl) == "table" then
@@ -858,10 +888,10 @@ local function getEquippedNonAuraBySlot(data, cfgItems)
                 local meta = type(cfgItems) == "table" and cfgItems[itemId] or nil
                 if type(meta) == "table" and meta.Type ~= "Aura" then
                     local slotName = (meta.Type == "Armor" and meta.Category) or meta.Type
-                    if slotName and VERIFIED_SMART_SLOT_SET[tostring(slotName)] then
+                    if slotName and activeSlotSet[tostring(slotName)] then
                         equipped[tostring(slotName)] = itemId
                     end
-                elseif VERIFIED_SMART_SLOT_SET[tostring(k)] and itemId ~= nil and itemId ~= false and itemId ~= "" then
+                elseif activeSlotSet[tostring(k)] and itemId ~= nil and itemId ~= false and itemId ~= "" then
                     equipped[tostring(k)] = itemId
                 end
             end
@@ -899,7 +929,8 @@ local function stepSmartLoadout(now)
     lastSmartScanSeq = lastInvDeltaSeq
     lastSmartScanContext = context
     lastSmartScanAt = now
-    local currentBySlot = getEquippedNonAuraBySlot(data, cfgItems)
+    local smartSlots, smartSlotSet = resolveDynamicSmartSlots(cfgItems)
+    local currentBySlot = getEquippedNonAuraBySlot(data, cfgItems, smartSlotSet)
     local bestBySlot = {}
     for itemId, rawQty in pairs(items) do
         local qty = type(rawQty) == "number" and rawQty
@@ -909,7 +940,7 @@ local function stepSmartLoadout(now)
             if type(meta) == "table" and (meta.Type == "Armor" or meta.Type == "Wing") then
                 local slotName = (meta.Type == "Armor" and meta.Category) or meta.Type
                 slotName = tostring(slotName or "")
-                if VERIFIED_SMART_SLOT_SET[slotName] then
+                if smartSlotSet[slotName] then
                     local score = scoreItemForContext(meta, context)
                     local prev = bestBySlot[slotName]
                     if (not prev) or score > prev.score then
@@ -926,7 +957,7 @@ local function stepSmartLoadout(now)
 
     local swappedSlot = nil
     local swappedName = nil
-    for _, slotName in ipairs(VERIFIED_SMART_SLOTS) do
+    for _, slotName in ipairs(smartSlots) do
         local best = bestBySlot[slotName]
         local curId = currentBySlot[slotName]
         if best and best.score > 0 and tostring(curId or "") ~= tostring(best.uid) then
@@ -948,8 +979,11 @@ local function stepSmartLoadout(now)
 end
 
 function GearService.getSmartLoadoutStatus()
+    local itemCfg = Registry.getItemConfig()
+    local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+    local smartSlots = resolveDynamicSmartSlots(cfgItems)
     local parts = {}
-    for _, slotName in ipairs(VERIFIED_SMART_SLOTS) do
+    for _, slotName in ipairs(smartSlots) do
         local nm = lastSmartEquipped[slotName]
         if nm and nm ~= "" then
             table.insert(parts, slotName .. ":" .. nm)
@@ -960,7 +994,7 @@ function GearService.getSmartLoadoutStatus()
         context = lastSmartContext,
         equippedSummary = summary,
         lastSwapAt = lastSmartSwapAt,
-        verifiedSlots = VERIFIED_SMART_SLOTS,
+        verifiedSlots = smartSlots,
     }
 end
 

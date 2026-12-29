@@ -18,6 +18,7 @@ local Watcher = require("watcher")
 
 -- --- Constants ---
 local LocalPlayer = Players.LocalPlayer
+local STAT_QUEST_ORDER = { BT = 1, FS = 2, PP = 3, MS = 4, JF = 5 }
 
 -- --- Module ---
 local QuestService = {}
@@ -1022,6 +1023,11 @@ local function collectPeriodicTargets(questType, dataKey)
         if a.eligible ~= b.eligible then
             return a.eligible == true
         end
+        local oa = STAT_QUEST_ORDER[a.statCode] or 6
+        local ob = STAT_QUEST_ORDER[b.statCode] or 6
+        if oa ~= ob then
+            return oa < ob
+        end
         local ea = tonumber(a.etaSec) or math.huge
         local eb = tonumber(b.etaSec) or math.huge
         if ea ~= eb then
@@ -1135,6 +1141,7 @@ function QuestService.getMainQuestTargets()
         table.insert(out, {
             questType = "Main",
             kind = r.kind,
+            key = tostring(r.key or ""),
             name = string.format("Main #%d", nextNo),
             statCode = r.statCode,
             current = curVal,
@@ -1145,6 +1152,20 @@ function QuestService.getMainQuestTargets()
             readinessPct = pct,
         })
     end
+    table.sort(out, function(a, b)
+        if a.met ~= b.met then
+            return a.met ~= true
+        end
+        local oa = STAT_QUEST_ORDER[a.statCode] or 6
+        local ob = STAT_QUEST_ORDER[b.statCode] or 6
+        if oa ~= ob then
+            return oa < ob
+        end
+        if a.req ~= b.req then
+            return a.req < b.req
+        end
+        return tostring(a.key or "") < tostring(b.key or "")
+    end)
     return out
 end
 
@@ -1165,7 +1186,7 @@ function QuestService.getUnderlyingLongTermStat()
             end
         end
     end
-    return tostring(Config.get("tr_fallback_stat") or "PP"), false
+    return tostring(Config.get("tr_fallback_stat") or "BT"), false
 end
 
 function QuestService.getSpecialQuestTargets()
@@ -1241,7 +1262,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         tostring(Config.get("tr_concurrent_ms_jf") == true),
         tostring(Config.get("surv_strict_stealth") == true),
         tostring(Config.get("tr_ms_jf_method") or "Remote"),
-        tostring(Config.get("tr_fallback_stat") or "PP"),
+        tostring(Config.get("tr_fallback_stat") or "BT"),
         tostring(Config.get("event_auto_farm_enabled") == true),
         tostring(Config.get("q_auto_periodic_mob") == true),
         tostring(Config.get("q_periodic_eta_filter") ~= false),
@@ -1267,7 +1288,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
             bucketTargets[bucket] = getter()
         end
     end
-    local underlyingStat = tostring(Config.get("tr_fallback_stat") or "PP")
+    local underlyingStat = tostring(Config.get("tr_fallback_stat") or "BT")
     for _, bucket in ipairs(order) do
         local targets = bucketTargets[bucket]
         if targets then
@@ -1507,7 +1528,7 @@ local function buildFallbackEta(activeStat)
             end
         end
     end
-    local fallbackStat = activeStat or tostring(Config.get("tr_fallback_stat") or "PP")
+    local fallbackStat = activeStat or tostring(Config.get("tr_fallback_stat") or "BT")
     if fallbackStat and type(Registry.getNextTrainingBreakpoint) == "function" then
         local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, fallbackStat)
         if okBp and type(bp) == "table" and (tonumber(bp.req) or 0) > 0 then

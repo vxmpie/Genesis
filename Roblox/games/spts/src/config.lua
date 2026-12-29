@@ -12,7 +12,7 @@ local DEFAULTS = {
     tr_enabled = false,
     tr_mode = "Single Stat",
     tr_stat = "FS",
-    tr_fallback_stat = "PP",
+    tr_fallback_stat = "BT",
     tr_zone_mode = "Auto Best",
     tr_manual_zone_fs = "",
     tr_manual_zone_bt = "",
@@ -44,12 +44,8 @@ local DEFAULTS = {
     tr_target_jf = "1M",
     tr_auto_push_next_zone = false,
     tr_zone_push_min_pct = 80,
-    tr_auto_snipe_breakpoint = true,
+    tr_auto_snipe_breakpoint = false,
     tr_auto_snipe_min_pct = 90,
-    tr_auto_catchup_lag_stat = true,
-    tr_catchup_lag_ratio = 500,
-    tr_catchup_min_jump = 20,
-    tr_catchup_max_eta_min = 720,
     tr_weekend_x2_pivot = false,
 
     -- --- Respawn & Anti-PvP ---
@@ -62,7 +58,7 @@ local DEFAULTS = {
     surv_travel_mode = "Instant (Fast)",
     surv_ghost_temp_unequip_weight = true,
     surv_ghost_fly_glide = true,
-    surv_ghost_comet_sleigh = true,
+    surv_ghost_comet_sleigh = false,
     surv_private_auto_rejoin = true,
     surv_private_suppress_hops = true,
     surv_private_auto_fortress = false,
@@ -194,7 +190,7 @@ local DEFAULTS = {
     q_auto_index = true,
     q_auto_token_gift = true,
     q_auto_claim_legacy_trophy = true,
-    q_periodic_eta_filter = true,
+    q_periodic_eta_filter = false,
     q_daily_max_eta_min = 120,
     q_weekly_max_eta_min = 720,
     q_auto_periodic_mob = false,
@@ -248,6 +244,7 @@ local DEFAULTS = {
     _v797_hp_retreat_migrated = true,
     _v800_stealth_defaults_migrated = true,
     _v811_instant_tp_restored = true,
+    _v861_clean_travel_migrated = true,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -429,6 +426,17 @@ function Config.load()
     if decoded._v811_instant_tp_restored ~= true then
         values.surv_travel_mode = "Instant (Fast)"
         values._v811_instant_tp_restored = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v861_clean_travel_migrated ~= true then
+        if values.surv_travel_mode == "Hybrid (Fast Short / Ghost Long)" then
+            values.surv_travel_mode = "Instant (Fast)"
+        end
+        values.surv_ghost_comet_sleigh = false
+        values.tr_fallback_stat = "BT"
+        values.q_periodic_eta_filter = false
+        values._v861_clean_travel_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end

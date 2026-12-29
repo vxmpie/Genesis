@@ -117,7 +117,6 @@ local function buildPilotSubTab(ctx, box)
     local snipeDep = hub:addDependencyBox(box)
     Theme.addSlider(snipeDep, "tr_auto_snipe_min_pct", "Breakpoint Snipe Min %", 75, 99, 0, "%")
     Theme.bindDependency(hub, snipeDep, { { snipeTog or "tr_auto_snipe_breakpoint", true }, { "ui_expert_mode", true } })
-    Theme.addToggle(box, "tr_auto_catchup_lag_stat", "Auto Lag Stat Catch-Up", "Prioritize severely lagging core stat (e.g. PP -> Spirit Gate) when ETA is within cap")
     Theme.addToggle(box, "tr_weekend_x2_pivot", "Weekend x2 Auto-Pivot", "Pause Shard Blitz/Dumbbell-Mob-Sync during Weekend x2 to maximize 2x stat gains, then resume on weekdays")
     hub:addSectionHeader(box, "TARGETS")
     box:AddDropdown("tr_fallback_stat", {
