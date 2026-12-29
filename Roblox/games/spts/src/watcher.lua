@@ -820,9 +820,11 @@ local function computeEfficiencyTelemetry()
     local stat = State.activeTrainStat
     if stat == "FS" or stat == "BT" or stat == "PP" then
         local actual = tonumber(State.getRollingRatePerSec(stat, true)) or 0
-        local theo = (type(Registry.estimateStatRatePerSec) == "function")
-            and (tonumber(Registry.estimateStatRatePerSec(stat, { useColdEstimate = true })) or 0)
-            or 0
+        local theo = 0
+        if type(Registry.estimateStatRatePerSec) == "function" then
+            local rawTheo = Registry.estimateStatRatePerSec(stat, { useColdEstimate = true })
+            theo = tonumber(rawTheo) or 0
+        end
         local ratio = (theo > 0) and math.min(200, math.floor((actual / theo) * 1000 + 0.5) / 10) or nil
         return {
             stat = stat,
@@ -967,7 +969,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.1",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -1615,7 +1617,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.1",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
