@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.7.0",
-    commit = "79d16ec",
-    builtAt = "2026-12-29 17:44",
+    version = "v8.7.1",
+    commit = "7c61aa7",
+    builtAt = "2026-12-29 18:09",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "7c61aa7", date = "2026-12-29", message = "fix(spts): hotfix v8.7.1 watcher tonumber multi-return crash" },
+        { hash = "604e4f9", date = "2026-12-29", message = "chore(spts): rebuild bundle for v8.7.0 phase 2 (79d16ec)" },
         { hash = "79d16ec", date = "2026-12-29", message = "feat(spts): ship v8.7.0 phase 2 bugfixes, ui perf, telemetry exports, and adaptive pct" },
         { hash = "2d3e719", date = "2026-12-29", message = "chore(spts): rebuild bundle for v8.7 phase 1 (b013a19)" },
         { hash = "b013a19", date = "2026-12-29", message = "feat(spts): implement v8.7 phase 1 closed-loop brain, bt oscillator, and rank-gated hero rep" },
         { hash = "1304124", date = "2026-12-29", message = "fix(discord): ship v5.2.1 remote contract, pc console refresh, 24h chart filter, and kill deltas" },
         { hash = "5e55216", date = "2026-12-29", message = "chore(roblox): rebuild spts v8.6.2 and warnetopia bundles" },
         { hash = "17f3c55", date = "2026-12-29", message = "fix(spts): ship v8.6.2 restore xp popups, boot auto-heal, dump-before-ack, and bt fallback" },
-        { hash = "6890f14", date = "2026-12-29", message = "chore(roblox): rebuild spts v8.6.1 and warnetopia bundles" },
-        { hash = "39b094e", date = "2026-12-29", message = "fix(spts): ship v8.6.1 unified best-afk, clean travel, quest ordering, bugfixes, and dynamic discovery" },
     },
 }
 end
@@ -13576,7 +13576,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS " .. tostring((okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.0") .. " initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS " .. tostring((okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.1") .. " initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -49518,7 +49518,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.7.0"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.7.1"
 end
 
 function TabSystem.formatHealthRichText()
@@ -49806,10 +49806,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     hub:addPairedButtons(box, {
-        Text = "Verify v8.7.0",
-        Tooltip = "Run automated non-destructive v8.7.0 verification probe (~8s)",
+        Text = "Verify v8.7.1",
+        Tooltip = "Run automated non-destructive v8.7.1 verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.7.0", "Running automated v8.7.0 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.7.1", "Running automated v8.7.1 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -49832,10 +49832,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.7.0", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.7.1", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.7.0", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.7.1", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     }, {
@@ -55028,7 +55028,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.0"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.1"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     if type(report.v870) == "table" then
         local fp = type(report.v870.formatPctSamples) == "table" and report.v870.formatPctSamples or {}
@@ -56321,7 +56321,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.1",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -56400,7 +56400,7 @@ end
 
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.7.0 already running", nil
+        return false, "Verify v8.7.1 already running", nil
     end
     verifyState.running = true
 
@@ -56420,7 +56420,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.1",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -56721,7 +56721,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.7.0: %d/%d passed (%d failed)%s",
+            "Verify v8.7.1: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -56733,7 +56733,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.7.0 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.7.1 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
@@ -57567,9 +57567,11 @@ local function computeEfficiencyTelemetry()
     local stat = State.activeTrainStat
     if stat == "FS" or stat == "BT" or stat == "PP" then
         local actual = tonumber(State.getRollingRatePerSec(stat, true)) or 0
-        local theo = (type(Registry.estimateStatRatePerSec) == "function")
-            and (tonumber(Registry.estimateStatRatePerSec(stat, { useColdEstimate = true })) or 0)
-            or 0
+        local theo = 0
+        if type(Registry.estimateStatRatePerSec) == "function" then
+            local rawTheo = Registry.estimateStatRatePerSec(stat, { useColdEstimate = true })
+            theo = tonumber(rawTheo) or 0
+        end
         local ratio = (theo > 0) and math.min(200, math.floor((actual / theo) * 1000 + 0.5) / 10) or nil
         return {
             stat = stat,
@@ -57714,7 +57716,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.1",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -58362,7 +58364,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.1",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
