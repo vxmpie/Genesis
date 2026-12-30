@@ -252,7 +252,12 @@ function AutoBest.computeBestPatch(profileName)
         patch.rep_position_mode = "Stick Behind"
         patch.rep_train_when_empty = false
         patch.rep_hop_when_empty = true
-        patch.rep_hop_cooldown = 20
+        patch.rep_hop_cooldown = 4
+        patch.rep_oneshot_mult = 5.0
+        patch.rep_ghost_escape = true
+        patch.rep_apex_bystander_veto = true
+        patch.rep_bystander_radius = 300
+        patch.rep_abort_hp_pct = 55
         patch.surv_prox_train_enabled = false
         patch.surv_prox_farm_enabled = false
         patch.surv_crowd_hop_enabled = false
@@ -278,7 +283,12 @@ function AutoBest.computeBestPatch(profileName)
         patch.rep_position_mode = "Stick Behind"
         patch.rep_train_when_empty = false
         patch.rep_hop_when_empty = true
-        patch.rep_hop_cooldown = 15
+        patch.rep_hop_cooldown = 4
+        patch.rep_oneshot_mult = 4.0
+        patch.rep_ghost_escape = true
+        patch.rep_apex_bystander_veto = true
+        patch.rep_bystander_radius = 300
+        patch.rep_abort_hp_pct = 50
         patch.surv_prox_train_enabled = false
         patch.surv_prox_farm_enabled = false
         patch.surv_crowd_hop_enabled = false

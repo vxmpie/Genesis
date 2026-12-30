@@ -2496,7 +2496,7 @@ def test_v5_5_runtime_bugfix_and_blitz_contracts() -> None:
         "v5.5 RepService: State.getPlayerRealMaxHp ValueBase helper & ForceField early return",
         "State.getPlayerRealMaxHp(hum)" in rep_src
         and "formatTargetHp(" in rep_src
-        and "if hasForceField then\n        return\n    end" in attack_plr_block,
+        and "if hasForceField then\n        return 0\n    end" in attack_plr_block,
     )
 
     roi_block = upgrade_src.split("function UpgradeService.getTokenRoiInfo(", 1)[1].split("function UpgradeService.getBestTargetText()", 1)[0]
@@ -12291,7 +12291,7 @@ def test_v9_0_phase4_contracts() -> None:
         and 'patch.rep_side = "All Players (Rampage)"' in pr_branch
         and "patch.rep_include_innocent = true" in pr_branch
         and "patch.rep_fs_safety_mult = 1.2" in pr_branch
-        and "patch.rep_hop_cooldown = 15" in pr_branch
+        and "patch.rep_hop_cooldown = 4" in pr_branch
         and "patch.surv_admin_guard = true" in pr_branch
         and cmd_src.count("rep_enabled = false,") >= 6
         and 'presetId == "hero_hunter" or presetId == "pvp_rampage"' in cmd_src
@@ -13588,6 +13588,483 @@ def test_v9_2_phase1_contracts() -> None:
     )
 
 
+def test_v9_2_phase2_contracts() -> None:
+    rs_path = SPTS_SRC / "services" / "rep_service.lua"
+    ab_path = SPTS_SRC / "services" / "auto_best.lua"
+    rs_src = rs_path.read_text(encoding="utf-8")
+    ab_src = ab_path.read_text(encoding="utf-8")
+
+    atk_block = rs_src.split("local function attackPlayer(", 1)[1].split("-- --- Telemetry", 1)[0]
+    oneshot_block = atk_block.split('if tier == "ONE_SHOT" then', 1)[1].split("local maxSkills = 6", 1)[0]
+    burst_block = atk_block.split("local maxSkills = 6", 1)[1]
+    ghost_block = rs_src.split("assassinState.performGhostEscape = function(fromPos, reason)", 1)[1].split("-- --- Alignment", 1)[0]
+    step_block = rs_src.split("function RepService.step()", 1)[1].split("function RepService.destroy()", 1)[0]
+    counter_step = step_block.split("if counter.target ~= nil then", 1)[1].split("if counter.target == nil", 1)[0]
+    hero_opp_step = step_block.split("if heroOppState.active then", 1)[1].split('if Config.get("rep_enabled") ~= true then', 1)[0]
+    main_rep_step = step_block.split("syncDamageFilterSettings()", 1)[1]
+    telem_block = rs_src.split("function RepService.getTelemetryText()", 1)[1].split("-- --- Main Step ---", 1)[0]
+    dest_block = rs_src.split("function RepService.destroy()", 1)[1]
+
+    class SimAssassinEngine:
+        def __init__(self, cfg: dict | None = None) -> None:
+            self.cfg = {
+                "rep_enabled": True,
+                "rep_ghost_escape": True,
+                "rep_abort_hp_pct": 55,
+                "rep_burst_probe_sec": 0.9,
+                "rep_burst_stall_sec": 1.8,
+                "rep_burst_ttk_sec": 3.5,
+                "rep_hop_when_empty": True,
+                "rep_hop_cooldown": 4,
+                "surv_auto_invis": True,
+            }
+            if cfg:
+                self.cfg.update(cfg)
+            self.switch_sync_ready = True
+            self.now = 0.0
+            self.self_hp_pct = 100.0
+            self.is_invisible = False
+            self.at_sky_perch = False
+            self.active_target: dict | None = None
+            self.active_tier = "IDLE"
+            self.active_attack_mode = "NONE"
+            self.strike_count = 0
+            self.strike_sent_at = 0.0
+            self.strike_start_hp = 0.0
+            self.engaged_last_hp: float | None = None
+            self.engaged_last_dmg_at = 0.0
+            self.empty_since_at = 0.0
+            self.tank_cache: set[int] = set()
+            self.stats = {
+                "oneShotKills": 0,
+                "burstKills": 0,
+                "abortedTanks": 0,
+                "ghostEscapes": 0,
+                "emptyHops": 0,
+            }
+            self.tp_calls: list[dict] = []
+            self.remote_calls: list[str] = []
+            self.recloak_calls = 0
+            self.hop_calls: list[dict] = []
+
+        def clear_engagement(self) -> None:
+            self.active_target = None
+            self.active_tier = "IDLE"
+            self.active_attack_mode = "NONE"
+            self.strike_count = 0
+            self.strike_sent_at = 0.0
+            self.strike_start_hp = 0.0
+            self.engaged_last_hp = None
+            self.engaged_last_dmg_at = 0.0
+
+        def perform_ghost_escape(self, from_pos: tuple[float, float, float], reason: str, crowded: bool = False) -> bool:
+            if self.cfg.get("rep_ghost_escape") is False and reason != "low_hp_abort":
+                self.recloak_calls += 1
+                return False
+            if crowded:
+                dest = (-400.0, 4200.0, 200.0)
+            else:
+                dest = (from_pos[0] + 800.0, max(from_pos[1] + 300.0, 450.0), from_pos[2])
+            self.tp_calls.append({"kind": "ghost", "pos": dest, "skyPlatform": True, "emergency": True, "reason": reason})
+            self.recloak_calls += 1
+            if self.cfg.get("surv_auto_invis") and not self.is_invisible:
+                self.remote_calls.append("Skill_Invisible")
+                self.is_invisible = True
+            self.stats["ghostEscapes"] += 1
+            return True
+
+        def attack_player(self, tier: str, attack_mode: str, unlocked: dict) -> list[str]:
+            if not self.switch_sync_ready:
+                return []
+            fired: list[str] = []
+            if tier == "ONE_SHOT":
+                if attack_mode == "PP_FAST" and unlocked.get("SoulAttack"):
+                    fired.append("Skill_SoulAttack_Start")
+                    self.remote_calls.extend(fired)
+                    return fired
+                for skill, rem in (
+                    ("QuickSlash", "Skill_QuickSlash"),
+                    ("BulletPunch", "Skill_BulletPunch"),
+                    ("SpherePunch", "Skill_SpherePunch"),
+                ):
+                    if len(fired) < 2 and unlocked.get(skill):
+                        fired.append(rem)
+                if len(fired) == 0 and unlocked.get("Punch"):
+                    fired.append("Skill_Punch")
+                self.remote_calls.extend(fired)
+                return fired
+            if unlocked.get("KillingIntent"):
+                fired.append("Skill_KillingIntent_Start")
+            burst_skills = 0
+            for skill, rem in (
+                ("SwordRain", "Skill_SwordRain"),
+                ("SlamHammer", "Skill_SlamHammer"),
+                ("SoulReap", "Skill_SoulReap"),
+                ("Hellfire", "Skill_Hellfire"),
+                ("DragonBreath", "Skill_DragonBreath"),
+                ("QuickSlash", "Skill_QuickSlash"),
+                ("PoisonBubble", "Skill_PoisonBubble"),
+                ("SpecialSkills", "Skill_Special"),
+                ("SoulAttack", "Skill_SoulAttack_Start"),
+                ("SpherePunch", "Skill_SpherePunch"),
+                ("BulletPunch", "Skill_BulletPunch"),
+                ("Punch", "Skill_Punch"),
+            ):
+                if burst_skills < 6 and unlocked.get(skill):
+                    fired.append(rem)
+                    burst_skills += 1
+            self.remote_calls.extend(fired)
+            return fired
+
+        def step(self, targets: list[dict], unlocked: dict, crowded_escape: bool = False) -> list[str]:
+            if self.active_target is not None:
+                t = self.active_target
+                if t["hp"] <= 0:
+                    was_os = self.active_tier == "ONE_SHOT"
+                    if was_os:
+                        self.stats["oneShotKills"] += 1
+                    else:
+                        self.stats["burstKills"] += 1
+                    self.clear_engagement()
+                    if was_os:
+                        self.perform_ghost_escape(t["pos"], "oneshot_kill", crowded=crowded_escape)
+                        return []
+                    self.recloak_calls += 1
+                elif self.self_hp_pct <= self.cfg["rep_abort_hp_pct"]:
+                    self.tank_cache.add(t["uid"])
+                    self.stats["abortedTanks"] += 1
+                    pos = t["pos"]
+                    self.clear_engagement()
+                    self.perform_ghost_escape(pos, "low_hp_abort", crowded=crowded_escape)
+                    return []
+                elif self.strike_sent_at > 0.0:
+                    elapsed = self.now - self.strike_sent_at
+                    start_hp = max(1.0, self.strike_start_hp)
+                    drop_ratio = max(0.0, (start_hp - t["hp"]) / start_hp)
+                    rem_ratio = t["hp"] / max(1.0, t["maxHp"])
+                    if self.active_tier == "ONE_SHOT":
+                        if elapsed >= 0.30:
+                            if drop_ratio >= 0.35:
+                                self.active_tier = "FULL_BURST"
+                                self.active_attack_mode = "FULL_MIXED"
+                                self.engaged_last_hp = t["hp"]
+                                self.engaged_last_dmg_at = self.now
+                            else:
+                                self.tank_cache.add(t["uid"])
+                                self.stats["abortedTanks"] += 1
+                                pos = t["pos"]
+                                self.clear_engagement()
+                                self.perform_ghost_escape(pos, "oneshot_abort", crowded=crowded_escape)
+                                return []
+                    else:
+                        min_drop = max(0.5, t["maxHp"] * 0.02)
+                        if self.engaged_last_hp is None or t["hp"] <= (self.engaged_last_hp - min_drop):
+                            self.engaged_last_hp = t["hp"]
+                            self.engaged_last_dmg_at = self.now
+                        abort_reason = None
+                        if elapsed >= self.cfg["rep_burst_probe_sec"] and drop_ratio < 0.08:
+                            abort_reason = "burst_probe_tank"
+                        elif (self.now - self.engaged_last_dmg_at) >= self.cfg["rep_burst_stall_sec"]:
+                            abort_reason = "burst_stall"
+                        elif elapsed >= self.cfg["rep_burst_ttk_sec"] and rem_ratio > 0.20:
+                            abort_reason = "burst_ttk_cap"
+                        if abort_reason is not None:
+                            self.tank_cache.add(t["uid"])
+                            self.stats["abortedTanks"] += 1
+                            pos = t["pos"]
+                            self.clear_engagement()
+                            self.perform_ghost_escape(pos, abort_reason, crowded=crowded_escape)
+                            return []
+
+            if self.active_target is None:
+                valid = [p for p in targets if p["hp"] > 0 and p["uid"] not in self.tank_cache]
+                if valid:
+                    nxt = valid[0]
+                    self.active_target = nxt
+                    self.active_tier = nxt["tier"]
+                    self.active_attack_mode = nxt.get("attackMode", "FS_FAST" if nxt["tier"] == "ONE_SHOT" else "FULL_MIXED")
+                    self.strike_count = 0
+                    self.strike_sent_at = 0.0
+                    self.strike_start_hp = nxt["hp"]
+                    self.engaged_last_hp = nxt["hp"]
+                    self.engaged_last_dmg_at = self.now
+                    self.empty_since_at = 0.0
+                else:
+                    if self.empty_since_at == 0.0:
+                        self.empty_since_at = self.now
+                        if self.cfg["rep_ghost_escape"] and not self.at_sky_perch:
+                            self.perform_ghost_escape((0.0, 100.0, 0.0), "server_empty")
+                    hop_cd = max(3, int(self.cfg["rep_hop_cooldown"]))
+                    if self.cfg["rep_hop_when_empty"] and (self.now - self.empty_since_at) >= hop_cd:
+                        self.empty_since_at = self.now
+                        self.stats["emptyHops"] += 1
+                        self.hop_calls.append({"reason": "Rep Hunter: no targets", "preferHighPop": True, "fallbackMode": "Any"})
+                    return []
+
+            if not self.switch_sync_ready:
+                return []
+
+            self.tp_calls.append({"kind": "pvp", "pos": self.active_target["pos"]})
+            if self.active_tier == "ONE_SHOT" and self.strike_sent_at > 0.0 and (self.now - self.strike_sent_at) < 0.12:
+                return []
+            fired = self.attack_player(self.active_tier, self.active_attack_mode, unlocked)
+            if len(fired) > 0:
+                self.strike_count += 1
+                if self.strike_sent_at == 0.0:
+                    self.strike_sent_at = self.now
+                    self.strike_start_hp = self.active_target["hp"]
+                    self.engaged_last_hp = self.active_target["hp"]
+                    self.engaged_last_dmg_at = self.now
+            return fired
+
+    full_unlocked = {
+        "KillingIntent": True,
+        "SwordRain": True,
+        "SlamHammer": True,
+        "SoulReap": True,
+        "Hellfire": True,
+        "DragonBreath": True,
+        "QuickSlash": True,
+        "PoisonBubble": True,
+        "SpecialSkills": True,
+        "SoulAttack": True,
+        "SpherePunch": True,
+        "BulletPunch": True,
+        "Punch": True,
+    }
+    forbidden_oneshot = {
+        "Skill_KillingIntent_Start",
+        "Skill_SwordRain",
+        "Skill_SlamHammer",
+        "Skill_SoulReap",
+        "Skill_Hellfire",
+        "Skill_DragonBreath",
+        "Skill_PoisonBubble",
+        "Skill_Special",
+    }
+
+    # --- Test 1: Pre-Warp switchSyncReady Gate ---
+    eng1 = SimAssassinEngine()
+    eng1.switch_sync_ready = False
+    t1 = {"uid": 1001, "hp": 100.0, "maxHp": 100.0, "pos": (10.0, 50.0, 10.0), "tier": "ONE_SHOT", "attackMode": "FS_FAST"}
+    fired_sync = eng1.step([t1], full_unlocked)
+    tp_during_sync = len(eng1.tp_calls)
+    eng1.switch_sync_ready = True
+    fired_after_sync = eng1.step([t1], full_unlocked)
+    check(
+        "v9.2.P2.PreWarpSwitchSyncGate",
+        "if not switchSyncReady then" in counter_step
+        and counter_step.index("if not switchSyncReady then") < counter_step.index("positionForPvP(cHrp)")
+        and "if not switchSyncReady then" in hero_opp_step
+        and hero_opp_step.index("if not switchSyncReady then") < hero_opp_step.index("positionForPvP(tHrp)")
+        and "if not switchSyncReady then" in main_rep_step
+        and main_rep_step.index("if not switchSyncReady then") < main_rep_step.index("positionForPvP(targetHrp)")
+        and tp_during_sync == 0
+        and len(fired_sync) == 0
+        and len(eng1.tp_calls) == 1
+        and len(fired_after_sync) == 2,
+        f"tp_sync={tp_during_sync}, fired_after={fired_after_sync}",
+    )
+
+    # --- Test 2: ONE_SHOT Stealth Strike, 0.12s Micro-Hold & Instant Ghost Escape ---
+    eng2 = SimAssassinEngine()
+    t2 = {"uid": 2001, "hp": 100.0, "maxHp": 100.0, "pos": (100.0, 50.0, 100.0), "tier": "ONE_SHOT", "attackMode": "FS_FAST"}
+    eng2.now = 10.0
+    fired_os = eng2.step([t2], full_unlocked)
+    eng2.now = 10.08
+    fired_hold = eng2.step([t2], full_unlocked)
+    t2["hp"] = 0.0
+    eng2.now = 10.16
+    eng2.step([t2], full_unlocked)
+    ghost_tps = [c for c in eng2.tp_calls if c["kind"] == "ghost"]
+    escape_dist = ((ghost_tps[0]["pos"][0] - 100.0) ** 2 + (ghost_tps[0]["pos"][2] - 100.0) ** 2) ** 0.5 if ghost_tps else 0.0
+
+    eng2_pp = SimAssassinEngine()
+    t2_pp = {"uid": 2002, "hp": 100.0, "maxHp": 100.0, "pos": (0.0, 50.0, 0.0), "tier": "ONE_SHOT", "attackMode": "PP_FAST"}
+    eng2_pp.now = 1.0
+    fired_pp = eng2_pp.step([t2_pp], full_unlocked)
+
+    check(
+        "v9.2.P2.OneShotStealthAndGhostEscape",
+        all(rem not in oneshot_block for rem in forbidden_oneshot)
+        and '"Skill_QuickSlash"' in oneshot_block
+        and '"Skill_BulletPunch"' in oneshot_block
+        and '"Skill_SpherePunch"' in oneshot_block
+        and '"Skill_Punch"' in oneshot_block
+        and '"Skill_SoulAttack_Start"' in oneshot_block
+        and "skillsFired < 2" in oneshot_block
+        and "(now - assassinState.strikeSentAt) < 0.12" in main_rep_step
+        and "Movement.tpTo(escapeCf, { skyPlatform = true, emergency = true })" in ghost_block
+        and "TrainService.requestImmediateRecloak" in ghost_block
+        and '{ "Skill_Invisible" }, { priority = true }' in ghost_block
+        and "Movement.getSkyPerchPos()" in ghost_block
+        and len(fired_os) <= 2
+        and set(fired_os).isdisjoint(forbidden_oneshot)
+        and len(fired_hold) == 0
+        and fired_pp == ["Skill_SoulAttack_Start"]
+        and eng2.stats["oneShotKills"] == 1
+        and eng2.stats["ghostEscapes"] == 1
+        and eng2.recloak_calls == 1
+        and len(ghost_tps) == 1
+        and ghost_tps[0]["emergency"] is True
+        and escape_dist >= 500.0,
+        f"fired_os={fired_os}, fired_pp={fired_pp}, escape_dist={escape_dist:.1f}",
+    )
+
+    # --- Test 3: ONE_SHOT Dynamic Escalation vs Tank Abort ---
+    eng3_esc = SimAssassinEngine()
+    t3_esc = {"uid": 3001, "hp": 100.0, "maxHp": 100.0, "pos": (0.0, 50.0, 0.0), "tier": "ONE_SHOT", "attackMode": "FS_FAST"}
+    eng3_esc.now = 20.0
+    eng3_esc.step([t3_esc], full_unlocked)
+    t3_esc["hp"] = 50.0
+    eng3_esc.now = 20.32
+    fired_esc = eng3_esc.step([t3_esc], full_unlocked)
+
+    eng3_abt = SimAssassinEngine()
+    t3_tank = {"uid": 3002, "hp": 100.0, "maxHp": 100.0, "pos": (0.0, 50.0, 0.0), "tier": "ONE_SHOT", "attackMode": "FS_FAST"}
+    t3_next = {"uid": 3003, "hp": 100.0, "maxHp": 100.0, "pos": (50.0, 50.0, 0.0), "tier": "ONE_SHOT", "attackMode": "FS_FAST"}
+    eng3_abt.now = 30.0
+    eng3_abt.step([t3_tank, t3_next], full_unlocked)
+    t3_tank["hp"] = 95.0
+    eng3_abt.now = 30.32
+    eng3_abt.step([t3_tank, t3_next], full_unlocked)
+    eng3_abt.now = 30.40
+    eng3_abt.step([t3_tank, t3_next], full_unlocked)
+
+    check(
+        "v9.2.P2.OneShotEscalationVsTankAbort",
+        "if elapsedStrike >= 0.30 then" in main_rep_step
+        and "if hpDropRatio >= 0.35 then" in main_rep_step
+        and 'assassinState.activeTier = "FULL_BURST"' in main_rep_step
+        and 'RepService.recordTankPlayer(activeTarget, "oneshot_failed_tank")' in main_rep_step
+        and "local maxSkills = 6" in atk_block
+        and "skillsFired < maxSkills" in burst_block
+        and eng3_esc.active_tier == "FULL_BURST"
+        and len(fired_esc) > 2
+        and "Skill_SwordRain" in fired_esc
+        and "Skill_SlamHammer" in fired_esc
+        and eng3_abt.stats["abortedTanks"] == 1
+        and eng3_abt.stats["ghostEscapes"] == 1
+        and 3002 in eng3_abt.tank_cache
+        and eng3_abt.active_target is not None
+        and eng3_abt.active_target["uid"] == 3003,
+        f"esc_skills={len(fired_esc)}, next_uid={eng3_abt.active_target and eng3_abt.active_target['uid']}",
+    )
+
+    # --- Test 4: FULL_BURST Watchdogs (Probe, Stall, TTK Cap, Low Self HP) ---
+    def run_watchdog_case(kind: str) -> tuple[bool, int, int]:
+        eng = SimAssassinEngine()
+        tgt = {"uid": 4001, "hp": 100.0, "maxHp": 100.0, "pos": (0.0, 50.0, 0.0), "tier": "FULL_BURST", "attackMode": "FULL_MIXED"}
+        eng.now = 1.0
+        eng.step([tgt], full_unlocked)
+        if kind == "probe":
+            tgt["hp"] = 95.0
+            eng.now = 1.95
+            eng.step([tgt], full_unlocked)
+        elif kind == "stall":
+            tgt["hp"] = 85.0
+            eng.now = 1.4
+            eng.step([tgt], full_unlocked)
+            tgt["hp"] = 84.5
+            eng.now = 2.4
+            eng.step([tgt], full_unlocked)
+            tgt["hp"] = 84.0
+            eng.now = 3.25
+            eng.step([tgt], full_unlocked)
+        elif kind == "ttk":
+            for step_t, hp_val in ((1.6, 85.0), (2.4, 70.0), (3.2, 55.0), (4.0, 42.0), (4.55, 40.0)):
+                tgt["hp"] = hp_val
+                eng.now = step_t
+                eng.step([tgt], full_unlocked)
+        elif kind == "low_hp":
+            eng.self_hp_pct = 50.0
+            eng.now = 1.2
+            eng.step([tgt], full_unlocked)
+        return (4001 in eng.tank_cache), eng.stats["abortedTanks"], eng.stats["ghostEscapes"]
+
+    wd_probe = run_watchdog_case("probe")
+    wd_stall = run_watchdog_case("stall")
+    wd_ttk = run_watchdog_case("ttk")
+    wd_lowhp = run_watchdog_case("low_hp")
+
+    check(
+        "v9.2.P2.FullBurstWatchdogsAndLowHpAbort",
+        "elapsedStrike >= probeSec and hpDropRatio < 0.08" in main_rep_step
+        and '(now - engagedLastDmgAt) >= stallSec' in main_rep_step
+        and "elapsedStrike >= ttkSec and remHpRatio > 0.20" in main_rep_step
+        and "math.max(0.5, (tonumber(hum.MaxHealth) or 100) * 0.02)" in main_rep_step
+        and 'State.getHpPercent() <= (tonumber(Config.get("rep_abort_hp_pct")) or 55)' in main_rep_step
+        and 'RepService.recordTankPlayer(activeTarget, "low_hp_abort")' in main_rep_step
+        and wd_probe == (True, 1, 1)
+        and wd_stall == (True, 1, 1)
+        and wd_ttk == (True, 1, 1)
+        and wd_lowhp == (True, 1, 1),
+        f"probe={wd_probe}, stall={wd_stall}, ttk={wd_ttk}, low_hp={wd_lowhp}",
+    )
+
+    # --- Test 5: Fast Empty Hop & Hero Opp Tank Abort ---
+    eng5 = SimAssassinEngine({"rep_hop_cooldown": 4, "rep_hop_when_empty": True})
+    eng5.now = 100.0
+    eng5.step([], full_unlocked)
+    eng5.now = 103.5
+    eng5.step([], full_unlocked)
+    hops_before = len(eng5.hop_calls)
+    eng5.now = 104.1
+    eng5.step([], full_unlocked)
+
+    check(
+        "v9.2.P2.FastEmptyHopAndHeroOppUpgrade",
+        'assassinState.performGhostEscape(nil, "server_empty")' in main_rep_step
+        and 'local hopCd = math.max(3, tonumber(Config.get("rep_hop_cooldown")) or 45)' in main_rep_step
+        and "assassinState.stats.emptyHops = (tonumber(assassinState.stats.emptyHops) or 0) + 1" in main_rep_step
+        and 'TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "Any" })' in main_rep_step
+        and "(now - heroOppState.strikeSentAt) >= 0.50" in hero_opp_step
+        and 'RepService.recordTankPlayer(tPlr, "hero_opp_tank")' in hero_opp_step
+        and 'tier = "ONE_SHOT"' in hero_opp_step
+        and eng5.stats["ghostEscapes"] == 1
+        and hops_before == 0
+        and len(eng5.hop_calls) == 1
+        and eng5.hop_calls[0]["preferHighPop"] is True
+        and eng5.stats["emptyHops"] == 1,
+        f"empty_ghost={eng5.stats['ghostEscapes']}, empty_hops={eng5.stats['emptyHops']}",
+    )
+
+    # --- Test 6: AutoBest v9.2.0 PvP Presets, Telemetry, Destroy & Zero New Locals ---
+    hh_branch = ab_src.split('elseif canonical == "hero_hunter" then', 1)[1].split('elseif canonical == "pvp_rampage" then', 1)[0]
+    pr_branch = ab_src.split('elseif canonical == "pvp_rampage" then', 1)[1].split("return patch, {", 1)[0]
+    rs_funcs = analyze_luau_function_locals(rs_path)
+    rs_chunk = dict(rs_funcs).get("<chunk>", 999)
+    rs_top_lines = sum(1 for ln in rs_src.splitlines() if ln.startswith("local "))
+    rs_max_fn, rs_max_cnt = max(rs_funcs, key=lambda x: x[1])
+
+    check(
+        "v9.2.P2.AutoBestPresetsTelemetryDestroyAndLocalBudget",
+        "patch.rep_hop_cooldown = 4" in hh_branch
+        and "patch.rep_oneshot_mult = 5.0" in hh_branch
+        and "patch.rep_ghost_escape = true" in hh_branch
+        and "patch.rep_apex_bystander_veto = true" in hh_branch
+        and "patch.rep_bystander_radius = 300" in hh_branch
+        and "patch.rep_abort_hp_pct = 55" in hh_branch
+        and "patch.rep_hop_cooldown = 4" in pr_branch
+        and "patch.rep_oneshot_mult = 4.0" in pr_branch
+        and "patch.rep_ghost_escape = true" in pr_branch
+        and "patch.rep_apex_bystander_veto = true" in pr_branch
+        and "patch.rep_bystander_radius = 300" in pr_branch
+        and "patch.rep_abort_hp_pct = 50" in pr_branch
+        and "Assassin [%s]: 1-Shot %d | Burst %d | Abort %d | Ghost %d | TankCache %d" in telem_block
+        and 'assassinState.activeAttackMode = "NONE"' in dest_block
+        and "assassinState.strikeStartMaxHp = 100" in dest_block
+        and "assassinState.lastQuickRecloakAt = 0" in dest_block
+        and "heroOppState.strikeSentAt = 0" in dest_block
+        and "heroOppState.strikeStartHp = 0" in dest_block
+        and 'heroOppState.attackMode = "FS_FAST"' in dest_block
+        and rs_chunk == 61
+        and rs_top_lines == 61
+        and rs_max_cnt < 160,
+        f"rep_service=(chunk={rs_chunk},top={rs_top_lines},max={rs_max_fn}:{rs_max_cnt})",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.1.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -13727,6 +14204,7 @@ def main() -> int:
     test_v9_1_phase3_contracts()
     test_v9_1_phase5_contracts()
     test_v9_2_phase1_contracts()
+    test_v9_2_phase2_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

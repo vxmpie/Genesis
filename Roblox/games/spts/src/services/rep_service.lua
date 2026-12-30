@@ -138,6 +138,9 @@ local heroOppState = {
     nemesisLastScanAt = 0,
     nemesisCooldownUntil = 0,
     nemesisHasCandidate = false,
+    strikeSentAt = 0,
+    strikeStartHp = 0,
+    attackMode = "FS_FAST",
 }
 local assassinState = {
     tankCachePath = "GenesisHub/cache/pvp_tank_cache.json",
@@ -145,10 +148,13 @@ local assassinState = {
     tankCacheLoaded = false,
     tankCache = {},
     activeTier = "IDLE",
+    activeAttackMode = "NONE",
     lastTargetName = "None",
     strikeCount = 0,
     strikeSentAt = 0,
     strikeStartHp = 0,
+    strikeStartMaxHp = 100,
+    lastQuickRecloakAt = 0,
     pendingEscape = false,
     escapeReason = nil,
     stats = {
@@ -374,6 +380,82 @@ local function endKillingIntent()
         counter.killingIntentActive = false
         State.fireRemote({ "Skill_KillingIntent_End" })
     end
+end
+
+assassinState.performGhostEscape = function(fromPos, reason)
+    endSoulAttack()
+    endKillingIntent()
+    if State.isDead == true then
+        return false
+    end
+    if Config.get("rep_ghost_escape") == false and reason ~= "low_hp_abort" then
+        if type(TrainService.requestImmediateRecloak) == "function" then
+            pcall(TrainService.requestImmediateRecloak)
+        end
+        return false
+    end
+    local origin = nil
+    if typeof(fromPos) == "Vector3" then
+        origin = fromPos
+    else
+        local myHrp = State.getHRP()
+        origin = myHrp and myHrp.Position or Vector3.new(0, 300, 0)
+    end
+    local skipFriends = Config.get("rep_skip_friends") ~= false
+    local skipAllies = Config.get("rep_skip_allies") ~= false
+    local escapeCf = nil
+    for _ = 1, 4 do
+        local angle = math.random() * math.pi * 2
+        local dist = math.random(650, 1150)
+        local dy = math.random(220, 380)
+        local candPos = Vector3.new(
+            origin.X + math.cos(angle) * dist,
+            math.max(origin.Y + dy, 450),
+            origin.Z + math.sin(angle) * dist
+        )
+        local clampedCf = (type(Movement.clampToWorldBounds) == "function")
+            and Movement.clampToWorldBounds(CFrame.new(candPos))
+            or CFrame.new(candPos)
+        local clear = true
+        for _, other in ipairs(Players:GetPlayers()) do
+            if other ~= LocalPlayer then
+                local skipO = (skipFriends and State.isFriendCached(other, false))
+                    or (skipAllies and KillLogService.isAllySquadMember(other))
+                if not skipO then
+                    local oChar = other.Character
+                    local oHrp = oChar and oChar:FindFirstChild("HumanoidRootPart")
+                    if oHrp and (oHrp.Position - clampedCf.Position).Magnitude <= 350 then
+                        clear = false
+                        break
+                    end
+                end
+            end
+        end
+        if clear then
+            escapeCf = clampedCf
+            break
+        end
+    end
+    if not escapeCf then
+        escapeCf = CFrame.new(Movement.getSkyPerchPos())
+    end
+    Movement.tpTo(escapeCf, { skyPlatform = true, emergency = true })
+    if type(TrainService.requestImmediateRecloak) == "function" then
+        pcall(TrainService.requestImmediateRecloak)
+    end
+    if Config.get("surv_auto_invis") == true and not State.isLocalInvisible() then
+        local unlocked = Registry.getUnlockedSkills()
+        if type(unlocked) == "table"
+            and unlocked.Invisible == true
+            and (os.clock() - (assassinState.lastQuickRecloakAt or 0)) >= 1.0
+        then
+            assassinState.lastQuickRecloakAt = os.clock()
+            State.fireRemote({ "Skill_Invisible" }, { priority = true })
+        end
+    end
+    assassinState.stats.ghostEscapes = (tonumber(assassinState.stats.ghostEscapes) or 0) + 1
+    Watcher.recordAction("REP_GHOST", "Ghost Escape (" .. tostring(reason or "done") .. ")")
+    return true
 end
 
 -- --- Alignment & Target Safety ---
@@ -847,6 +929,14 @@ local function clearEngagement()
     engagedStartAt = 0
     engagedLastHp = nil
     engagedLastDmgAt = 0
+    assassinState.activeTier = "IDLE"
+    assassinState.activeAttackMode = "NONE"
+    assassinState.strikeCount = 0
+    assassinState.strikeSentAt = 0
+    assassinState.strikeStartHp = 0
+    assassinState.strikeStartMaxHp = 100
+    assassinState.pendingEscape = false
+    assassinState.escapeReason = nil
     State.setCombatTarget("None")
 end
 
@@ -876,6 +966,9 @@ local function endCounter(restorePos)
     if restorePos and retCf and not State.isDead then
         Movement.tpTo(retCf, { skyPlatform = true })
     end
+    if type(TrainService.requestImmediateRecloak) == "function" then
+        pcall(TrainService.requestImmediateRecloak)
+    end
 end
 
 local function endHeroOpp(restorePos)
@@ -892,6 +985,9 @@ local function endHeroOpp(restorePos)
     heroOppState.returnCf = nil
     heroOppState.savedSwitches = nil
     heroOppState.hasCandidate = false
+    heroOppState.strikeSentAt = 0
+    heroOppState.strikeStartHp = 0
+    heroOppState.attackMode = "FS_FAST"
     heroOppState.cooldownUntil = os.clock() + 25.0
     if Config.get("rep_enabled") ~= true and type(saved) == "table" then
         applyDamageSwitches(saved.DmgHeroes, saved.DmgVillains, saved.DmgInnocents)
@@ -1089,9 +1185,9 @@ local function getPvPAimPos(targetHrp)
     return basePos
 end
 
-local function attackPlayer(targetPlr, targetHrp, unlocked)
+local function attackPlayer(targetPlr, targetHrp, unlocked, tierOpts)
     if not switchSyncReady then
-        return
+        return 0
     end
     ensureSpecialRemoteBound()
     local targetPos = getPvPAimPos(targetHrp)
@@ -1102,9 +1198,81 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
     local soulRange = math.min(500, pp / 10000)
     local hasForceField = myChar ~= nil and myChar:FindFirstChildOfClass("ForceField") ~= nil
     if hasForceField then
-        return
+        return 0
     end
     local skillsFired = 0
+    local tier = (type(tierOpts) == "table" and type(tierOpts.tier) == "string" and tierOpts.tier ~= "")
+        and tierOpts.tier
+        or "FULL_BURST"
+    local attackMode = (type(tierOpts) == "table" and type(tierOpts.attackMode) == "string" and tierOpts.attackMode ~= "")
+        and tierOpts.attackMode
+        or "FULL_MIXED"
+    local isHoverStance = tostring(Config.get("rep_position_mode") or "Auto") == "Hover Above"
+        or State.combatStance == "Hover Above"
+
+    if tier == "ONE_SHOT" then
+        if attackMode == "PP_FAST"
+            and unlocked.SoulAttack
+            and soulRange >= 15
+            and dist <= soulRange
+            and isSkillReady("SoulAttack")
+        then
+            local now = os.clock()
+            if (not soulAttacking) or counter.soulTargetPlr ~= targetPlr or (now - counter.lastSoulRefreshAt) >= 4.0 then
+                if firePvpRemote({ "Skill_SoulAttack_Start", targetPlr }, true) then
+                    soulAttacking = true
+                    State.isSoulAttacking = true
+                    counter.soulTargetPlr = targetPlr
+                    counter.lastSoulRefreshAt = now
+                    markSkillUsed("SoulAttack")
+                    skillsFired = skillsFired + 1
+                end
+            end
+            return skillsFired
+        end
+
+        if skillsFired < 2 and dist <= 600 and unlocked.QuickSlash and isSkillReady("QuickSlash") then
+            if firePvpRemote({ "Skill_QuickSlash", targetPlr }, true) then
+                markSkillUsed("QuickSlash")
+                skillsFired = skillsFired + 1
+            end
+        end
+
+        if skillsFired < 2 and dist <= 600 and unlocked.BulletPunch and isSkillReady("BulletPunch") then
+            punchHand = (punchHand == "Left") and "Right" or "Left"
+            if firePvpRemote({ "Skill_BulletPunch", punchHand, targetPos }, true) then
+                markSkillUsed("BulletPunch")
+                skillsFired = skillsFired + 1
+            end
+        end
+
+        if skillsFired < 2 and dist <= 600 and unlocked.SpherePunch and isSkillReady("SpherePunch") then
+            if firePvpRemote({ "Skill_SpherePunch", targetPos }, true) then
+                markSkillUsed("SpherePunch")
+                skillsFired = skillsFired + 1
+            end
+        end
+
+        if skillsFired == 0
+            and unlocked.Punch
+            and (not isHoverStance)
+            and isSkillReady("Punch")
+        then
+            if dist <= 13 then
+                punchHand = (punchHand == "Left") and "Right" or "Left"
+                if firePvpRemote({ "Skill_Punch", punchHand }, false) then
+                    markSkillUsed("Punch")
+                    skillsFired = skillsFired + 1
+                end
+            else
+                State.recordPunchReachBlocked()
+            end
+        end
+
+        return skillsFired
+    end
+
+    local maxSkills = 6
 
     if unlocked.KillingIntent
         and pp >= 1e8
@@ -1121,59 +1289,59 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.SwordRain and isSkillReady("SwordRain") then
+    if skillsFired < maxSkills and dist <= 600 and unlocked.SwordRain and isSkillReady("SwordRain") then
         if firePvpRemote({ "Skill_SwordRain", targetPlr }, true) then
             markSkillUsed("SwordRain")
             skillsFired = skillsFired + 1
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.SlamHammer and isSkillReady("SlamHammer") then
+    if skillsFired < maxSkills and dist <= 600 and unlocked.SlamHammer and isSkillReady("SlamHammer") then
         if firePvpRemote({ "Skill_SlamHammer", targetPlr }, true) then
             markSkillUsed("SlamHammer")
             skillsFired = skillsFired + 1
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.SoulReap and isSkillReady("SoulReap") then
+    if skillsFired < maxSkills and dist <= 600 and unlocked.SoulReap and isSkillReady("SoulReap") then
         if firePvpRemote({ "Skill_SoulReap", targetPlr }, true) then
             markSkillUsed("SoulReap")
             skillsFired = skillsFired + 1
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.Hellfire and isSkillReady("Hellfire") then
+    if skillsFired < maxSkills and dist <= 600 and unlocked.Hellfire and isSkillReady("Hellfire") then
         if firePvpRemote({ "Skill_Hellfire", targetPlr }, true) then
             markSkillUsed("Hellfire")
             skillsFired = skillsFired + 1
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.DragonBreath and isSkillReady("DragonBreath") then
+    if skillsFired < maxSkills and dist <= 600 and unlocked.DragonBreath and isSkillReady("DragonBreath") then
         if firePvpRemote({ "Skill_DragonBreath", targetPlr }, true) then
             markSkillUsed("DragonBreath")
             skillsFired = skillsFired + 1
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.QuickSlash and isSkillReady("QuickSlash") then
+    if skillsFired < maxSkills and dist <= 600 and unlocked.QuickSlash and isSkillReady("QuickSlash") then
         if firePvpRemote({ "Skill_QuickSlash", targetPlr }, true) then
             markSkillUsed("QuickSlash")
             skillsFired = skillsFired + 1
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.PoisonBubble and isSkillReady("PoisonBubble") then
+    if skillsFired < maxSkills and dist <= 600 and unlocked.PoisonBubble and isSkillReady("PoisonBubble") then
         if firePvpRemote({ "Skill_PoisonBubble", targetPlr }, true) then
             markSkillUsed("PoisonBubble")
             skillsFired = skillsFired + 1
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and type(unlocked.SpecialSkills) == "table" then
+    if skillsFired < maxSkills and dist <= 600 and type(unlocked.SpecialSkills) == "table" then
         local speedMult = State.hasFastSkillSpeed() and 0.5 or 1.0
         for _, skillId in ipairs(unlocked.SpecialSkills) do
-            if skillsFired >= MAX_SKILLS_PER_TICK then
+            if skillsFired >= maxSkills then
                 break
             end
             local nowSpecial = os.clock()
@@ -1197,7 +1365,7 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK
+    if skillsFired < maxSkills
         and unlocked.SoulAttack
         and (not hasForceField)
         and soulRange >= 15
@@ -1217,14 +1385,14 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.SpherePunch and isSkillReady("SpherePunch") then
+    if skillsFired < maxSkills and dist <= 600 and unlocked.SpherePunch and isSkillReady("SpherePunch") then
         if firePvpRemote({ "Skill_SpherePunch", targetPos }, true) then
             markSkillUsed("SpherePunch")
             skillsFired = skillsFired + 1
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.BulletPunch and isSkillReady("BulletPunch") then
+    if skillsFired < maxSkills and dist <= 600 and unlocked.BulletPunch and isSkillReady("BulletPunch") then
         punchHand = (punchHand == "Left") and "Right" or "Left"
         if firePvpRemote({ "Skill_BulletPunch", punchHand, targetPos }, true) then
             markSkillUsed("BulletPunch")
@@ -1232,9 +1400,7 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
         end
     end
 
-    local isHoverStance = tostring(Config.get("rep_position_mode") or "Auto") == "Hover Above"
-        or State.combatStance == "Hover Above"
-    if skillsFired < MAX_SKILLS_PER_TICK
+    if skillsFired < maxSkills
         and unlocked.Punch
         and (not isHoverStance)
         and (not soulAttacking)
@@ -1245,11 +1411,14 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
             punchHand = (punchHand == "Left") and "Right" or "Left"
             if firePvpRemote({ "Skill_Punch", punchHand }, false) then
                 markSkillUsed("Punch")
+                skillsFired = skillsFired + 1
             end
         else
             State.recordPunchReachBlocked()
         end
     end
+
+    return skillsFired
 end
 
 -- --- Telemetry & Diagnostics ---
@@ -1353,8 +1522,9 @@ function RepService.getTelemetryText()
     local rep = State.getStat("Reputation")
     local status = tostring(State.getStat("Status") or "Innocent")
     local s = RepService.getServerSummary()
+    local st = RepService.getPvpHunterStats()
     return string.format(
-        "Rep: %s (%s) | Session Kills: %d\nServer: %d Hero / %d Inno / %d Villain | Valid: %d | Target: %s",
+        "Rep: %s (%s) | Session Kills: %d\nServer: %d Hero / %d Inno / %d Villain | Valid: %d | Target: %s\nAssassin [%s]: 1-Shot %d | Burst %d | Abort %d | Ghost %d | TankCache %d",
         State.formatNumber(rep),
         status,
         State.repKills or 0,
@@ -1362,7 +1532,13 @@ function RepService.getTelemetryText()
         s.innocents,
         s.villains,
         s.validTargets,
-        s.activeTarget
+        s.activeTarget,
+        st.activeTier,
+        st.oneShotKills,
+        st.burstKills,
+        st.abortedTanks,
+        st.ghostEscapes,
+        st.tankCacheCount
     )
 end
 
@@ -1395,6 +1571,11 @@ function RepService.step()
             return false
         end
 
+        if not switchSyncReady then
+            State.setDoing("Counter: Syncing switches...", "Counter")
+            return true
+        end
+
         State.isCombatEngaged = true
         State.isCounterAttacking = true
         TrainService.unequipTrainingLocks()
@@ -1403,7 +1584,7 @@ function RepService.step()
         positionForPvP(cHrp)
         State.setCombatTarget(string.format("[COUNTER] %s (%s)", cTarget.Name, formatTargetHp(cHum)))
         State.setDoing("Counter-Attack: " .. cTarget.Name, "Counter")
-        attackPlayer(cTarget, cHrp, unlocked)
+        attackPlayer(cTarget, cHrp, unlocked, { tier = "FULL_BURST", attackMode = "FULL_MIXED" })
         return true
     end
 
@@ -1429,6 +1610,7 @@ function RepService.step()
         if not heroOppState.active then
             local cand = findHeroOppCandidate(unlocked)
             if cand then
+                local oppCls = RepService.classifyPvpTarget(cand, unlocked, { skipBystanderCheck = true })
                 local myHrp = State.getHRP()
                 local data = State.getClientData()
                 local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
@@ -1440,6 +1622,9 @@ function RepService.step()
                 heroOppState.returnCf = myHrp and myHrp.CFrame or nil
                 heroOppState.target = cand
                 heroOppState.startedAt = now
+                heroOppState.strikeSentAt = 0
+                heroOppState.strikeStartHp = 0
+                heroOppState.attackMode = (type(oppCls) == "table" and oppCls.attackMode) or "FS_FAST"
                 heroOppState.active = true
                 lastSettingKey = "HeroOpp"
                 applyDamageSwitches(false, true, false)
@@ -1458,6 +1643,7 @@ function RepService.step()
                 return false
             elseif (not tPlr) or (not tPlr.Parent) or (not tChar) or (not tHum) or tHum.Health <= 0 then
                 if tPlr and tHum and tHum.Health <= 0 then
+                    assassinState.stats.oneShotKills = (tonumber(assassinState.stats.oneShotKills) or 0) + 1
                     State.recordRepKill()
                     recordRepKillCooldown(tPlr.UserId)
                     Watcher.recordAction("REP_OPP", "Eliminated villain " .. tPlr.Name .. " (+Good Rep)")
@@ -1468,6 +1654,20 @@ function RepService.step()
                 endHeroOpp(true)
                 return false
             end
+            if heroOppState.strikeSentAt > 0 and (now - heroOppState.strikeSentAt) >= 0.50 then
+                local startHp = math.max(1, tonumber(heroOppState.strikeStartHp) or tHum.MaxHealth or 1)
+                local dropRatio = math.max(0, (startHp - tHum.Health) / startHp)
+                if dropRatio < 0.20 then
+                    RepService.recordTankPlayer(tPlr, "hero_opp_tank")
+                    assassinState.stats.abortedTanks = (tonumber(assassinState.stats.abortedTanks) or 0) + 1
+                    endHeroOpp(true)
+                    return false
+                end
+            end
+            if not switchSyncReady then
+                State.setDoing("Hero Opp: Syncing switches...", "Rep")
+                return true
+            end
             State.isCombatEngaged = true
             TrainService.unequipTrainingLocks()
             TrainService.unequipChainIfNeeded()
@@ -1475,7 +1675,14 @@ function RepService.step()
             positionForPvP(tHrp)
             State.setCombatTarget(string.format("[HERO-OPP] %s (%s)", tPlr.Name, formatTargetHp(tHum)))
             State.setDoing("Hero Rep Snipe: " .. tPlr.Name, "Rep")
-            attackPlayer(tPlr, tHrp, unlocked)
+            local fired = attackPlayer(tPlr, tHrp, unlocked, {
+                tier = "ONE_SHOT",
+                attackMode = heroOppState.attackMode or "FS_FAST",
+            })
+            if (tonumber(fired) or 0) > 0 and heroOppState.strikeSentAt == 0 then
+                heroOppState.strikeSentAt = now
+                heroOppState.strikeStartHp = tHum.Health
+            end
             return true
         end
     end
@@ -1493,7 +1700,8 @@ function RepService.step()
     if State.deaths > lastDeathCount then
         lastDeathCount = State.deaths
         if activeTarget then
-            blacklistPlayer(activeTarget, "killed us")
+            RepService.recordTankPlayer(activeTarget, "killed us")
+            assassinState.stats.abortedTanks = (tonumber(assassinState.stats.abortedTanks) or 0) + 1
             clearEngagement()
         end
     end
@@ -1501,28 +1709,91 @@ function RepService.step()
     if activeTarget then
         local char = activeTarget.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
         if (not activeTarget.Parent) or (not char) or (not hum) or hum.Health <= 0 then
+            local escapeFrom = hrp and hrp.Position or (State.getHRP() and State.getHRP().Position or nil)
+            local wasOneShot = (assassinState.activeTier == "ONE_SHOT")
             if hum and hum.Health <= 0 then
                 State.recordRepKill()
                 recordRepKillCooldown(activeTarget.UserId)
-                Watcher.recordAction("REP", "Eliminated " .. activeTarget.Name .. " (24h CD)")
+                if wasOneShot then
+                    assassinState.stats.oneShotKills = (tonumber(assassinState.stats.oneShotKills) or 0) + 1
+                else
+                    assassinState.stats.burstKills = (tonumber(assassinState.stats.burstKills) or 0) + 1
+                end
+                Watcher.recordAction("REP", string.format("Eliminated %s [%s] (24h CD)", activeTarget.Name, tostring(assassinState.activeTier)))
             end
             clearEngagement()
+            if wasOneShot then
+                assassinState.performGhostEscape(escapeFrom, "oneshot_kill")
+                return true
+            elseif type(TrainService.requestImmediateRecloak) == "function" then
+                pcall(TrainService.requestImmediateRecloak)
+            end
         elseif isProtectedTarget(activeTarget) or not matchesSide(RepService.getPlayerReputation(activeTarget)) then
+            local escapeFrom = hrp and hrp.Position or nil
             clearEngagement()
-        else
-            if engagedLastHp == nil or hum.Health < (engagedLastHp - 0.5) then
-                engagedLastHp = hum.Health
-                engagedLastDmgAt = now
-            elseif (now - engagedLastDmgAt) >= STALL_BLACKLIST_SEC then
-                blacklistPlayer(activeTarget, "no damage > 4.5s")
-                clearEngagement()
+            assassinState.performGhostEscape(escapeFrom, "target_safe")
+        elseif State.getHpPercent() <= (tonumber(Config.get("rep_abort_hp_pct")) or 55) then
+            local escapeFrom = hrp and hrp.Position or nil
+            RepService.recordTankPlayer(activeTarget, "low_hp_abort")
+            assassinState.stats.abortedTanks = (tonumber(assassinState.stats.abortedTanks) or 0) + 1
+            clearEngagement()
+            assassinState.performGhostEscape(escapeFrom, "low_hp_abort")
+            return true
+        elseif assassinState.strikeSentAt > 0 then
+            local elapsedStrike = now - assassinState.strikeSentAt
+            local startHp = math.max(1, tonumber(assassinState.strikeStartHp) or hum.MaxHealth or 1)
+            local hpDropRatio = math.max(0, (startHp - hum.Health) / startHp)
+            local remHpRatio = hum.Health / math.max(1, tonumber(hum.MaxHealth) or startHp)
+            if assassinState.activeTier == "ONE_SHOT" then
+                if elapsedStrike >= 0.30 then
+                    if hpDropRatio >= 0.35 then
+                        assassinState.activeTier = "FULL_BURST"
+                        assassinState.activeAttackMode = "FULL_MIXED"
+                        engagedLastHp = hum.Health
+                        engagedLastDmgAt = now
+                        Watcher.recordAction("REP", "Escalated " .. activeTarget.Name .. " ONE_SHOT -> FULL_BURST")
+                    else
+                        local escapeFrom = hrp and hrp.Position or nil
+                        RepService.recordTankPlayer(activeTarget, "oneshot_failed_tank")
+                        assassinState.stats.abortedTanks = (tonumber(assassinState.stats.abortedTanks) or 0) + 1
+                        clearEngagement()
+                        assassinState.performGhostEscape(escapeFrom, "oneshot_abort")
+                        return true
+                    end
+                end
+            else
+                local minDrop = math.max(0.5, (tonumber(hum.MaxHealth) or 100) * 0.02)
+                if engagedLastHp == nil or hum.Health <= (engagedLastHp - minDrop) then
+                    engagedLastHp = hum.Health
+                    engagedLastDmgAt = now
+                end
+                local probeSec = math.max(0.3, tonumber(Config.get("rep_burst_probe_sec")) or 0.9)
+                local stallSec = math.max(0.6, tonumber(Config.get("rep_burst_stall_sec")) or 1.8)
+                local ttkSec = math.max(1.5, tonumber(Config.get("rep_burst_ttk_sec")) or 3.5)
+                local abortReason = nil
+                if elapsedStrike >= probeSec and hpDropRatio < 0.08 then
+                    abortReason = "burst_probe_tank"
+                elseif (now - engagedLastDmgAt) >= stallSec then
+                    abortReason = "burst_stall"
+                elseif elapsedStrike >= ttkSec and remHpRatio > 0.20 then
+                    abortReason = "burst_ttk_cap"
+                end
+                if abortReason ~= nil then
+                    local escapeFrom = hrp and hrp.Position or nil
+                    RepService.recordTankPlayer(activeTarget, abortReason)
+                    assassinState.stats.abortedTanks = (tonumber(assassinState.stats.abortedTanks) or 0) + 1
+                    clearEngagement()
+                    assassinState.performGhostEscape(escapeFrom, abortReason)
+                    return true
+                end
             end
         end
     end
 
     if not activeTarget then
-        local nextPlr = selectBestTarget(unlocked)
+        local nextPlr, nextCls = selectBestTarget(unlocked)
         if nextPlr then
             activeTarget = nextPlr
             engagedUserId = nextPlr.UserId
@@ -1531,13 +1802,24 @@ function RepService.step()
             local hum = nextPlr.Character and nextPlr.Character:FindFirstChildOfClass("Humanoid")
             engagedLastHp = hum and hum.Health or nil
             emptySinceAt = 0
+            assassinState.activeTier = (type(nextCls) == "table" and nextCls.tier) or "FULL_BURST"
+            assassinState.activeAttackMode = (type(nextCls) == "table" and nextCls.attackMode) or "FULL_MIXED"
+            assassinState.lastTargetName = nextPlr.Name
+            assassinState.strikeCount = 0
+            assassinState.strikeSentAt = 0
+            assassinState.strikeStartHp = hum and hum.Health or 0
+            assassinState.strikeStartMaxHp = hum and hum.MaxHealth or 100
         else
             if emptySinceAt == 0 then
                 emptySinceAt = now
+                if Config.get("rep_ghost_escape") ~= false and not Movement.isAtSkyPerch(80) then
+                    assassinState.performGhostEscape(nil, "server_empty")
+                end
             end
-            local hopCd = tonumber(Config.get("rep_hop_cooldown")) or 45
+            local hopCd = math.max(3, tonumber(Config.get("rep_hop_cooldown")) or 45)
             if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= hopCd then
                 emptySinceAt = now
+                assassinState.stats.emptyHops = (tonumber(assassinState.stats.emptyHops) or 0) + 1
                 TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "Any" })
                 return true
             end
@@ -1557,14 +1839,38 @@ function RepService.step()
         return false
     end
 
+    if not switchSyncReady then
+        State.setDoing("Rep Hunter: Syncing PvP switches...", "Rep")
+        return true
+    end
+
     State.isCombatEngaged = true
     TrainService.unequipTrainingLocks()
     TrainService.unequipChainIfNeeded()
     TrainService.unequipDumbbellIfNeeded(false)
     positionForPvP(targetHrp)
-    State.setCombatTarget(string.format("[PvP] %s (%s)", activeTarget.Name, formatTargetHp(targetHum)))
-    State.setDoing("Rep Hunter: " .. activeTarget.Name, "Rep")
-    attackPlayer(activeTarget, targetHrp, unlocked)
+    State.setCombatTarget(string.format("[%s] %s (%s)", tostring(assassinState.activeTier), activeTarget.Name, formatTargetHp(targetHum)))
+    State.setDoing(string.format("Rep [%s]: %s", tostring(assassinState.activeTier), activeTarget.Name), "Rep")
+    if assassinState.activeTier == "ONE_SHOT"
+        and assassinState.strikeSentAt > 0
+        and (now - assassinState.strikeSentAt) < 0.12
+    then
+        return true
+    end
+    local fired = attackPlayer(activeTarget, targetHrp, unlocked, {
+        tier = assassinState.activeTier,
+        attackMode = assassinState.activeAttackMode,
+    })
+    if (tonumber(fired) or 0) > 0 then
+        assassinState.strikeCount = (assassinState.strikeCount or 0) + 1
+        if assassinState.strikeSentAt == 0 then
+            assassinState.strikeSentAt = now
+            assassinState.strikeStartHp = targetHum.Health
+            assassinState.strikeStartMaxHp = targetHum.MaxHealth
+            engagedLastHp = targetHum.Health
+            engagedLastDmgAt = now
+        end
+    end
     return true
 end
 
@@ -1592,6 +1898,9 @@ function RepService.destroy()
         heroOppState.cooldownUntil = 0
         heroOppState.lastScanAt = 0
     end
+    heroOppState.strikeSentAt = 0
+    heroOppState.strikeStartHp = 0
+    heroOppState.attackMode = "FS_FAST"
     heroOppState.nemesisLastScanAt = 0
     heroOppState.nemesisCooldownUntil = 0
     heroOppState.nemesisHasCandidate = false
@@ -1599,10 +1908,13 @@ function RepService.destroy()
     assassinState.tankCacheLoaded = false
     assassinState.tankCache = {}
     assassinState.activeTier = "IDLE"
+    assassinState.activeAttackMode = "NONE"
     assassinState.lastTargetName = "None"
     assassinState.strikeCount = 0
     assassinState.strikeSentAt = 0
     assassinState.strikeStartHp = 0
+    assassinState.strikeStartMaxHp = 100
+    assassinState.lastQuickRecloakAt = 0
     assassinState.pendingEscape = false
     assassinState.escapeReason = nil
     assassinState.stats.oneShotKills = 0
