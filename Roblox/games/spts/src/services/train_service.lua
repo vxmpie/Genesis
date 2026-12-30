@@ -3729,6 +3729,35 @@ function TrainService.computeServerCandidateScore(srv, yieldMemMap, nowSec)
     return score
 end
 
+function TrainService.computeHighPopServerScore(srv)
+    local playing = tonumber(srv and srv.playing) or 0
+    local maxP = math.max(1, tonumber(srv and srv.maxPlayers) or 20)
+    local ping = tonumber(srv and srv.ping) or 600
+    local openSlots = maxP - playing
+    if playing <= 0 or openSlots <= 0 then
+        return -10000
+    end
+    local fillRatio = playing / maxP
+    local fillScore
+    if fillRatio >= 0.70 and fillRatio <= 0.88 and openSlots >= 2 then
+        fillScore = 1000 + (playing * 10)
+    elseif fillRatio > 0.88 then
+        local cramPenalty = (openSlots == 1) and 420 or 180
+        fillScore = 900 - cramPenalty + (playing * 2)
+    else
+        fillScore = 400 + (fillRatio * 700)
+    end
+    local pingPenalty
+    if ping > 300 then
+        pingPenalty = 450 + math.min(300, (ping - 300) * 0.5)
+    elseif ping > 220 then
+        pingPenalty = 160 + ((ping - 220) * 1.5)
+    else
+        pingPenalty = math.max(0, ping) * 0.25
+    end
+    return fillScore - pingPenalty
+end
+
 function TrainService.getServerYieldMemorySummary()
     local entries = badServerState.ensureYieldMemLoaded()
     local nowSec = os.time()
@@ -4064,17 +4093,12 @@ function TrainService.triggerServerHop(reason, opts)
 
             if preferHighPop then
                 table.sort(candidates, function(a, b)
-                    local aOpen = (a.playing < a.maxPlayers) and 1 or 0
-                    local bOpen = (b.playing < b.maxPlayers) and 1 or 0
-                    if aOpen ~= bOpen then
-                        return aOpen > bOpen
-                    end
-                    local sa = a.playing - (a.ping > 300 and 4 or 0)
-                    local sb = b.playing - (b.ping > 300 and 4 or 0)
+                    local sa = TrainService.computeHighPopServerScore(a)
+                    local sb = TrainService.computeHighPopServerScore(b)
                     if sa ~= sb then
                         return sa > sb
                     end
-                    return a.ping < b.ping
+                    return (tonumber(a.ping) or 9999) < (tonumber(b.ping) or 9999)
                 end)
             else
                 local yieldMemMap = badServerState.ensureYieldMemLoaded()

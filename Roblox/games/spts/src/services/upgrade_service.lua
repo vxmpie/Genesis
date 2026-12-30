@@ -169,6 +169,9 @@ function UpgradeService.evaluateMultiBuyCliff(activeStat, candidates, tokens, re
     if buyMode ~= "Smart ROI (Min ETA)" then
         return { decision = "HOLD_ACTIVE", detourStat = nil, reason = "mode_not_smart_roi" }
     end
+    if Config.get("up_smart_detour_enabled") == false then
+        return { decision = "HOLD_ACTIVE", detourStat = nil, reason = "smart_detour_disabled" }
+    end
     local anchorStat = tostring(activeStat or "")
     if not VALID_STAT_SET[anchorStat] then
         return { decision = "HOLD_ACTIVE", detourStat = nil, reason = "no_anchor" }
@@ -507,7 +510,8 @@ function UpgradeService.getAllowedStats()
         for _, item in ipairs(scored) do
             table.insert(allowed, item.code)
         end
-        if Config.get("up_strict_priority") ~= true and #allowed > 1 then
+        local allowSmartDetour = (Config.get("up_smart_detour_enabled") ~= false)
+        if allowSmartDetour and #allowed > 1 then
             local cliff = UpgradeService.evaluateMultiBuyCliff(
                 allowed[1],
                 allowed,

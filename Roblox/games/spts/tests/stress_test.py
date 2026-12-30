@@ -12267,7 +12267,7 @@ def test_v9_0_phase4_contracts() -> None:
         and 'local preferLowPop = (not preferHighPop) and (Config.get("surv_low_pop_hop") == true)' in hop_fn
         and 'fetchPublicServersPage(cursor, preferHighPop and "Desc" or "Asc")' in hop_fn
         and "(preferHighPop and #candidates >= 12)" in hop_fn
-        and "a.playing - (a.ping > 300 and 4 or 0)" in hop_fn
+        and "TrainService.computeHighPopServerScore(a)" in hop_fn
         and "if srv.playing >= 4 then" in hop_fn,
     )
 
@@ -14468,6 +14468,252 @@ def test_v9_2_phase3_contracts() -> None:
     )
 
 
+def test_v9_2_phase4_contracts() -> None:
+    train_path = SPTS_SRC / "services" / "train_service.lua"
+    up_path = SPTS_SRC / "services" / "upgrade_service.lua"
+
+    train_src = train_path.read_text(encoding="utf-8")
+    up_src = up_path.read_text(encoding="utf-8")
+
+    # --- Test 1: Sweet-Spot High-Pop Server Hop Scoring ---
+    high_pop_fn = train_src.split("function TrainService.computeHighPopServerScore(srv)", 1)[1].split(
+        "function TrainService.getServerYieldMemorySummary()", 1
+    )[0]
+    hop_fn = train_src.split("function TrainService.triggerServerHop(reason, opts)", 1)[1].split(
+        "function TrainService.setFarmZoneSidestepHandler(", 1
+    )[0]
+
+    def sim_high_pop_score(srv: dict) -> float:
+        playing = float(srv.get("playing") or 0)
+        max_p = max(1.0, float(srv.get("maxPlayers") or 20))
+        ping = float(srv.get("ping") if srv.get("ping") is not None else 600)
+        open_slots = max_p - playing
+        if playing <= 0 or open_slots <= 0:
+            return -10000.0
+        fill_ratio = playing / max_p
+        if 0.70 <= fill_ratio <= 0.88 and open_slots >= 2:
+            fill_score = 1000.0 + (playing * 10.0)
+        elif fill_ratio > 0.88:
+            cram_penalty = 420.0 if open_slots == 1 else 180.0
+            fill_score = 900.0 - cram_penalty + (playing * 2.0)
+        else:
+            fill_score = 400.0 + (fill_ratio * 700.0)
+        if ping > 300.0:
+            ping_penalty = 450.0 + min(300.0, (ping - 300.0) * 0.5)
+        elif ping > 220.0:
+            ping_penalty = 160.0 + ((ping - 220.0) * 1.5)
+        else:
+            ping_penalty = max(0.0, ping) * 0.25
+        return fill_score - ping_penalty
+
+    score_sweet_16 = sim_high_pop_score({"id": "sweet16", "playing": 16, "maxPlayers": 20, "ping": 80})
+    score_cram_19 = sim_high_pop_score({"id": "cram19", "playing": 19, "maxPlayers": 20, "ping": 80})
+    score_sparse_6 = sim_high_pop_score({"id": "sparse6", "playing": 6, "maxPlayers": 20, "ping": 80})
+    score_sweet_14 = sim_high_pop_score({"id": "sweet14", "playing": 14, "maxPlayers": 20, "ping": 90})
+    score_highping_16 = sim_high_pop_score({"id": "hiping16", "playing": 16, "maxPlayers": 20, "ping": 360})
+    score_midping_16 = sim_high_pop_score({"id": "midping16", "playing": 16, "maxPlayers": 20, "ping": 260})
+    score_full_20 = sim_high_pop_score({"id": "full20", "playing": 20, "maxPlayers": 20, "ping": 50})
+    score_empty_0 = sim_high_pop_score({"id": "empty0", "playing": 0, "maxPlayers": 20, "ping": 50})
+
+    mock_api_response = {
+        "data": [
+            {"id": "srv_full", "playing": 20, "maxPlayers": 20, "ping": 50},
+            {"id": "srv_crammed", "playing": 19, "maxPlayers": 20, "ping": 70},
+            {"id": "srv_highping", "playing": 16, "maxPlayers": 20, "ping": 360},
+            {"id": "srv_sweet", "playing": 16, "maxPlayers": 20, "ping": 80},
+            {"id": "srv_sparse", "playing": 5, "maxPlayers": 20, "ping": 60},
+        ]
+    }
+    candidates = [
+        srv for srv in mock_api_response["data"]
+        if srv["playing"] > 0 and srv["playing"] < srv["maxPlayers"]
+    ]
+    candidates.sort(key=lambda s: (-sim_high_pop_score(s), float(s.get("ping", 9999))))
+    selected_list = [s for s in candidates if s["playing"] >= 4] or candidates
+    chosen_srv_id = selected_list[0]["id"] if selected_list else None
+
+    check(
+        "v9.2.P4.SweetSpotHighPopServerScoring",
+        "function TrainService.computeHighPopServerScore(srv)" in train_src
+        and "if playing <= 0 or openSlots <= 0 then" in high_pop_fn
+        and "return -10000" in high_pop_fn
+        and "if fillRatio >= 0.70 and fillRatio <= 0.88 and openSlots >= 2 then" in high_pop_fn
+        and "local cramPenalty = (openSlots == 1) and 420 or 180" in high_pop_fn
+        and "if ping > 300 then" in high_pop_fn
+        and "elseif ping > 220 then" in high_pop_fn
+        and "return fillScore - pingPenalty" in high_pop_fn
+        and "local sa = TrainService.computeHighPopServerScore(a)" in hop_fn
+        and "local sb = TrainService.computeHighPopServerScore(b)" in hop_fn
+        and "if sa ~= sb then" in hop_fn
+        and "return sa > sb" in hop_fn
+        and "return (tonumber(a.ping) or 9999) < (tonumber(b.ping) or 9999)" in hop_fn
+        and score_sweet_16 > score_cram_19
+        and score_sweet_16 > score_sparse_6
+        and score_sweet_14 > score_highping_16
+        and score_sweet_16 > score_midping_16 > score_highping_16
+        and score_full_20 == -10000.0
+        and score_empty_0 == -10000.0
+        and chosen_srv_id == "srv_sweet",
+        f"sweet16={score_sweet_16:.1f}, cram19={score_cram_19:.1f}, sparse6={score_sparse_6:.1f}, chosen={chosen_srv_id}",
+    )
+
+    # --- Test 2: Smart ROI Cliff Detour & Quest Loan Unlock under up_strict_priority ---
+    cliff_fn = up_src.split("function UpgradeService.evaluateMultiBuyCliff(", 1)[1].split(
+        "-- --- Inspection ---", 1
+    )[0]
+    roi_branch = up_src.split('if buyMode == "Smart ROI (Min ETA)" then', 1)[1].split(
+        'if buyMode == "Priority Order" then', 1
+    )[0]
+
+    def sim_upgrade_smart_roi(
+        strict_priority: bool,
+        smart_detour_enabled: bool,
+        tokens: float,
+        reserve: float,
+        token_rate: float,
+        prices: dict[str, float],
+        saved_sec: dict[str, float],
+        quest_loan_stat: str | None = None,
+    ) -> dict:
+        allowed = ["PP", "FS", "BT"]
+        sync_label = "ROI"
+
+        def eval_cliff(anchor: str) -> dict:
+            if not smart_detour_enabled:
+                return {"decision": "HOLD_ACTIVE", "detourStat": None, "reason": "smart_detour_disabled"}
+            a_price = prices[anchor]
+            if a_price <= (tokens - reserve):
+                return {"decision": "HOLD_ACTIVE", "detourStat": None, "reason": "anchor_affordable"}
+            a_roi = saved_sec[anchor] / a_price
+            best = None
+            for code in allowed:
+                if code == anchor:
+                    continue
+                s_price = prices[code]
+                if s_price > 0 and (tokens - s_price) >= reserve and s_price <= (a_price * 0.25):
+                    delay = (s_price / token_rate) if token_rate > 0 else float("inf")
+                    s_saved = saved_sec[code]
+                    s_roi = s_saved / s_price
+                    if s_saved > 0 and s_saved >= (delay * 1.5) and s_roi > a_roi:
+                        if best is None or s_roi > best[1]:
+                            best = (code, s_roi)
+            if best is not None:
+                return {"decision": "DETOUR_BUY", "detourStat": best[0], "reason": f"detour {best[0]}"}
+            if quest_loan_stat is not None and (tokens - prices[quest_loan_stat]) >= reserve:
+                return {"decision": "DETOUR_BUY", "detourStat": quest_loan_stat, "reason": f"quest_loan {quest_loan_stat}"}
+            return {"decision": "HOLD_ACTIVE", "detourStat": None, "reason": f"hold_{anchor}"}
+
+        cliff = eval_cliff(allowed[0])
+        if smart_detour_enabled and len(allowed) > 1:
+            if cliff["decision"] == "DETOUR_BUY" and cliff["detourStat"] and cliff["detourStat"] != allowed[0]:
+                det = cliff["detourStat"]
+                allowed = [det] + [c for c in allowed if c != det]
+                sync_label = "CliffDetour->" + det
+
+        chosen_stat = None
+        for code in allowed:
+            p = prices[code]
+            if p > 0:
+                if (tokens - p) >= reserve:
+                    chosen_stat = code
+                    break
+                elif strict_priority:
+                    break
+
+        next_target = None
+        for code in allowed:
+            p = prices[code]
+            if p > 0:
+                if (tokens - p) >= reserve or strict_priority:
+                    next_target = code
+                    break
+
+        status_text = f"Auto-Buy [Smart ROI: {sync_label} | {'Strict' if strict_priority else 'Flexible'}]: Next: {next_target}"
+        return {
+            "allowed": allowed,
+            "syncLabel": sync_label,
+            "cliff": cliff,
+            "chosenStat": chosen_stat,
+            "nextTarget": next_target,
+            "statusText": status_text,
+        }
+
+    res_detour_on = sim_upgrade_smart_roi(
+        strict_priority=True,
+        smart_detour_enabled=True,
+        tokens=25000.0,
+        reserve=0.0,
+        token_rate=10.0,
+        prices={"PP": 100000.0, "FS": 10000.0, "BT": 50000.0},
+        saved_sec={"PP": 3600.0, "FS": 5000.0, "BT": 1200.0},
+    )
+    res_loan_on = sim_upgrade_smart_roi(
+        strict_priority=True,
+        smart_detour_enabled=True,
+        tokens=30000.0,
+        reserve=0.0,
+        token_rate=5.0,
+        prices={"PP": 100000.0, "FS": 50000.0, "BT": 25000.0},
+        saved_sec={"PP": 3600.0, "FS": 1000.0, "BT": 500.0},
+        quest_loan_stat="BT",
+    )
+    res_detour_off = sim_upgrade_smart_roi(
+        strict_priority=True,
+        smart_detour_enabled=False,
+        tokens=25000.0,
+        reserve=0.0,
+        token_rate=10.0,
+        prices={"PP": 100000.0, "FS": 10000.0, "BT": 50000.0},
+        saved_sec={"PP": 3600.0, "FS": 5000.0, "BT": 1200.0},
+    )
+
+    check(
+        "v9.2.P4.SmartRoiCliffDetourUnlock",
+        'if Config.get("up_smart_detour_enabled") == false then' in cliff_fn
+        and 'reason = "smart_detour_disabled"' in cliff_fn
+        and 'local allowSmartDetour = (Config.get("up_smart_detour_enabled") ~= false)' in roi_branch
+        and "if allowSmartDetour and #allowed > 1 then" in roi_branch
+        and 'Config.get("up_strict_priority") ~= true' not in roi_branch
+        and 'syncLabel = "CliffDetour->" .. cliff.detourStat' in roi_branch
+        and res_detour_on["allowed"][0] == "FS"
+        and res_detour_on["syncLabel"] == "CliffDetour->FS"
+        and res_detour_on["chosenStat"] == "FS"
+        and "Next: FS" in res_detour_on["statusText"]
+        and res_loan_on["allowed"][0] == "BT"
+        and res_loan_on["syncLabel"] == "CliffDetour->BT"
+        and res_loan_on["chosenStat"] == "BT"
+        and res_detour_off["cliff"]["decision"] == "HOLD_ACTIVE"
+        and res_detour_off["cliff"]["reason"] == "smart_detour_disabled"
+        and res_detour_off["allowed"][0] == "PP"
+        and not res_detour_off["syncLabel"].startswith("CliffDetour->")
+        and res_detour_off["chosenStat"] is None
+        and "Next: PP" in res_detour_off["statusText"],
+        f"on={res_detour_on['allowed'][0]}/{res_detour_on['syncLabel']}, off={res_detour_off['allowed'][0]}/{res_detour_off['cliff']['reason']}",
+    )
+
+    # --- Test 3: Zero New Top-Level Locals Budget Check ---
+    tr_funcs = analyze_luau_function_locals(train_path)
+    tr_chunk = dict(tr_funcs).get("<chunk>", 999)
+    tr_top_lines = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    tr_max_fn, tr_max_cnt = max(tr_funcs, key=lambda x: x[1])
+
+    up_funcs = analyze_luau_function_locals(up_path)
+    up_chunk = dict(up_funcs).get("<chunk>", 999)
+    up_top_lines = sum(1 for ln in up_src.splitlines() if ln.startswith("local "))
+    up_max_fn, up_max_cnt = max(up_funcs, key=lambda x: x[1])
+
+    check(
+        "v9.2.P4.ZeroNewTopLevelLocals",
+        tr_chunk <= 141
+        and tr_top_lines <= 141
+        and tr_max_cnt < 160
+        and up_chunk <= 21
+        and up_top_lines <= 25
+        and up_max_cnt < 160,
+        f"train=(chunk={tr_chunk},top={tr_top_lines},max={tr_max_fn}:{tr_max_cnt}), up=(chunk={up_chunk},top={up_top_lines},max={up_max_fn}:{up_max_cnt})",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.1.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -14609,6 +14855,7 @@ def main() -> int:
     test_v9_2_phase1_contracts()
     test_v9_2_phase2_contracts()
     test_v9_2_phase3_contracts()
+    test_v9_2_phase4_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
