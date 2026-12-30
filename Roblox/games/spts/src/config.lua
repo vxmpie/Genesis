@@ -38,6 +38,7 @@ local DEFAULTS = {
     tr_dual_bt_pp_fly = false,
     tr_concurrent_ms_jf = false,
     tr_concurrent_ms_jf_allow_stationary = true,
+    tr_ms_jf_smart_pacing = true,
     tr_ms_jf_method = "Remote",
     tr_ms_jf_use_afk_pad = true,
     tr_target_fs = "1B",
@@ -89,6 +90,8 @@ local DEFAULTS = {
     surv_prox_hop_grace_sec = 30,
     surv_threat_tiered_prox = true,
     surv_alive_insurance = true,
+    surv_nemesis_guard = true,
+    surv_nemesis_auto_bounty = false,
     surv_ui_dodge = true,
     surv_ui_endurance_pct = 50,
     surv_ui_return_delay = 1.8,
@@ -204,6 +207,7 @@ local DEFAULTS = {
     q_periodic_ev_routing = true,
     q_pre_reset_sprint = true,
     brain_domino_enabled = true,
+    brain_super_domino_enabled = true,
     q_daily_max_eta_min = 120,
     q_weekly_max_eta_min = 720,
     q_auto_periodic_mob = false,
@@ -260,6 +264,7 @@ local DEFAULTS = {
     _v811_instant_tp_restored = true,
     _v861_clean_travel_migrated = true,
     _v862_restore_xp_popups_migrated = true,
+    config_schema_version = 910,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -460,6 +465,30 @@ function Config.load()
         values.perf_silence_game_popups = false
         values.perf_hide_xp_popups = false
         values._v862_restore_xp_popups_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    local loadedSchemaVer = tonumber(decoded.config_schema_version) or 0
+    if loadedSchemaVer < 910 then
+        if values.perf_extreme_afk == true and decoded.perf_adaptive_fps == nil then
+            values.perf_adaptive_fps = true
+        end
+        if decoded.tr_concurrent_ms_jf_allow_stationary == nil then
+            values.tr_concurrent_ms_jf_allow_stationary = true
+        end
+        if decoded.cb_ki_passive_blitz == nil then
+            values.cb_ki_passive_blitz = true
+        end
+        if decoded.tr_ms_jf_smart_pacing == nil then
+            values.tr_ms_jf_smart_pacing = true
+        end
+        if decoded.brain_super_domino_enabled == nil then
+            values.brain_super_domino_enabled = true
+        end
+        if decoded.surv_nemesis_guard == nil then
+            values.surv_nemesis_guard = true
+        end
+        values.config_schema_version = 910
         dirty = true
         lastChangeAt = os.clock()
     end

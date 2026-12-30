@@ -4243,13 +4243,15 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
 
     staff_block = train_src.split("local function isStaffCached(", 1)[1].split("local function checkAdminGuard(", 1)[0]
     reset_timer_block = train_src.split("local function stepSptsTimerReset()", 1)[1].split("local function checkKillLogThreat()", 1)[0]
+    interval_block = train_src.split("function TrainService.computeConcurrentMsJfInterval(", 1)[1].split("function TrainService.stepConcurrentMsJf()", 1)[0]
     conc_block = train_src.split("function TrainService.stepConcurrentMsJf()", 1)[1].split("function TrainService.cleanupIfIdle()", 1)[0]
     check(
         "v7.0 Wave 1: TrainService IsModerator, shared InputPing, staggered MS/JF, dynamic BT isDeath, bad server blacklist",
         'GetAttribute("IsModerator") == true' in staff_block
         and "lastInputPingAt = os.clock()" in reset_timer_block
-        and "2.08 + (math.random() * 0.37)" in conc_block
-        and "0.35 + (math.random() * 0.45)" in conc_block
+        and "2.08 + (math.random() * 0.37)" in interval_block
+        and "0.35 + (math.random() * 0.45)" in interval_block
+        and "TrainService.computeConcurrentMsJfInterval(" in conc_block
         and "isDeath = (btMode == \"Death-Train\" and bt < safeReqBT)" in train_src
         and "GenesisHub/recent_bad_servers.json" in train_src
         and "expiresAt = nowSec + 900" in train_src
@@ -12589,6 +12591,100 @@ def test_v9_0_phase6_contracts() -> None:
     )
 
 
+def test_v9_1_phase1_contracts() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    auto_best_src = (SPTS_SRC / "services" / "auto_best.lua").read_text(encoding="utf-8")
+    train_path = SPTS_SRC / "services" / "train_service.lua"
+    train_src = train_path.read_text(encoding="utf-8")
+
+    check(
+        "v9.1.P1.ConfigDefaultsSchemaAndKeys",
+        "config_schema_version = 910," in cfg_src
+        and "tr_ms_jf_smart_pacing = true," in cfg_src
+        and "brain_super_domino_enabled = true," in cfg_src
+        and "surv_nemesis_guard = true," in cfg_src
+        and "surv_nemesis_auto_bounty = false," in cfg_src,
+    )
+
+    mig_block = ""
+    if "local loadedSchemaVer = tonumber(decoded.config_schema_version) or 0" in cfg_src:
+        mig_block = cfg_src.split(
+            "local loadedSchemaVer = tonumber(decoded.config_schema_version) or 0", 1
+        )[1].split("return values", 1)[0]
+    check(
+        "v9.1.P1.ConfigSchemaMigrationNilSafe",
+        "if loadedSchemaVer < 910 then" in mig_block
+        and "values.perf_extreme_afk == true and decoded.perf_adaptive_fps == nil" in mig_block
+        and "values.perf_adaptive_fps = true" in mig_block
+        and "decoded.tr_concurrent_ms_jf_allow_stationary == nil" in mig_block
+        and "decoded.cb_ki_passive_blitz == nil" in mig_block
+        and "decoded.tr_ms_jf_smart_pacing == nil" in mig_block
+        and "decoded.brain_super_domino_enabled == nil" in mig_block
+        and "decoded.surv_nemesis_guard == nil" in mig_block
+        and "values.config_schema_version = 910" in mig_block
+        and "dirty = true" in mig_block,
+    )
+
+    base_patch = auto_best_src.split("local function buildOptimalBasePatch(isPrivate)", 1)[1].split(
+        "local function syncHubControls", 1
+    )[0]
+    check(
+        "v9.1.P1.AutoBestPatchKeys",
+        "tr_ms_jf_smart_pacing = true," in base_patch
+        and "brain_super_domino_enabled = true," in base_patch
+        and "surv_nemesis_guard = true," in base_patch
+        and "surv_nemesis_auto_bounty" not in base_patch,
+    )
+
+    refresh_fn = train_src.split("function concurrentMsJfState.refreshNeedFlags(now, force)", 1)[1].split(
+        "function TrainService.getConcurrentMsJfPacingInfo()", 1
+    )[0]
+    interval_fn = train_src.split("function TrainService.computeConcurrentMsJfInterval(statCode, needsFast)", 1)[1].split(
+        "function TrainService.stepConcurrentMsJf()", 1
+    )[0]
+    step_fn = train_src.split("function TrainService.stepConcurrentMsJf()", 1)[1].split(
+        "function TrainService.cleanupIfIdle()", 1
+    )[0]
+    destroy_fn = train_src.split("function TrainService.destroy()", 1)[1]
+
+    check(
+        "v9.1.P1.SmartMsJfEcoPacing",
+        "lastQuestNeedCheckAt = 0," in train_src
+        and "msNeedsFast = true," in train_src
+        and "jfNeedsFast = true," in train_src
+        and 'pacingMode = "FAST",' in train_src
+        and "(now - concurrentMsJfState.lastQuestNeedCheckAt) < 5.0" in refresh_fn
+        and "pcall(Registry.getLegWeights)" in refresh_fn
+        and "QuestService.getDailyQuestTargets" in refresh_fn
+        and "QuestService.getWeeklyQuestTargets" in refresh_fn
+        and "QuestService.getMainQuestTargets" in refresh_fn
+        and 'concurrentMsJfState.pacingMode = "FAST_FORCED"' in refresh_fn
+        and 'concurrentMsJfState.pacingMode = "FAST"' in refresh_fn
+        and 'concurrentMsJfState.pacingMode = "ECO"' in refresh_fn
+        and "2.08 + (math.random() * 0.37)" in interval_fn
+        and "0.35 + (math.random() * 0.45)" in interval_fn
+        and "6.50 + (math.random() * 2.00)" in interval_fn
+        and "2.80 + (math.random() * 0.90)" in interval_fn
+        and "concurrentMsJfState.refreshNeedFlags(now, false)" in step_fn
+        and 'TrainService.computeConcurrentMsJfInterval("MS", concurrentMsJfState.msNeedsFast)' in step_fn
+        and 'TrainService.computeConcurrentMsJfInterval("JF", concurrentMsJfState.jfNeedsFast)' in step_fn
+        and "concurrentMsJfState.lastQuestNeedCheckAt = 0" in destroy_fn
+        and "concurrentMsJfState.msNeedsFast = true" in destroy_fn
+        and "concurrentMsJfState.jfNeedsFast = true" in destroy_fn
+        and 'concurrentMsJfState.pacingMode = "FAST"' in destroy_fn,
+    )
+
+    t_funcs = analyze_luau_function_locals(train_path)
+    t_chunk = dict(t_funcs).get("<chunk>", 999)
+    t_top_lines = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    t_max_fn, t_max_cnt = max(t_funcs, key=lambda x: x[1])
+    check(
+        "v9.1.P1.TrainServiceZeroNewTopLevelLocals",
+        t_chunk <= 141 and t_top_lines <= 141 and t_max_cnt < 160,
+        f"chunk={t_chunk}, top={t_top_lines}, max={t_max_fn}:{t_max_cnt}",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.0.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -12723,6 +12819,7 @@ def main() -> int:
     test_v9_0_phase4_contracts()
     test_v9_0_phase5_contracts()
     test_v9_0_phase6_contracts()
+    test_v9_1_phase1_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

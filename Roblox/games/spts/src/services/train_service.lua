@@ -55,6 +55,10 @@ local concurrentMsJfState = {
     modeKey = "",
     nextMsAt = 0,
     nextJfAt = 0,
+    lastQuestNeedCheckAt = 0,
+    msNeedsFast = true,
+    jfNeedsFast = true,
+    pacingMode = "FAST",
 }
 local badServerState = {
     path = "GenesisHub/recent_bad_servers.json",
@@ -5762,6 +5766,84 @@ function TrainService.isConcurrentMsJfBlocked()
     return false
 end
 
+function concurrentMsJfState.refreshNeedFlags(now, force)
+    if force ~= true and (concurrentMsJfState.lastQuestNeedCheckAt or 0) > 0 and (now - concurrentMsJfState.lastQuestNeedCheckAt) < 5.0 then
+        return
+    end
+    concurrentMsJfState.lastQuestNeedCheckAt = now
+    local msFast = false
+    local jfFast = false
+    local maxReqMs = 100000000
+    local maxReqJf = 100000000
+    local okW, weights = pcall(Registry.getLegWeights)
+    if okW and type(weights) == "table" then
+        for _, w in pairs(weights) do
+            if type(w) == "table" then
+                maxReqMs = math.max(maxReqMs, tonumber(w.reqMS) or tonumber(w.reqStat) or 0)
+                maxReqJf = math.max(maxReqJf, tonumber(w.reqJF) or tonumber(w.reqStat) or 0)
+            end
+        end
+    end
+    if (tonumber(State.getStat("MS")) or 0) < maxReqMs then
+        msFast = true
+    end
+    if (tonumber(State.getStat("JF")) or 0) < maxReqJf then
+        jfFast = true
+    end
+    if (not msFast) or (not jfFast) then
+        local getters = {
+            QuestService.getDailyQuestTargets,
+            QuestService.getWeeklyQuestTargets,
+            QuestService.getMainQuestTargets,
+        }
+        for _, fn in ipairs(getters) do
+            if type(fn) == "function" then
+                local okL, list = pcall(fn)
+                if okL and type(list) == "table" then
+                    for _, t in ipairs(list) do
+                        if type(t) == "table" and t.met ~= true then
+                            if t.statCode == "MS" then
+                                msFast = true
+                            end
+                            if t.statCode == "JF" then
+                                jfFast = true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    concurrentMsJfState.msNeedsFast = msFast
+    concurrentMsJfState.jfNeedsFast = jfFast
+    if Config.get("tr_ms_jf_smart_pacing") == false then
+        concurrentMsJfState.pacingMode = "FAST_FORCED"
+    elseif msFast or jfFast then
+        concurrentMsJfState.pacingMode = "FAST"
+    else
+        concurrentMsJfState.pacingMode = "ECO"
+    end
+end
+
+function TrainService.getConcurrentMsJfPacingInfo()
+    return {
+        mode = tostring(concurrentMsJfState.pacingMode or "FAST"),
+        msNeedsFast = concurrentMsJfState.msNeedsFast == true,
+        jfNeedsFast = concurrentMsJfState.jfNeedsFast == true,
+        smartPacingEnabled = Config.get("tr_ms_jf_smart_pacing") ~= false,
+    }
+end
+
+function TrainService.computeConcurrentMsJfInterval(statCode, needsFast)
+    local smartEnabled = (Config.get("tr_ms_jf_smart_pacing") ~= false)
+    local useFast = (not smartEnabled) or (needsFast == true)
+    if useFast then
+        return 2.08 + (math.random() * 0.37), 0.35 + (math.random() * 0.45)
+    else
+        return 6.50 + (math.random() * 2.00), 2.80 + (math.random() * 0.90)
+    end
+end
+
 function TrainService.stepConcurrentMsJf()
     if Config.get("tr_concurrent_ms_jf") ~= true then
         return
@@ -5816,15 +5898,16 @@ function TrainService.stepConcurrentMsJf()
     if not doMs and not doJf then
         return
     end
+    concurrentMsJfState.refreshNeedFlags(now, false)
     if doMs then
-        local msInterval = 2.08 + (math.random() * 0.37)
+        local msInterval, staggerDelay = TrainService.computeConcurrentMsJfInterval("MS", concurrentMsJfState.msNeedsFast)
         concurrentMsJfState.nextMsAt = now + msInterval
         if (concurrentMsJfState.nextJfAt or 0) <= now then
-            concurrentMsJfState.nextJfAt = now + 0.35 + (math.random() * 0.45)
+            concurrentMsJfState.nextJfAt = now + staggerDelay
             doJf = false
         end
     elseif doJf then
-        local jfInterval = 2.08 + (math.random() * 0.37)
+        local jfInterval = select(1, TrainService.computeConcurrentMsJfInterval("JF", concurrentMsJfState.jfNeedsFast))
         concurrentMsJfState.nextJfAt = now + jfInterval
     end
     lastConcurrentMsJfAt = now
@@ -6013,6 +6096,10 @@ function TrainService.destroy()
     tsState.lastWeightFireAt = 0
     tsState.rejoinBlockSuppressedCount = 0
     lastConcurrentMsJfAt = 0
+    concurrentMsJfState.lastQuestNeedCheckAt = 0
+    concurrentMsJfState.msNeedsFast = true
+    concurrentMsJfState.jfNeedsFast = true
+    concurrentMsJfState.pacingMode = "FAST"
     rejoinBlockerInstalled = false
     cachedResetTimerConn = nil
     lastAuraCheckAt = 0
