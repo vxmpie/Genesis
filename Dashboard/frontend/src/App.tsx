@@ -380,6 +380,7 @@ export function App() {
 
         {activeView === 'instances' && (
           <InstancesView
+            onRequireAuth={requireAuthGuard}
             onGovernorAction={(instance, action) =>
               requireAuthGuard(() => {
                 useDashboardStore
@@ -415,6 +416,7 @@ export function App() {
 
         {activeView === 'system' && (
           <SystemView
+            onRequireAuth={requireAuthGuard}
             onToggleAutoBoost={(enabled) =>
               requireAuthGuard(() => {
                 useDashboardStore.getState().setPendingOp('autoboost:enabled');

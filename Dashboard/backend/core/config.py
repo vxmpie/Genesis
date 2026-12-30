@@ -136,6 +136,23 @@ DEFAULT_CONFIG: dict = {
         "ngrok_domain": "",
         "tailscale_url": "",
     },
+    "resilience": {
+        "ram_valve_enabled": True,
+        "ram_valve_threshold_mb": 2600,
+        "ram_valve_sustain_sec": 300,
+        "ram_valve_cooldown_sec": 14400,
+        "ram_valve_min_key_sec": 7200,
+        "night_profile_enabled": False,
+        "night_start_hour": 1,
+        "night_end_hour": 7,
+        "night_spts_extreme_afk": True,
+    },
+    "mobile_api": {
+        "enabled": True,
+        "api_key_hash": "",
+        "salt": "",
+        "rate_limit_per_min": 12,
+    },
 }
 
 _DISCORD_WEBHOOK_RE = re.compile(
@@ -287,6 +304,17 @@ def mask_config_for_client(cfg: dict | None = None) -> dict:
         raw_ngrok = str(tunnel_cfg.get("ngrok_authtoken", "") or "").strip()
         tunnel_cfg["ngrok_authtoken"] = ""
         tunnel_cfg["ngrok_authtoken_configured"] = bool(raw_ngrok)
+
+        mobile_cfg = safe_cfg.get("mobile_api", {})
+        if not isinstance(mobile_cfg, dict):
+            mobile_cfg = {}
+        raw_mobile_hash = str(mobile_cfg.get("api_key_hash", "") or "").strip()
+        raw_mobile_salt = str(mobile_cfg.get("salt", "") or "").strip()
+        safe_cfg["mobile_api"] = {
+            "configured": bool(raw_mobile_hash and raw_mobile_salt),
+            "enabled": bool(mobile_cfg.get("enabled", True)),
+            "rate_limit_per_min": int(mobile_cfg.get("rate_limit_per_min", 12)),
+        }
 
         return safe_cfg
 

@@ -11,6 +11,7 @@ from backend.core.events import add_event, set_event_broadcaster
 from backend.services.bridge_sync import bridge_watcher_loop
 from backend.services.discord_bot import discord_bot_service
 from backend.services.discord_notifier import heartbeat_loop, notifier, run_auto_discord_purge
+from backend.services.host_resilience import host_resilience_loop
 from backend.services.maintenance import (
     auto_boost_loop,
     autonomous_standby_loop,
@@ -54,6 +55,7 @@ async def lifespan(fastapi_app: FastAPI):
         asyncio.create_task(heartbeat_loop()),
         asyncio.create_task(tunnel_supervisor_loop()),
         asyncio.create_task(bridge_watcher_loop()),
+        asyncio.create_task(host_resilience_loop()),
     ]
 
     try:

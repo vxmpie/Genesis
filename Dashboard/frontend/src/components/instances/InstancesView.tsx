@@ -6,9 +6,11 @@ import type { GovernorAction } from '../../types/dashboard';
 import { StatusBadge } from '../ui';
 import { GamePresetsCard } from './GamePresetsCard';
 import { MuMuFleetTable } from './MuMuFleetTable';
+import { SptsLiveCard } from './SptsLiveCard';
 import { VmDiskSentinelCard } from './VmDiskSentinelCard';
 
 export interface InstancesViewProps {
+  onRequireAuth: (action: () => void) => void;
   onGovernorAction: (instance: number, action: GovernorAction) => void;
   onToggleAutoRejoin: (instance: number | null, enabled: boolean) => void;
   onAddPreset: (placeId: number, name: string) => void;
@@ -20,6 +22,7 @@ export interface InstancesViewProps {
 }
 
 export const InstancesView: React.FC<InstancesViewProps> = ({
+  onRequireAuth,
   onGovernorAction,
   onToggleAutoRejoin,
   onAddPreset,
@@ -182,6 +185,8 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
         onGovernorAction={onGovernorAction}
         onToggleAutoRejoin={onToggleAutoRejoin}
       />
+
+      <SptsLiveCard onRequireAuth={onRequireAuth} />
 
       <GamePresetsCard
         onAddPreset={onAddPreset}

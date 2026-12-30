@@ -5,9 +5,11 @@ import { KernelTuningCard } from './KernelTuningCard';
 import { HardeningCard } from './HardeningCard';
 import { DefenderCard } from './DefenderCard';
 import { DeepCleanCard } from './DeepCleanCard';
+import { HostResilienceCard } from './HostResilienceCard';
 import { TopProcsCard } from './TopProcsCard';
 
 export interface SystemViewProps {
+  onRequireAuth: (action: () => void) => void;
   onToggleAutoBoost: (enabled: boolean) => void;
   onSetThreshold: (threshold: number) => void;
   onSetMode: (mode: 'auto' | 'scheduled') => void;
@@ -38,6 +40,7 @@ export interface SystemViewProps {
 }
 
 export const SystemView: React.FC<SystemViewProps> = ({
+  onRequireAuth,
   onToggleAutoBoost,
   onSetThreshold,
   onSetMode,
@@ -90,6 +93,8 @@ export const SystemView: React.FC<SystemViewProps> = ({
           />
         </div>
       </div>
+
+      <HostResilienceCard onRequireAuth={onRequireAuth} />
 
       <DeepCleanCard
         onScan={onScanDeepClean}

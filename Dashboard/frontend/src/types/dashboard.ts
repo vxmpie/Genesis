@@ -811,6 +811,150 @@ export interface ClientConfig {
     ngrok_domain: string;
     tailscale_url?: string;
   };
+  resilience?: ResilienceConfig;
+  mobile_api?: MobileApiMaskedConfig;
+}
+
+// --- SPTS Live Telemetry, Host Resilience & Mobile Shortcut API ---
+export interface ResilienceConfig {
+  ram_valve_enabled: boolean;
+  ram_valve_threshold_mb: number;
+  ram_valve_sustain_sec: number;
+  ram_valve_cooldown_sec: number;
+  ram_valve_min_key_sec: number;
+  night_profile_enabled: boolean;
+  night_start_hour: number;
+  night_end_hour: number;
+  night_spts_extreme_afk: boolean;
+}
+
+export interface RamValveSlotState {
+  serial?: string;
+  high_since?: number | null;
+  last_restart_at?: number;
+  restart_count?: number;
+  last_ram_mb?: number;
+  last_status?: string;
+  last_eval_at?: number;
+}
+
+export interface MobileApiMaskedConfig {
+  configured: boolean;
+  enabled: boolean;
+  rate_limit_per_min: number;
+}
+
+export interface ResilienceStatus {
+  config: ResilienceConfig;
+  ram_valve: {
+    slots: Record<string, RamValveSlotState>;
+    total_restarts: number;
+  };
+  night_profile: {
+    night_active: boolean;
+    saved_day_guid: string;
+    active_scheme_guid: string;
+    power_saver_guid: string;
+    in_window_now: boolean;
+    last_transition: string;
+    last_transition_at: string;
+    extreme_afk_applied?: boolean;
+    last_check_at?: string;
+  };
+  mobile_api: MobileApiMaskedConfig;
+}
+
+export interface SptsDeltaKeySnap {
+  tracked: boolean;
+  state: 'untracked' | 'armed' | 'warning' | 'locked' | 'expired' | string;
+  remaining_sec: number | null;
+  short_text: string;
+  expires_at: number;
+  renewed_at: number;
+  source: string;
+  serial?: string | null;
+}
+
+export interface SptsLiveSnapshot {
+  online: boolean;
+  serial: string | null;
+  version: string;
+  rank: string;
+  tp: string;
+  fs: string;
+  bt: string;
+  pp: string;
+  tokens: string;
+  shards: string;
+  mode: string;
+  zone: string;
+  doing: string;
+  kills_hr: string;
+  shards_hr: string;
+  fs_hr: string;
+  bt_hr: string;
+  pp_hr: string;
+  tokens_hr: string;
+  active_stat: string;
+  active_rate_hr: string;
+  active_quest: string;
+  eta_text: string;
+  progress_pct: number;
+  next_bp: string;
+  guardian_m1: string;
+  guardian_m2: string;
+  power_sense: string;
+  time_coins: string;
+  time_coins_num: number;
+  x2_owned: boolean;
+  x2_shortfall: number;
+  delta_key: SptsDeltaKeySnap;
+  fps: number;
+  ram_mb: number;
+  remotes_min: number;
+  deaths: number;
+  grief_deaths: number;
+  bt_retreating: boolean;
+  stealth: boolean;
+  watchdog_status: string;
+  update_guard_paused: boolean;
+  place_version: number;
+  spts_hud_rate_str: string;
+  efficiency?: {
+    stat?: string;
+    actual_rate_sec?: number;
+    theoretical_rate_sec?: number;
+    ratio_pct?: number | null;
+  };
+  updated_at: string;
+  resilience?: ResilienceStatus;
+  cached?: boolean;
+}
+
+export interface SptsRemoteResult {
+  ok: boolean;
+  acked?: boolean;
+  id?: string;
+  serial?: string | null;
+  detail?: string;
+  error?: string;
+}
+
+export interface DrBackupResult {
+  ok: boolean;
+  path?: string;
+  filename?: string;
+  size_bytes?: number;
+  entry_count?: number;
+  verified_clean?: boolean;
+  kept_count?: number;
+  error?: string;
+}
+
+export interface MobileKeyRotateResult {
+  ok: boolean;
+  api_key: string;
+  mobile_api: MobileApiMaskedConfig;
 }
 
 // --- UI Notifications ---

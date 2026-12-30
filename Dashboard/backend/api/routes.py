@@ -5,10 +5,11 @@ import time
 
 import psutil
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from backend.api.ws import broadcast_event
 from backend.core.auth import (
+    check_mobile_rate_limit,
     clear_failed_attempts,
     create_session_token,
     get_client_ip,
@@ -17,6 +18,9 @@ from backend.core.auth import (
     is_ip_locked,
     is_request_authenticated,
     record_failed_attempt,
+    revoke_mobile_api_key,
+    rotate_mobile_api_key,
+    verify_mobile_api_key,
     verify_pin_input,
 )
 from backend.core.config import (
@@ -31,6 +35,13 @@ from backend.core.events import add_event, get_recent_events
 from backend.services.backup_service import create_dr_snapshot
 from backend.services.bridge_sync import run_spts_audit_and_sync, trigger_bridge_sync_now
 from backend.services.discord_notifier import notifier, purge_discord_channel_messages
+from backend.services.discord_roblox import (
+    ALLOWED_REMOTE_ACTIONS,
+    capture_roblox_screenshot_png,
+    get_live_spts_snapshot,
+    send_spts_remote_command_adb,
+)
+from backend.services.host_resilience import get_resilience_status, update_resilience_config
 from backend.services.maintenance import (
     component_cleanup_preview,
     run_component_store_cleanup_async,
@@ -53,6 +64,7 @@ from backend.services.maintenance import (
 from backend.services.mumu_monitor import (
     add_game_preset,
     apply_instance_game_update,
+    check_mumu_health,
     delete_game_preset,
     get_game_name_for_place_id,
     get_game_presets,
@@ -76,6 +88,55 @@ from backend.services.win32_ops import get_protected_names, trim_single_process
 
 router = APIRouter()
 FRONTEND_DIST_DIR = DASHBOARD_DIR / "frontend" / "dist"
+
+_SPTS_LIVE_TTL_SEC = 15.0
+_spts_live_cache_lock = threading.Lock()
+_spts_live_cache: dict[str, object] = {"ts": 0.0, "data": None}
+
+MOBILE_ALLOWED_ACTIONS: frozenset[str] = frozenset(
+    {"snap_mumu", "ram_boost", "spts_status", "toggle_pause", "audit_sync", "dr_backup"}
+)
+
+
+def _invalidate_spts_live_cache() -> None:
+    with _spts_live_cache_lock:
+        _spts_live_cache["ts"] = 0.0
+        _spts_live_cache["data"] = None
+
+
+def _get_spts_live_cached(force: bool = False) -> tuple[dict, bool]:
+    now = time.monotonic()
+    if not force:
+        with _spts_live_cache_lock:
+            cached_data = _spts_live_cache.get("data")
+            cached_ts = float(_spts_live_cache.get("ts") or 0.0)
+            if isinstance(cached_data, dict) and (now - cached_ts) < _SPTS_LIVE_TTL_SEC:
+                return dict(cached_data), True
+    fresh = get_live_spts_snapshot()
+    with _spts_live_cache_lock:
+        _spts_live_cache["ts"] = time.monotonic()
+        _spts_live_cache["data"] = dict(fresh)
+    return fresh, False
+
+
+def _require_mobile_auth_and_rate_limit(request: Request) -> JSONResponse | None:
+    if not verify_mobile_api_key(request):
+        return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
+    client_ip = get_client_ip(request, tunnel_provider=get_tunnel_status().get("provider"))
+    with CONFIG_LOCK:
+        rate_limit = int(CONFIG.get("mobile_api", {}).get("rate_limit_per_min", 12))
+    allowed, retry_after = check_mobile_rate_limit(client_ip, limit=rate_limit, window_sec=60.0)
+    if not allowed:
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "Rate limit exceeded",
+                "retry_after_seconds": retry_after,
+            },
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+    return None
 
 
 def _require_auth(request: Request) -> JSONResponse | None:
@@ -842,3 +903,252 @@ async def api_system_restart(request: Request):
 
     threading.Thread(target=_delayed_exit, daemon=True).start()
     return JSONResponse({"success": True, "message": "Server restarting..."})
+
+
+# --- SPTS Live Telemetry, Remote Control & Host Resilience Endpoints ---
+@router.get("/api/spts/live")
+async def api_spts_live(request: Request):
+    force_raw = str(request.query_params.get("force", "") or "").strip().lower()
+    force = force_raw in ("1", "true", "yes")
+    snap, from_cache = await asyncio.to_thread(_get_spts_live_cached, force)
+    resilience = await asyncio.to_thread(get_resilience_status)
+    return JSONResponse({**snap, "resilience": resilience, "cached": from_cache})
+
+
+@router.post("/api/spts/remote")
+async def api_spts_remote(request: Request, payload: dict):
+    auth_err = _require_auth(request)
+    if auth_err:
+        return auth_err
+    if not isinstance(payload, dict):
+        return JSONResponse({"ok": False, "error": "Invalid JSON payload"}, status_code=400)
+
+    action = str(payload.get("action") or "").strip()
+    raw_args = payload.get("args")
+    args = raw_args if isinstance(raw_args, dict) else {}
+    instance_idx = None
+    if payload.get("instance_idx") is not None:
+        try:
+            instance_idx = int(payload["instance_idx"])
+        except (TypeError, ValueError):
+            return JSONResponse({"ok": False, "error": "Invalid instance_idx"}, status_code=400)
+
+    if action == "audit_sync":
+        result = await run_spts_audit_and_sync(
+            include_dumps=bool(args.get("include_dumps", False)),
+            instance_idx=instance_idx,
+        )
+        _invalidate_spts_live_cache()
+        return JSONResponse(result, status_code=200 if result.get("ok") else 502)
+
+    if action not in ALLOWED_REMOTE_ACTIONS:
+        return JSONResponse(
+            {"ok": False, "error": f"Action '{action}' is not allowed"},
+            status_code=400,
+        )
+
+    result = await asyncio.to_thread(send_spts_remote_command_adb, action, args, instance_idx)
+    _invalidate_spts_live_cache()
+    return JSONResponse(result, status_code=200 if result.get("ok") else 502)
+
+
+@router.get("/api/resilience/status")
+async def api_resilience_status():
+    return JSONResponse(await asyncio.to_thread(get_resilience_status))
+
+
+@router.put("/api/resilience/config")
+async def api_resilience_config(request: Request, payload: dict):
+    auth_err = _require_auth(request)
+    if auth_err:
+        return auth_err
+    try:
+        status = await asyncio.to_thread(update_resilience_config, payload)
+    except (TypeError, ValueError) as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    masked_cfg = mask_config_for_client(CONFIG)
+    await broadcast_event({"type": "resilience_status", "data": status, "config": masked_cfg})
+    return JSONResponse({"ok": True, "resilience": status, "config": masked_cfg})
+
+
+# --- Mobile Shortcut API Endpoints ---
+@router.post("/api/mobile/key/rotate")
+async def api_mobile_key_rotate(request: Request):
+    auth_err = _require_auth(request)
+    if auth_err:
+        return auth_err
+    raw_key = await asyncio.to_thread(rotate_mobile_api_key)
+    add_event("system", "Mobile Shortcut API key rotated")
+    masked_cfg = mask_config_for_client(CONFIG)
+    await broadcast_event({"type": "config_updated", "config": masked_cfg})
+    return JSONResponse(
+        {
+            "ok": True,
+            "api_key": raw_key,
+            "mobile_api": masked_cfg.get("mobile_api", {}),
+        }
+    )
+
+
+@router.delete("/api/mobile/key")
+async def api_mobile_key_revoke(request: Request):
+    auth_err = _require_auth(request)
+    if auth_err:
+        return auth_err
+    await asyncio.to_thread(revoke_mobile_api_key)
+    add_event("system", "Mobile Shortcut API key revoked")
+    masked_cfg = mask_config_for_client(CONFIG)
+    await broadcast_event({"type": "config_updated", "config": masked_cfg})
+    return JSONResponse({"ok": True, "mobile_api": masked_cfg.get("mobile_api", {})})
+
+
+@router.get("/api/mobile/status")
+async def api_mobile_status(request: Request):
+    err = _require_mobile_auth_and_rate_limit(request)
+    if err:
+        return err
+    snap, _cached = await asyncio.to_thread(_get_spts_live_cached, False)
+    mumu = await asyncio.to_thread(check_mumu_health)
+    resilience = await asyncio.to_thread(get_resilience_status)
+    mumu_count = len(mumu.get("devices", [])) if isinstance(mumu, dict) else 0
+    online = bool(snap.get("online"))
+    title = f"SPTS {snap.get('rank', 'Offline')}" if online else "Genesis Host Online (SPTS Offline)"
+    summary = (
+        f"{snap.get('mode', 'Idle')} | {snap.get('active_stat', 'FS')} {snap.get('active_rate_hr', '0')}/h | "
+        f"MuMu: {mumu_count} | Key: {snap.get('delta_key', {}).get('short_text', '-')}"
+        if online
+        else f"MuMu instances: {mumu_count} | {snap.get('doing', 'Offline')}"
+    )
+    return JSONResponse(
+        {
+            "ok": True,
+            "action": "status",
+            "title": title,
+            "summary": summary,
+            "data": {
+                "online": online,
+                "mumu_count": mumu_count,
+                "spts": {
+                    "rank": snap.get("rank"),
+                    "version": snap.get("version"),
+                    "mode": snap.get("mode"),
+                    "zone": snap.get("zone"),
+                    "tp": snap.get("tp"),
+                    "active_stat": snap.get("active_stat"),
+                    "active_rate_hr": snap.get("active_rate_hr"),
+                    "fps": snap.get("fps"),
+                    "ram_mb": snap.get("ram_mb"),
+                    "delta_key": snap.get("delta_key"),
+                },
+                "resilience": {
+                    "ram_valve_enabled": resilience.get("config", {}).get("ram_valve_enabled"),
+                    "night_active": resilience.get("night_profile", {}).get("night_active"),
+                },
+            },
+        }
+    )
+
+
+@router.post("/api/mobile/action/{action}")
+async def api_mobile_action(request: Request, action: str):
+    err = _require_mobile_auth_and_rate_limit(request)
+    if err:
+        return err
+    clean_action = str(action or "").strip()
+    if clean_action not in MOBILE_ALLOWED_ACTIONS:
+        return JSONResponse(
+            {"ok": False, "action": clean_action, "error": "Action not allowed"},
+            status_code=400,
+        )
+
+    if clean_action == "snap_mumu":
+        png_bytes, detail = await asyncio.to_thread(capture_roblox_screenshot_png)
+        if not png_bytes:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "action": "snap_mumu",
+                    "title": "MuMu Snapshot Failed",
+                    "summary": detail,
+                    "data": {},
+                },
+                status_code=502,
+            )
+        return Response(content=png_bytes, media_type="image/png")
+
+    if clean_action == "ram_boost":
+        res = await asyncio.to_thread(ram_boost, True)
+        freed = float(res.get("freed_mb", 0.0))
+        before = float(res.get("ram_before_percent", 0.0))
+        after = float(res.get("ram_after_percent", 0.0))
+        return JSONResponse(
+            {
+                "ok": True,
+                "action": "ram_boost",
+                "title": "RAM Boost Complete",
+                "summary": f"Freed {freed:.0f} MB ({before:.0f}% -> {after:.0f}%)",
+                "data": res,
+            }
+        )
+
+    if clean_action == "spts_status":
+        snap, _cached = await asyncio.to_thread(_get_spts_live_cached, True)
+        online = bool(snap.get("online"))
+        summary = (
+            f"{snap.get('mode', 'Idle')} | {snap.get('active_stat', 'FS')} {snap.get('active_rate_hr', '0')}/h | "
+            f"TP {snap.get('tp', '0')} | Quest {snap.get('active_quest', 'None')} ({snap.get('eta_text', '-')})"
+            if online
+            else str(snap.get("doing") or "SPTS Offline")
+        )
+        return JSONResponse(
+            {
+                "ok": online,
+                "action": "spts_status",
+                "title": f"SPTS {snap.get('rank', 'Offline')}" if online else "SPTS Offline",
+                "summary": summary,
+                "data": snap,
+            }
+        )
+
+    if clean_action == "toggle_pause":
+        res = await asyncio.to_thread(send_spts_remote_command_adb, "toggle_pause", {})
+        _invalidate_spts_live_cache()
+        ok = bool(res.get("ok"))
+        return JSONResponse(
+            {
+                "ok": ok,
+                "action": "toggle_pause",
+                "title": "SPTS Pause Toggled" if ok else "SPTS Pause Failed",
+                "summary": str(res.get("detail") or ""),
+                "data": res,
+            },
+            status_code=200 if ok else 502,
+        )
+
+    if clean_action == "audit_sync":
+        res = await run_spts_audit_and_sync(include_dumps=False)
+        _invalidate_spts_live_cache()
+        ok = bool(res.get("ok"))
+        return JSONResponse(
+            {
+                "ok": ok,
+                "action": "audit_sync",
+                "title": "SPTS Audit & Sync Complete" if ok else "SPTS Audit & Sync Failed",
+                "summary": str(res.get("detail") or ("Synced" if ok else "Sync failed")),
+                "data": res,
+            },
+            status_code=200 if ok else 502,
+        )
+
+    res = await asyncio.to_thread(create_dr_snapshot)
+    ok = bool(res.get("ok"))
+    return JSONResponse(
+        {
+            "ok": ok,
+            "action": "dr_backup",
+            "title": "DR Snapshot Created" if ok else "DR Snapshot Failed",
+            "summary": f"{res.get('filename', '')} ({res.get('entry_count', 0)} files)",
+            "data": res,
+        },
+        status_code=200 if ok else 500,
+    )

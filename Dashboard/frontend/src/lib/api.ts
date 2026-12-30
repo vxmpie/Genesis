@@ -3,10 +3,18 @@ import type {
   AlertsPurgeResult,
   AlertsStatus,
   AlertTestResult,
+  ClientConfig,
   ComponentCleanupPreview,
   ComponentCleanupResult,
+  DrBackupResult,
+  MobileApiMaskedConfig,
+  MobileKeyRotateResult,
+  ResilienceConfig,
+  ResilienceStatus,
   ShadowCleanupPreview,
   ShadowCleanupResult,
+  SptsLiveSnapshot,
+  SptsRemoteResult,
   TunnelRestartResult,
 } from '../types/dashboard';
 import { isRecord } from '../types/ws';
@@ -200,4 +208,72 @@ export async function resolveRobloxPlace(
   } catch {
     return null;
   }
+}
+
+// --- SPTS Live, Host Resilience & Mobile Shortcut API ---
+export async function getSptsLive(
+  force = false,
+  signal?: AbortSignal
+): Promise<ApiResponse<SptsLiveSnapshot>> {
+  const url = force ? '/api/spts/live?force=1' : '/api/spts/live';
+  return apiFetch<SptsLiveSnapshot>(url, { signal });
+}
+
+export async function postSptsRemote(
+  payload: { action: string; args?: Record<string, unknown>; instance_idx?: number },
+  token: string
+): Promise<ApiResponse<SptsRemoteResult>> {
+  return apiFetch<SptsRemoteResult>(
+    '/api/spts/remote',
+    { method: 'POST', body: JSON.stringify(payload) },
+    token
+  );
+}
+
+export async function getResilienceStatus(
+  signal?: AbortSignal
+): Promise<ApiResponse<ResilienceStatus>> {
+  return apiFetch<ResilienceStatus>('/api/resilience/status', { signal });
+}
+
+export async function putResilienceConfig(
+  patch: Partial<ResilienceConfig>,
+  token: string
+): Promise<ApiResponse<{ ok: boolean; resilience: ResilienceStatus; config?: ClientConfig }>> {
+  return apiFetch<{ ok: boolean; resilience: ResilienceStatus; config?: ClientConfig }>(
+    '/api/resilience/config',
+    { method: 'PUT', body: JSON.stringify(patch) },
+    token
+  );
+}
+
+export async function postSystemBackup(
+  token: string,
+  keep = 7
+): Promise<ApiResponse<DrBackupResult>> {
+  return apiFetch<DrBackupResult>(
+    '/api/system/backup',
+    { method: 'POST', body: JSON.stringify({ keep }) },
+    token
+  );
+}
+
+export async function postRotateMobileKey(
+  token: string
+): Promise<ApiResponse<MobileKeyRotateResult>> {
+  return apiFetch<MobileKeyRotateResult>(
+    '/api/mobile/key/rotate',
+    { method: 'POST', body: JSON.stringify({}) },
+    token
+  );
+}
+
+export async function deleteMobileKey(
+  token: string
+): Promise<ApiResponse<{ ok: boolean; mobile_api: MobileApiMaskedConfig }>> {
+  return apiFetch<{ ok: boolean; mobile_api: MobileApiMaskedConfig }>(
+    '/api/mobile/key',
+    { method: 'DELETE' },
+    token
+  );
 }

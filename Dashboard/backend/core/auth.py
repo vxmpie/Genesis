@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 import os
 import secrets
 import threading
@@ -13,6 +14,8 @@ LOCKOUT_SECONDS = 300
 
 _auth_lock = threading.Lock()
 _failed_attempts: dict[str, list[float]] = {}
+_mobile_rate_lock = threading.Lock()
+_mobile_rate_buckets: dict[str, list[float]] = {}
 
 
 def _load_sessions() -> dict[str, float]:
@@ -172,3 +175,97 @@ def create_session_token() -> str:
             _valid_sessions[token] = time.time() + (timeout_hours * 3600.0)
         _save_sessions(_valid_sessions)
     return token
+
+
+# --- Mobile Shortcut API Key Auth & Rate Limiting ---
+def hash_mobile_api_key(raw_key: str, salt: str) -> str:
+    return hashlib.sha256((salt + raw_key).encode("utf-8")).hexdigest()
+
+
+def rotate_mobile_api_key() -> str:
+    raw_key = f"gns_mob_{secrets.token_urlsafe(32)}"
+    salt = secrets.token_hex(16)
+    key_hash = hash_mobile_api_key(raw_key, salt)
+    with CONFIG_LOCK:
+        mobile_cfg = CONFIG.setdefault(
+            "mobile_api",
+            {"enabled": True, "api_key_hash": "", "salt": "", "rate_limit_per_min": 12},
+        )
+        mobile_cfg["enabled"] = True
+        mobile_cfg["salt"] = salt
+        mobile_cfg["api_key_hash"] = key_hash
+        save_config(CONFIG)
+    return raw_key
+
+
+def revoke_mobile_api_key() -> None:
+    with CONFIG_LOCK:
+        mobile_cfg = CONFIG.setdefault(
+            "mobile_api",
+            {"enabled": True, "api_key_hash": "", "salt": "", "rate_limit_per_min": 12},
+        )
+        mobile_cfg["api_key_hash"] = ""
+        mobile_cfg["salt"] = ""
+        save_config(CONFIG)
+
+
+def _extract_mobile_key(request: Request) -> str | None:
+    auth_header = request.headers.get("Authorization") or request.headers.get("authorization")
+    if auth_header:
+        parts = auth_header.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+            return parts[1].strip()
+    x_key = request.headers.get("X-Mobile-Key") or request.headers.get("x-mobile-key")
+    if x_key and x_key.strip():
+        return x_key.strip()
+    return None
+
+
+def verify_mobile_api_key(request: Request) -> bool:
+    with CONFIG_LOCK:
+        mobile_cfg = CONFIG.get("mobile_api", {})
+        if not isinstance(mobile_cfg, dict):
+            return False
+        if not bool(mobile_cfg.get("enabled", True)):
+            return False
+        stored_hash = str(mobile_cfg.get("api_key_hash", "") or "").strip()
+        stored_salt = str(mobile_cfg.get("salt", "") or "").strip()
+
+    if not stored_hash or not stored_salt:
+        return False
+
+    candidate = _extract_mobile_key(request)
+    if not candidate:
+        return False
+
+    computed = hash_mobile_api_key(candidate, stored_salt)
+    return secrets.compare_digest(computed, stored_hash)
+
+
+def check_mobile_rate_limit(
+    client_ip: str,
+    limit: int,
+    window_sec: float = 60.0,
+    now: float | None = None,
+) -> tuple[bool, int]:
+    ts = float(now) if now is not None else time.time()
+    safe_limit = max(1, int(limit))
+    safe_window = max(1.0, float(window_sec))
+    cutoff = ts - safe_window
+    ip_key = (client_ip or "unknown").strip() or "unknown"
+
+    with _mobile_rate_lock:
+        recent = [t for t in _mobile_rate_buckets.get(ip_key, []) if t > cutoff]
+        if len(recent) >= safe_limit:
+            _mobile_rate_buckets[ip_key] = recent
+            oldest = min(recent)
+            retry_after = max(1, int(math.ceil((oldest + safe_window) - ts)))
+            return False, retry_after
+        recent.append(ts)
+        _mobile_rate_buckets[ip_key] = recent
+        return True, 0
+
+
+def reset_mobile_rate_limits() -> None:
+    with _mobile_rate_lock:
+        _mobile_rate_buckets.clear()

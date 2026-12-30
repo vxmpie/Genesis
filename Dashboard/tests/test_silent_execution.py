@@ -11,6 +11,7 @@ class TestSilentExecution(unittest.TestCase):
     def test_all_service_subprocesses_use_creationflags(self) -> None:
         target_files = [
             "discord_bot.py",
+            "host_resilience.py",
             "maintenance.py",
             "mumu_monitor.py",
             "telemetry.py",
