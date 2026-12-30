@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v8.9.0",
-    commit = "5a05794",
-    builtAt = "2026-12-30 14:08",
+    commit = "ff018fc",
+    builtAt = "2026-12-30 14:24",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "ff018fc", date = "2026-12-30", message = "feat(spts): add self-learning empirical cadence calibrator for exact ETA and efficiency" },
+        { hash = "2a24986", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from 5a05794" },
         { hash = "5a05794", date = "2026-12-30", message = "fix(spts): enable high-ev periodic MK blitz, pre-reset sprint preemption, and training yield memory" },
         { hash = "89e18bf", date = "2026-12-30", message = "fix(dashboard): prevent spts dump sync race and polish phase 4 defaults" },
         { hash = "6459aa1", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from 185359b" },
         { hash = "185359b", date = "2026-12-30", message = "feat(spts): ship v8.9.0 BT thermal net-rate governor and smart server-hop yield memory" },
         { hash = "13bf36b", date = "2026-12-30", message = "build(spts): bundle v8.8.0 main.lua from 2b00a61" },
         { hash = "2b00a61", date = "2026-12-30", message = "feat(spts): ship v8.8.0 endgame macro brain, TP visibility, and 15-FPS verify fix" },
-        { hash = "19139cf", date = "2026-12-30", message = "feat(dashboard): ship phase 4 host resilience, spts web card, and mobile shortcut api" },
-        { hash = "55cb127", date = "2026-12-30", message = "feat(discord): ship Hub v5.5 proactive ops, auto-diff, boss report PNG, and zero-touch sync" },
     },
 }
 end
@@ -14657,6 +14657,13 @@ local cache = {
     liveEventsAt = 0,
     coldRateCache = {},
     bestAuraPctCache = { at = 0, byStat = {} },
+    empiricalCadence = {
+        path = "GenesisHub/cache/empirical_cadence.json",
+        loaded = false,
+        dirty = false,
+        lastSaveAt = 0,
+        entries = {},
+    },
 }
 
 -- --- Safe Native Module Loader ---
@@ -17089,6 +17096,265 @@ function Registry.getNextTrainingBreakpoint(statCode, opts)
     }
 end
 
+-- --- Empirical Tick-Cadence Calibrator ---
+function Registry.loadEmpiricalCadence()
+    local ec = cache.empiricalCadence
+    if ec.loaded == true then
+        return ec.entries
+    end
+    ec.loaded = true
+    if type(isfile) == "function" and type(readfile) == "function" then
+        local okEx, exists = pcall(isfile, ec.path)
+        if okEx and exists then
+            local okRead, raw = pcall(readfile, ec.path)
+            if okRead and type(raw) == "string" and #raw > 0 then
+                local okDec, decoded = pcall(function()
+                    return game:GetService("HttpService"):JSONDecode(raw)
+                end)
+                if okDec and type(decoded) == "table" then
+                    local validStats = { FS = true, BT = true, PP = true, MS = true, JF = true }
+                    for stat, v in pairs(decoded) do
+                        if validStats[stat] and type(v) == "table" then
+                            local cad = tonumber(v.cadence)
+                            local samp = tonumber(v.samples)
+                            if cad and cad == cad and cad ~= math.huge and cad ~= -math.huge and cad >= 0.25 and cad <= 2.5 and samp and samp == samp and samp >= 1 then
+                                ec.entries[stat] = {
+                                    cadence = math.clamp(cad, 0.25, 2.5),
+                                    samples = math.clamp(math.floor(samp), 1, 1000),
+                                    updatedAt = tonumber(v.updatedAt) or 0,
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return ec.entries
+end
+
+function Registry.saveEmpiricalCadence(force)
+    local ec = cache.empiricalCadence
+    if type(writefile) ~= "function" then
+        return false
+    end
+    if force ~= true and (ec.dirty ~= true or (ec.lastSaveAt > 0 and (os.clock() - ec.lastSaveAt) < 60.0)) then
+        return false
+    end
+    if ec.dirty ~= true and force == true and next(ec.entries) == nil then
+        return false
+    end
+    if type(makefolder) == "function" then
+        if type(isfolder) == "function" then
+            local okDir1, exists1 = pcall(isfolder, "GenesisHub")
+            if (not okDir1) or (not exists1) then
+                pcall(makefolder, "GenesisHub")
+            end
+            local okDir2, exists2 = pcall(isfolder, "GenesisHub/cache")
+            if (not okDir2) or (not exists2) then
+                pcall(makefolder, "GenesisHub/cache")
+            end
+        else
+            pcall(makefolder, "GenesisHub")
+            pcall(makefolder, "GenesisHub/cache")
+        end
+    end
+    local okEnc, json = pcall(function()
+        return game:GetService("HttpService"):JSONEncode(ec.entries)
+    end)
+    if (not okEnc) or type(json) ~= "string" then
+        return false
+    end
+    local tmpPath = ec.path .. ".tmp"
+    local okTmp = pcall(writefile, tmpPath, json)
+    local okWrite = pcall(writefile, ec.path, json)
+    if okTmp and type(delfile) == "function" then
+        pcall(delfile, tmpPath)
+    end
+    if okWrite then
+        ec.dirty = false
+        ec.lastSaveAt = os.clock()
+        return true
+    end
+    return false
+end
+
+function Registry.computeTheoreticalBaseRate(statCode)
+    local stat = tostring(statCode or "")
+    local now = os.clock()
+    local mult = math.max(1, tonumber(State.getMultiplier(stat)) or 1)
+    local x2Mult = (Registry.detectWeekendStatsStatus() == "Active (x2)") and 2 or 1
+    local useAfkPad = false
+    pcall(function()
+        local cfg = require("config")
+        if type(cfg) == "table" and type(cfg.get) == "function" then
+            useAfkPad = cfg.get("tr_ms_jf_use_afk_pad") == true
+        end
+    end)
+    local btMode, btSafetyMult = "Safe AFK", 2.5
+    if stat == "BT" then
+        btMode, btSafetyMult = resolveBtModeOptions(nil)
+    end
+    local curVal = tonumber(State.getStat(stat)) or 0
+    local curGive = 1
+    local tiers = collectTrainingTiers(stat)
+    if type(tiers) == "table" then
+        for _, t in ipairs(tiers) do
+            if curVal >= (tonumber(t.req) or 0) and (tonumber(t.give) or 0) > curGive then
+                curGive = tonumber(t.give) or curGive
+            end
+        end
+    end
+    local fullFieldMap = {
+        FS = "FistStrength",
+        BT = "BodyToughness",
+        PP = "PsychicPower",
+        MS = "MovementSpeed",
+        JF = "JumpForce",
+    }
+    local fullField = fullFieldMap[stat] or stat
+    local passPct = 0
+    local bestAuraPct = 0
+    local data = State.getClientData()
+    if type(data) == "table" then
+        if type(data.PassiveBonus) == "table" then
+            passPct = tonumber(data.PassiveBonus[fullField] or data.PassiveBonus[stat]) or 0
+        end
+        if (cache.bestAuraPctCache.at or 0) <= 0 or (now - cache.bestAuraPctCache.at) >= 15.0 then
+            local byStat = { FS = 0, BT = 0, PP = 0, MS = 0, JF = 0 }
+            local itemCfg = Registry.getItemConfig()
+            local itemsMeta = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+            if type(data.Items) == "table" and itemsMeta then
+                for itemId, qty in pairs(data.Items) do
+                    if (tonumber(qty) or 0) > 0 then
+                        local meta = itemsMeta[itemId] or itemsMeta[tostring(itemId)]
+                        if type(meta) == "table" and meta.Type == "Aura" then
+                            local bonusTbl = (type(meta.Stat) == "table" and meta.Stat)
+                                or (type(meta.Stats) == "table" and meta.Stats)
+                                or (type(meta.PassiveBonus) == "table" and meta.PassiveBonus)
+                                or (type(meta.Bonus) == "table" and meta.Bonus)
+                                or nil
+                            if bonusTbl then
+                                for sCode, sFull in pairs(fullFieldMap) do
+                                    local auraPct = tonumber(bonusTbl[sFull] or bonusTbl[sCode]) or 0
+                                    if auraPct > (byStat[sCode] or 0) then
+                                        byStat[sCode] = auraPct
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            cache.bestAuraPctCache = { at = now, byStat = byStat }
+        end
+        bestAuraPct = tonumber(cache.bestAuraPctCache.byStat[stat]) or 0
+    end
+    local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 50.0)
+    local baseRate = math.max(1, curGive * mult * x2Mult * gearMult)
+    return baseRate, curGive, {
+        mult = mult,
+        x2Mult = x2Mult,
+        useAfkPad = useAfkPad,
+        btMode = btMode,
+        btSafetyMult = btSafetyMult,
+        curGive = curGive,
+        gearMult = gearMult,
+    }
+end
+
+function Registry.getEmpiricalCadence(statCode, useAfkPadOverride)
+    local stat = tostring(statCode or "")
+    local useAfkPad = useAfkPadOverride
+    if useAfkPad == nil and (stat == "MS" or stat == "JF") then
+        useAfkPad = false
+        pcall(function()
+            local cfg = require("config")
+            if type(cfg) == "table" and type(cfg.get) == "function" then
+                useAfkPad = cfg.get("tr_ms_jf_use_afk_pad") == true
+            end
+        end)
+    end
+    local defaultCadence = 1.0
+    if stat == "BT" then
+        defaultCadence = 0.82
+    elseif stat == "MS" then
+        defaultCadence = useAfkPad and 0.65 or 0.50
+    elseif stat == "JF" then
+        defaultCadence = useAfkPad and 1.50 or 0.50
+    end
+    Registry.loadEmpiricalCadence()
+    local entry = cache.empiricalCadence.entries[stat]
+    if type(entry) == "table" and (tonumber(entry.samples) or 0) >= 2 then
+        local cad = tonumber(entry.cadence)
+        if cad and cad == cad and cad >= 0.25 and cad <= 2.5 then
+            return cad, true, math.floor(tonumber(entry.samples) or 0)
+        end
+    end
+    return defaultCadence, false, (type(entry) == "table" and math.floor(tonumber(entry.samples) or 0) or 0)
+end
+
+function Registry.recordEmpiricalCadence(statCode, actualRatePerSec)
+    local stat = tostring(statCode or "")
+    if stat ~= "FS" and stat ~= "BT" and stat ~= "PP" and stat ~= "MS" and stat ~= "JF" then
+        return false, nil
+    end
+    local actual = tonumber(actualRatePerSec)
+    if (not actual) or actual ~= actual or actual == math.huge or actual <= 0 then
+        return false, nil
+    end
+    local baseRate = Registry.computeTheoreticalBaseRate(stat)
+    if (not baseRate) or baseRate <= 0 then
+        return false, nil
+    end
+    local obs = actual / baseRate
+    if obs ~= obs or obs == math.huge or obs < 0.25 or obs > 2.5 then
+        return false, nil
+    end
+    Registry.loadEmpiricalCadence()
+    local prev = cache.empiricalCadence.entries[stat]
+    if type(prev) ~= "table" or (tonumber(prev.samples) or 0) <= 0 then
+        cache.empiricalCadence.entries[stat] = {
+            cadence = obs,
+            samples = 1,
+            updatedAt = os.time(),
+        }
+        cache.empiricalCadence.dirty = true
+        return true, obs
+    end
+    local prevCad = math.clamp(tonumber(prev.cadence) or obs, 0.25, 2.5)
+    local prevSamples = math.max(1, math.floor(tonumber(prev.samples) or 1))
+    local alpha = (prevSamples < 5) and 0.30 or 0.15
+    local newCad = math.clamp((alpha * obs) + ((1.0 - alpha) * prevCad), 0.25, 2.5)
+    local nextSamples = math.min(1000, prevSamples + 1)
+    prev.cadence = newCad
+    prev.samples = nextSamples
+    prev.updatedAt = os.time()
+    cache.empiricalCadence.dirty = true
+    if nextSamples == 2 or (math.abs(newCad - prevCad) / math.max(prevCad, 0.01)) >= 0.03 then
+        cache.coldRateCache[stat] = nil
+    end
+    Registry.saveEmpiricalCadence(false)
+    return true, newCad
+end
+
+function Registry.getEmpiricalCadenceSnapshot()
+    Registry.loadEmpiricalCadence()
+    local out = {}
+    for stat, entry in pairs(cache.empiricalCadence.entries) do
+        if type(entry) == "table" then
+            local cad = tonumber(entry.cadence) or 1.0
+            local samp = math.floor(tonumber(entry.samples) or 0)
+            out[stat] = {
+                cadence = math.floor(cad * 1000 + 0.5) / 1000,
+                samples = samp,
+                calibrated = (samp >= 2),
+            }
+        end
+    end
+    return out
+end
+
 function Registry.estimateStatRatePerSec(statCode, opts)
     local stat = tostring(statCode or "")
     local now = os.clock()
@@ -17105,7 +17371,8 @@ function Registry.estimateStatRatePerSec(statCode, opts)
     if stat == "BT" then
         btMode, btSafetyMult = resolveBtModeOptions(nil)
     end
-    local cacheKey = tostring(mult) .. ":" .. tostring(x2Mult) .. ":" .. tostring(useAfkPad)
+    local cadence = Registry.getEmpiricalCadence(stat, useAfkPad)
+    local cacheKey = tostring(mult) .. ":" .. tostring(x2Mult) .. ":" .. tostring(useAfkPad) .. ":" .. tostring(math.floor(cadence * 1000 + 0.5))
     if stat == "BT" then
         cacheKey = cacheKey .. ":" .. tostring(btMode) .. ":" .. tostring(btSafetyMult)
     end
@@ -17115,71 +17382,8 @@ function Registry.estimateStatRatePerSec(statCode, opts)
         estRate = cachedEntry.rate
     end
     if estRate == nil then
-        local curVal = tonumber(State.getStat(stat)) or 0
-        local curGive = 1
-        local tiers = collectTrainingTiers(stat)
-        if type(tiers) == "table" then
-            for _, t in ipairs(tiers) do
-                if curVal >= (tonumber(t.req) or 0) and (tonumber(t.give) or 0) > curGive then
-                    curGive = tonumber(t.give) or curGive
-                end
-            end
-        end
-        local fullFieldMap = {
-            FS = "FistStrength",
-            BT = "BodyToughness",
-            PP = "PsychicPower",
-            MS = "MovementSpeed",
-            JF = "JumpForce",
-        }
-        local fullField = fullFieldMap[stat] or stat
-        local passPct = 0
-        local bestAuraPct = 0
-        local data = State.getClientData()
-        if type(data) == "table" then
-            if type(data.PassiveBonus) == "table" then
-                passPct = tonumber(data.PassiveBonus[fullField] or data.PassiveBonus[stat]) or 0
-            end
-            if (cache.bestAuraPctCache.at or 0) <= 0 or (now - cache.bestAuraPctCache.at) >= 15.0 then
-                local byStat = { FS = 0, BT = 0, PP = 0, MS = 0, JF = 0 }
-                local itemCfg = Registry.getItemConfig()
-                local itemsMeta = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
-                if type(data.Items) == "table" and itemsMeta then
-                    for itemId, qty in pairs(data.Items) do
-                        if (tonumber(qty) or 0) > 0 then
-                            local meta = itemsMeta[itemId] or itemsMeta[tostring(itemId)]
-                            if type(meta) == "table" and meta.Type == "Aura" then
-                                local bonusTbl = (type(meta.Stat) == "table" and meta.Stat)
-                                    or (type(meta.Stats) == "table" and meta.Stats)
-                                    or (type(meta.PassiveBonus) == "table" and meta.PassiveBonus)
-                                    or (type(meta.Bonus) == "table" and meta.Bonus)
-                                    or nil
-                                if bonusTbl then
-                                    for sCode, sFull in pairs(fullFieldMap) do
-                                        local auraPct = tonumber(bonusTbl[sFull] or bonusTbl[sCode]) or 0
-                                        if auraPct > (byStat[sCode] or 0) then
-                                            byStat[sCode] = auraPct
-                                        end
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-                cache.bestAuraPctCache = { at = now, byStat = byStat }
-            end
-            bestAuraPct = tonumber(cache.bestAuraPctCache.byStat[stat]) or 0
-        end
-        local cadence = 1.0
-        if stat == "BT" then
-            cadence = 0.82
-        elseif stat == "MS" then
-            cadence = useAfkPad and 0.65 or 0.50
-        elseif stat == "JF" then
-            cadence = useAfkPad and 1.50 or 0.50
-        end
-        local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 50.0)
-        estRate = math.max(1, curGive * mult * x2Mult * gearMult * cadence)
+        local baseRate = Registry.computeTheoreticalBaseRate(stat)
+        estRate = math.max(1, baseRate * cadence)
         cache.coldRateCache[stat] = { at = now, key = cacheKey, rate = estRate }
     end
     if type(opts) == "table" and opts.useColdEstimate == true then
@@ -57879,6 +58083,10 @@ local rateWatchdog = {
     hopRecoveryGraceUntil = 0,
     btStepLabel = "",
     lastKeyLockLogAt = 0,
+    lastCadenceSampleAt = 0,
+    statStableSinceAt = 0,
+    lastCadenceZone = "",
+    lastCadenceGive = 0,
     status = "OK",
     currentRatePerSec = 0,
     ratioPct = 100,
@@ -58366,6 +58574,7 @@ function Watcher.stepRateWatchdog()
     if ((not trEnabled) and (not pureCombat)) or State.paused == true then
         rateWatchdog.degradedSinceAt = 0
         rateWatchdog.stalledSec = 0
+        rateWatchdog.statStableSinceAt = now
         rateWatchdog.status = "OK"
         rateWatchdog.reason = State.paused == true and "Paused" or "Training Off"
         return
@@ -58393,6 +58602,7 @@ function Watcher.stepRateWatchdog()
     if nonTrainReason then
         rateWatchdog.degradedSinceAt = 0
         rateWatchdog.stalledSec = 0
+        rateWatchdog.statStableSinceAt = now
         rateWatchdog.status = "OK"
         rateWatchdog.reason = nonTrainReason
         return
@@ -58410,6 +58620,9 @@ function Watcher.stepRateWatchdog()
         rateWatchdog.degradedSinceAt = 0
         rateWatchdog.softHealAttemptedAt = 0
         rateWatchdog.stalledSec = 0
+        rateWatchdog.statStableSinceAt = now
+        rateWatchdog.lastCadenceZone = tostring(State.currentZone or "")
+        rateWatchdog.lastCadenceGive = 0
         rateWatchdog.status = "OK"
         rateWatchdog.currentRatePerSec = 0
         rateWatchdog.ratioPct = 100
@@ -58425,11 +58638,29 @@ function Watcher.stepRateWatchdog()
             rateWatchdog.lastSampleAt = 0
             rateWatchdog.degradedSinceAt = 0
             rateWatchdog.stalledSec = 0
+            rateWatchdog.statStableSinceAt = now
         elseif rateWatchdog.btStepLabel == "" then
             rateWatchdog.btStepLabel = curBtStep
         end
     else
         rateWatchdog.btStepLabel = ""
+    end
+    if activeStat == "FS" or activeStat == "BT" or activeStat == "PP" then
+        if (rateWatchdog.statStableSinceAt or 0) <= 0 then
+            rateWatchdog.statStableSinceAt = now
+        end
+        local curZoneStr = tostring(State.currentZone or "")
+        if curZoneStr ~= rateWatchdog.lastCadenceZone then
+            rateWatchdog.lastCadenceZone = curZoneStr
+            rateWatchdog.statStableSinceAt = now
+        end
+        if type(Registry.computeTheoreticalBaseRate) == "function" then
+            local _, curGive = Registry.computeTheoreticalBaseRate(activeStat)
+            if curGive and curGive > 0 and rateWatchdog.lastCadenceGive > 0 and curGive ~= rateWatchdog.lastCadenceGive then
+                rateWatchdog.statStableSinceAt = now
+            end
+            rateWatchdog.lastCadenceGive = curGive or 0
+        end
     end
 
     local curRate = tonumber(State.getRollingRatePerSec(activeStat, true)) or 0
@@ -58666,6 +58897,38 @@ function Watcher.stepRateWatchdog()
         rateWatchdog.status = "OK"
         rateWatchdog.reason = killsShiftedHealthy and "Kills shifted (Shards healthy)" or "Healthy"
     end
+
+    if rateWatchdog.status == "OK"
+        and (activeStat == "FS" or activeStat == "BT" or activeStat == "PP")
+        and curRate > 0
+        and State.isBtRetreating ~= true
+        and State.isEvading ~= true
+        and State.isDead ~= true
+        and State.isCombatRetreating ~= true
+        and (activeStat == "FS" or State.isCombatEngaged ~= true)
+        and (now - (rateWatchdog.statStableSinceAt or now)) >= 35.0
+        and (now - (rateWatchdog.lastCadenceSampleAt or 0)) >= 30.0
+        and type(Registry.recordEmpiricalCadence) == "function"
+    then
+        local btModeClean = true
+        if activeStat == "BT" then
+            btModeClean = false
+            local okTs, ts = pcall(require, "services/train_service")
+            if okTs and type(ts) == "table" and type(ts.getBtLadderTelemetry) == "function" then
+                local okLad, lad = pcall(ts.getBtLadderTelemetry)
+                if okLad and type(lad) == "table" then
+                    local st = tostring(lad.overclockState or "")
+                    if st == "DIRECT" or st == "SAFE" then
+                        btModeClean = true
+                    end
+                end
+            end
+        end
+        if btModeClean then
+            rateWatchdog.lastCadenceSampleAt = now
+            pcall(Registry.recordEmpiricalCadence, activeStat, curRate)
+        end
+    end
 end
 
 local function computeEfficiencyTelemetry()
@@ -58677,12 +58940,24 @@ local function computeEfficiencyTelemetry()
             local rawTheo = Registry.estimateStatRatePerSec(stat, { useColdEstimate = true })
             theo = tonumber(rawTheo) or 0
         end
+        local cadVal = nil
+        local isCalibrated = false
+        if type(Registry.getEmpiricalCadence) == "function" then
+            local rawCad, rawCal = Registry.getEmpiricalCadence(stat)
+            local numCad = tonumber(rawCad)
+            if numCad and numCad == numCad then
+                cadVal = math.floor(numCad * 1000 + 0.5) / 1000
+            end
+            isCalibrated = rawCal == true
+        end
         local ratio = (theo > 0) and math.min(200, math.floor((actual / theo) * 1000 + 0.5) / 10) or nil
         return {
             stat = stat,
             actualRatePerSec = actual,
             theoreticalRatePerSec = theo,
             ratioPct = ratio,
+            cadence = cadVal,
+            calibrated = isCalibrated,
         }
     end
     return nil
@@ -58939,6 +59214,7 @@ function Watcher.dumpNow()
             return nil
         end)(),
         efficiency = computeEfficiencyTelemetry(),
+        empiricalCadence = (type(Registry.getEmpiricalCadenceSnapshot) == "function") and Registry.getEmpiricalCadenceSnapshot() or nil,
     }
     local okEnc, json = pcall(function()
         return HttpService:JSONEncode(payload)
@@ -59569,11 +59845,18 @@ function Watcher.destroy()
     remoteCmdState.asyncInFlight = false
     perfMetaProvider = nil
     recoveryHandlers = nil
+    if type(Registry.saveEmpiricalCadence) == "function" then
+        pcall(Registry.saveEmpiricalCadence, true)
+    end
     rateWatchdog.peakWindow = {}
     rateWatchdog.degradedSinceAt = 0
     rateWatchdog.softHealAttemptedAt = 0
     rateWatchdog.lastHopRecoveryAt = 0
     rateWatchdog.hopRecoveryGraceUntil = 0
+    rateWatchdog.lastCadenceSampleAt = 0
+    rateWatchdog.statStableSinceAt = 0
+    rateWatchdog.lastCadenceZone = ""
+    rateWatchdog.lastCadenceGive = 0
 end
 
 return Watcher
