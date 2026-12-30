@@ -264,6 +264,12 @@ class TestNightPowerCapProfile(unittest.TestCase):
             self.assertEqual(leave_res["saved_day_guid"], "")
             self.assertEqual(set_calls, [host_resilience.POWER_SAVER_GUID, day_guid])
 
+    def test_night_spts_extreme_afk_defaults_to_false(self) -> None:
+        self.assertFalse(config.DEFAULT_CONFIG["resilience"]["night_spts_extreme_afk"])
+        config.CONFIG["resilience"] = {}
+        status = host_resilience.get_resilience_status()
+        self.assertFalse(status["config"]["night_spts_extreme_afk"])
+
 
 class TestMobileApiAndSptsLiveRoutes(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
@@ -409,6 +415,26 @@ class TestMobileApiAndSptsLiveRoutes(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(d3["cached"])
             self.assertEqual(d3["tp"], "200")
             self.assertEqual(calls, 2)
+
+    async def test_mobile_audit_sync_returns_summary_line(self) -> None:
+        config.CONFIG["auth"]["enabled"] = False
+        with patch.object(auth, "save_config"):
+            raw_key = auth.rotate_mobile_api_key()
+        config.CONFIG["mobile_api"]["rate_limit_per_min"] = 12
+        fake_audit = {
+            "ok": True,
+            "summary_line": "ST:25/25 | V:29/29 | P:5/5 | Err:0",
+            "detail": "fallback detail",
+        }
+        with patch.object(routes, "run_spts_audit_and_sync", return_value=fake_audit):
+            resp = await routes.api_mobile_action(
+                _FakeRequest(headers={"Authorization": f"Bearer {raw_key}"}, peer_ip="10.0.0.8"),
+                "audit_sync",
+            )
+        self.assertEqual(resp.status_code, 200)
+        body = json.loads(resp.body.decode("utf-8"))
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["summary"], "ST:25/25 | V:29/29 | P:5/5 | Err:0")
 
 
 if __name__ == "__main__":

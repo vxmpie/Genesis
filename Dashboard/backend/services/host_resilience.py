@@ -380,7 +380,7 @@ def step_night_power_profile(now_dt: datetime | None = None) -> dict[str, Any]:
                     "system",
                     f"Night Power-Cap active: switched to Power Saver (saved day GUID: {saved_guid or 'none'})",
                 )
-                if bool(cfg.get("night_spts_extreme_afk", True)):
+                if bool(cfg.get("night_spts_extreme_afk", False)):
                     try:
                         cmd_res = send_spts_remote_command_adb(
                             "toggle_extreme_afk",
@@ -462,7 +462,7 @@ def get_resilience_status() -> dict[str, Any]:
             "night_profile_enabled": bool(cfg.get("night_profile_enabled", False)),
             "night_start_hour": int(cfg.get("night_start_hour", 1)),
             "night_end_hour": int(cfg.get("night_end_hour", 7)),
-            "night_spts_extreme_afk": bool(cfg.get("night_spts_extreme_afk", True)),
+            "night_spts_extreme_afk": bool(cfg.get("night_spts_extreme_afk", False)),
         },
         "ram_valve": {
             "slots": slots_snap,

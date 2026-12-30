@@ -1534,6 +1534,72 @@ def _redact_light_json_text(text: str) -> str:
     )
 
 
+_DUMP_VERSION_RE = re.compile(r"^v\d+$")
+
+
+def _discover_remote_spts_dump_versions(adb: Path, serial: str) -> list[tuple[str, str]]:
+    dumps_root = f"{GENESIS_HUB_REMOTE_ROOT}/dumps"
+    try:
+        d_ls = subprocess.run(
+            [str(adb), "-s", serial, "shell", f"ls -1 {shlex.quote(dumps_root)} 2>/dev/null"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return []
+    if d_ls.returncode != 0:
+        return []
+
+    folders = [
+        line.strip()
+        for line in (d_ls.stdout or "").splitlines()
+        if line.strip()
+        and "warnetopia" not in line.strip().lower()
+        and "super_power_training_simulator" in line.strip().lower()
+    ]
+    versions: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for folder in folders:
+        folder_remote = f"{dumps_root}/{folder}"
+        try:
+            v_ls = subprocess.run(
+                [str(adb), "-s", serial, "shell", f"ls -1 {shlex.quote(folder_remote)} 2>/dev/null"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+        except (subprocess.SubprocessError, OSError):
+            continue
+        if v_ls.returncode != 0:
+            continue
+        for line in (v_ls.stdout or "").splitlines():
+            ver = line.strip()
+            if not ver or not _DUMP_VERSION_RE.fullmatch(ver) or ver in _OBSOLETE_DUMP_VERSIONS:
+                continue
+            pair = (folder, ver)
+            if pair not in seen:
+                seen.add(pair)
+                versions.append(pair)
+    return versions
+
+
+def _remote_file_exists(adb: Path, serial: str, remote_path: str) -> bool:
+    try:
+        res = subprocess.run(
+            [str(adb), "-s", serial, "shell", f"test -f {shlex.quote(remote_path)} && echo 1 || echo 0"],
+            capture_output=True,
+            text=True,
+            timeout=6,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return res.returncode == 0 and (res.stdout or "").strip() == "1"
+
+
 def pull_spts_lightweight_files(
     dest_dir: Path | None = None,
     instance_idx: int | None = None,
@@ -1548,6 +1614,7 @@ def pull_spts_lightweight_files(
             "serial": serial,
             "pulled_count": 0,
             "dumps_pulled": 0,
+            "missing_versions_pulled": [],
             "place_version": "",
             "detail": "MuMu ADB device unavailable",
         }
@@ -1620,26 +1687,58 @@ def pull_spts_lightweight_files(
                 pulled_files.append(f"settings/SPTS/{sname}")
 
         dumps_pulled = 0
+        missing_versions_pulled: list[str] = []
         marker = dumps_dir / ".last_place_version.txt"
         prev_ver = marker.read_text(encoding="utf-8", errors="replace").strip() if marker.is_file() else ""
-        if include_dumps or (place_version and place_version != prev_ver):
+        remote_versions = _discover_remote_spts_dump_versions(adb, serial)
+        missing_remote_versions: list[tuple[str, str]] = []
+        for folder, ver in remote_versions:
+            local_ver_dir = dumps_dir / folder / ver
+            if not local_ver_dir.is_dir():
+                missing_remote_versions.append((folder, ver))
+            elif not (local_ver_dir / "UpdateDiff.json").is_file():
+                remote_diff = f"{GENESIS_HUB_REMOTE_ROOT}/dumps/{folder}/{ver}/UpdateDiff.json"
+                if _remote_file_exists(adb, serial, remote_diff):
+                    missing_remote_versions.append((folder, ver))
+
+        has_remote_place_ver = bool(
+            place_version and any(ver == f"v{place_version}" for _folder, ver in remote_versions)
+        )
+        should_pull_dumps = (
+            include_dumps
+            or bool(missing_remote_versions)
+            or (bool(place_version) and place_version != prev_ver and has_remote_place_ver)
+        )
+
+        if should_pull_dumps:
             dumps_dir.mkdir(parents=True, exist_ok=True)
-            try:
-                d_ls = subprocess.run(
-                    [str(adb), "-s", serial, "shell", f"ls -1 {shlex.quote(GENESIS_HUB_REMOTE_ROOT + '/dumps')} 2>/dev/null"],
-                    capture_output=True,
-                    text=True,
-                    timeout=8,
-                    creationflags=_CREATE_NO_WINDOW,
-                )
-                dump_folders = [line.strip() for line in (d_ls.stdout or "").splitlines() if line.strip()]
-            except (subprocess.SubprocessError, OSError):
-                dump_folders = []
+            if include_dumps:
+                try:
+                    d_ls = subprocess.run(
+                        [str(adb), "-s", serial, "shell", f"ls -1 {shlex.quote(GENESIS_HUB_REMOTE_ROOT + '/dumps')} 2>/dev/null"],
+                        capture_output=True,
+                        text=True,
+                        timeout=8,
+                        creationflags=_CREATE_NO_WINDOW,
+                    )
+                    dump_folders = [
+                        line.strip()
+                        for line in (d_ls.stdout or "").splitlines()
+                        if line.strip()
+                        and "warnetopia" not in line.strip().lower()
+                        and "super_power_training_simulator" in line.strip().lower()
+                    ]
+                except (subprocess.SubprocessError, OSError):
+                    dump_folders = []
+            else:
+                target_folders = {folder for folder, _ver in missing_remote_versions}
+                if place_version and place_version != prev_ver and has_remote_place_ver:
+                    target_folders.update(
+                        folder for folder, ver in remote_versions if ver == f"v{place_version}"
+                    )
+                dump_folders = sorted(target_folders)
+
             for folder in dump_folders:
-                if "warnetopia" in folder.lower():
-                    continue
-                if "super_power_training_simulator" not in folder.lower():
-                    continue
                 local_dump_dir = tmp_dir / "dumps" / folder
                 local_dump_dir.parent.mkdir(parents=True, exist_ok=True)
                 try:
@@ -1666,7 +1765,17 @@ def pull_spts_lightweight_files(
                     out_file.parent.mkdir(parents=True, exist_ok=True)
                     out_file.write_bytes(fpath.read_bytes())
                     dumps_pulled += 1
-            if place_version:
+
+            for folder, ver in missing_remote_versions:
+                if (dumps_dir / folder / ver).is_dir():
+                    missing_versions_pulled.append(f"{folder}/{ver}")
+
+        if place_version and dumps_dir.is_dir():
+            place_ver_present = any(
+                p.is_dir() and "super_power_training_simulator" in p.parent.name.lower()
+                for p in dumps_dir.glob(f"*/v{place_version}")
+            )
+            if place_ver_present:
                 marker.write_text(place_version, encoding="utf-8", newline="\n")
 
     return {
@@ -1675,6 +1784,7 @@ def pull_spts_lightweight_files(
         "pulled_count": len(pulled_files),
         "pulled_files": pulled_files,
         "dumps_pulled": dumps_pulled,
+        "missing_versions_pulled": missing_versions_pulled,
         "place_version": place_version,
         "detail": f"Pulled {len(pulled_files)} live files" + (f" + {dumps_pulled} dump files" if dumps_pulled else ""),
     }

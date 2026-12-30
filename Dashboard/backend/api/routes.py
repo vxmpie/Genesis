@@ -1134,7 +1134,7 @@ async def api_mobile_action(request: Request, action: str):
                 "ok": ok,
                 "action": "audit_sync",
                 "title": "SPTS Audit & Sync Complete" if ok else "SPTS Audit & Sync Failed",
-                "summary": str(res.get("detail") or ("Synced" if ok else "Sync failed")),
+                "summary": str(res.get("summary_line") or res.get("detail") or ("Synced" if ok else "Sync failed")),
                 "data": res,
             },
             status_code=200 if ok else 502,

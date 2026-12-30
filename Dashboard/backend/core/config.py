@@ -145,7 +145,7 @@ DEFAULT_CONFIG: dict = {
         "night_profile_enabled": False,
         "night_start_hour": 1,
         "night_end_hour": 7,
-        "night_spts_extreme_afk": True,
+        "night_spts_extreme_afk": False,
     },
     "mobile_api": {
         "enabled": True,

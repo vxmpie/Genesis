@@ -445,5 +445,148 @@ class TestSptsAuditAndDiscordLayout(unittest.IsolatedAsyncioTestCase):
             mock_skip.assert_not_awaited()
 
 
+# --- SPTS Dump Sync Race Condition Tests ---
+class TestSptsDumpSync(unittest.TestCase):
+    def _make_fake_adb_run(self, place_version: str, remote_dumps: dict[str, dict[str, dict[str, str]]]):
+        pull_dump_calls: list[str] = []
+
+        def fake_run(cmd, **_kw):
+            if "shell" in cmd:
+                shell_cmd = cmd[cmd.index("shell") + 1]
+                if "/settings/SPTS" in shell_cmd:
+                    return MagicMock(returncode=0, stdout="")
+                if shell_cmd.startswith("test -f "):
+                    for folder, vers in remote_dumps.items():
+                        for ver, files in vers.items():
+                            for fname in files:
+                                if f"/dumps/{folder}/{ver}/{fname}" in shell_cmd:
+                                    return MagicMock(returncode=0, stdout="1\n")
+                    return MagicMock(returncode=0, stdout="0\n")
+                for folder, vers in remote_dumps.items():
+                    if f"/dumps/{folder}" in shell_cmd:
+                        return MagicMock(returncode=0, stdout="\n".join(vers.keys()) + "\n")
+                if "/dumps" in shell_cmd:
+                    return MagicMock(returncode=0, stdout="\n".join(remote_dumps.keys()) + "\n")
+                return MagicMock(returncode=0, stdout="")
+
+            if "pull" in cmd:
+                pull_idx = cmd.index("pull")
+                remote = cmd[pull_idx + 1]
+                local = Path(cmd[pull_idx + 2])
+                if remote.endswith("/diagnostics/spts_diag.json"):
+                    local.parent.mkdir(parents=True, exist_ok=True)
+                    local.write_text(
+                        json.dumps({"updateGuard": {"placeVersion": int(place_version)}}),
+                        encoding="utf-8",
+                    )
+                    return MagicMock(returncode=0, stdout="pulled")
+                if "/dumps/" in remote:
+                    folder = remote.rsplit("/dumps/", 1)[1]
+                    pull_dump_calls.append(folder)
+                    if folder in remote_dumps:
+                        for ver, files in remote_dumps[folder].items():
+                            ver_dir = local / ver
+                            ver_dir.mkdir(parents=True, exist_ok=True)
+                            for fname, content in files.items():
+                                (ver_dir / fname).write_text(content, encoding="utf-8")
+                        return MagicMock(returncode=0, stdout="pulled")
+                    return MagicMock(returncode=1, stdout="")
+                return MagicMock(returncode=1, stdout="")
+
+            return MagicMock(returncode=0, stdout="")
+
+        return fake_run, pull_dump_calls
+
+    def test_marker_not_advanced_when_dump_missing_on_device(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            live_dir = root / "01_LIVE_SPTS"
+            dumps_dir = root / "99_GAME_DUMPS"
+            dumps_dir.mkdir(parents=True, exist_ok=True)
+            marker = dumps_dir / ".last_place_version.txt"
+            marker.write_text("1672", encoding="utf-8")
+            (dumps_dir / "Super_Power_Training_Simulator" / "v1672").mkdir(parents=True, exist_ok=True)
+            (dumps_dir / "Super_Power_Training_Simulator" / "v1672" / "UpdateDiff.json").write_text("{}", encoding="utf-8")
+
+            remote_dumps = {
+                "Super_Power_Training_Simulator": {
+                    "v1672": {"UpdateDiff.json": '{"ver": 1672}'},
+                }
+            }
+            fake_run, pull_dump_calls = self._make_fake_adb_run("1673", remote_dumps)
+
+            with patch.object(
+                discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")
+            ), patch.object(discord_roblox, "_ensure_adb_connected"), patch.object(
+                discord_roblox.subprocess, "run", side_effect=fake_run
+            ):
+                res = discord_roblox.pull_spts_lightweight_files(dest_dir=live_dir, include_dumps=False)
+
+            self.assertEqual(marker.read_text(encoding="utf-8").strip(), "1672")
+            self.assertEqual(res["dumps_pulled"], 0)
+            self.assertEqual(res["missing_versions_pulled"], [])
+            self.assertEqual(pull_dump_calls, [])
+
+    def test_new_remote_dump_auto_detected_and_pulled(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            live_dir = root / "01_LIVE_SPTS"
+            dumps_dir = root / "99_GAME_DUMPS"
+            dumps_dir.mkdir(parents=True, exist_ok=True)
+            marker = dumps_dir / ".last_place_version.txt"
+            marker.write_text("1672", encoding="utf-8")
+            (dumps_dir / "Super_Power_Training_Simulator" / "v1672").mkdir(parents=True, exist_ok=True)
+            (dumps_dir / "Super_Power_Training_Simulator" / "v1672" / "UpdateDiff.json").write_text("{}", encoding="utf-8")
+
+            remote_dumps = {
+                "Super_Power_Training_Simulator": {
+                    "v1672": {"UpdateDiff.json": '{"ver": 1672}'},
+                    "v1673": {"UpdateDiff.json": '{"ver": 1673}', "Summary.json": '{"ok": true}'},
+                }
+            }
+            fake_run, pull_dump_calls = self._make_fake_adb_run("1673", remote_dumps)
+
+            with patch.object(
+                discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")
+            ), patch.object(discord_roblox, "_ensure_adb_connected"), patch.object(
+                discord_roblox.subprocess, "run", side_effect=fake_run
+            ):
+                res = discord_roblox.pull_spts_lightweight_files(dest_dir=live_dir, include_dumps=False)
+
+            self.assertTrue((dumps_dir / "Super_Power_Training_Simulator" / "v1673" / "UpdateDiff.json").is_file())
+            self.assertEqual(marker.read_text(encoding="utf-8").strip(), "1673")
+            self.assertGreater(res["dumps_pulled"], 0)
+            self.assertEqual(res["missing_versions_pulled"], ["Super_Power_Training_Simulator/v1673"])
+            self.assertEqual(pull_dump_calls, ["Super_Power_Training_Simulator"])
+
+    def test_skips_dump_pull_when_all_remote_versions_exist_locally(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            live_dir = root / "01_LIVE_SPTS"
+            dumps_dir = root / "99_GAME_DUMPS"
+            local_v = dumps_dir / "Super_Power_Training_Simulator" / "v1673"
+            local_v.mkdir(parents=True, exist_ok=True)
+            (local_v / "UpdateDiff.json").write_text('{"ver": 1673}', encoding="utf-8")
+            (dumps_dir / ".last_place_version.txt").write_text("1673", encoding="utf-8")
+
+            remote_dumps = {
+                "Super_Power_Training_Simulator": {
+                    "v1673": {"UpdateDiff.json": '{"ver": 1673}'},
+                }
+            }
+            fake_run, pull_dump_calls = self._make_fake_adb_run("1673", remote_dumps)
+
+            with patch.object(
+                discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")
+            ), patch.object(discord_roblox, "_ensure_adb_connected"), patch.object(
+                discord_roblox.subprocess, "run", side_effect=fake_run
+            ):
+                res = discord_roblox.pull_spts_lightweight_files(dest_dir=live_dir, include_dumps=False)
+
+            self.assertEqual(res["dumps_pulled"], 0)
+            self.assertEqual(res["missing_versions_pulled"], [])
+            self.assertEqual(pull_dump_calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
