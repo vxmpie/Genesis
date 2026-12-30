@@ -1000,6 +1000,18 @@ local function buildPacksShopSubTab(ctx, box)
             end
         end,
     })
+    Theme.addToggle(box, "gear_auto_buy_shop_collection", "Auto-Buy Unowned Shop Collection", "Opt-in: spend Shards above Reserve to buy unowned Exclusive Shop items cheapest-first for permanent Collection bonuses")
+    box:AddButton({
+        Text = "Buy Next Unowned Shop Item",
+        Func = function()
+            local ok, item = GearService.buyNextUnownedShopItem(true)
+            if ok and type(item) == "table" then
+                hub:notify("Shop", "Requested purchase: " .. tostring(item.name or item.id), 3, "shopping-bag")
+            else
+                hub:notify("Shop", "All owned / insufficient Shards", 3, "alert-triangle")
+            end
+        end,
+    })
 
     hub:addSectionHeader(box, "TIMECOIN SHOP (F2P-SAFE)")
     ctx.tcShopStatusLabel = box:AddLabel({

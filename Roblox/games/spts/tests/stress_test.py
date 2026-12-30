@@ -12354,6 +12354,173 @@ def test_v9_0_phase4_contracts() -> None:
     )
 
 
+def test_v9_0_phase5_contracts() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    ab_src = (SPTS_SRC / "services" / "auto_best.lua").read_text(encoding="utf-8")
+    train_path = SPTS_SRC / "services" / "train_service.lua"
+    quest_path = SPTS_SRC / "services" / "quest_service.lua"
+    combat_path = SPTS_SRC / "services" / "combat_service.lua"
+    perf_path = SPTS_SRC / "services" / "perf_service.lua"
+    gear_path = SPTS_SRC / "services" / "gear_service.lua"
+    oracle_path = SPTS_SRC / "ui" / "oracle.lua"
+    prog_path = SPTS_SRC / "ui" / "tab_progression.lua"
+
+    train_src = train_path.read_text(encoding="utf-8")
+    quest_src = quest_path.read_text(encoding="utf-8")
+    combat_src = combat_path.read_text(encoding="utf-8")
+    perf_src = perf_path.read_text(encoding="utf-8")
+    gear_src = gear_path.read_text(encoding="utf-8")
+    oracle_src = oracle_path.read_text(encoding="utf-8")
+    prog_src = prog_path.read_text(encoding="utf-8")
+
+    # 1. Concurrent MS/JF stationary override in config, auto_best, train_service, quest_service
+    base_patch_fn = ab_src.split("local function buildOptimalBasePatch(isPrivate)", 1)[1].split("local function syncHubControls(", 1)[0]
+    us_branch = ab_src.split('elseif canonical == "ultra_stealth" then', 1)[1].split('elseif canonical == "hero_hunter" then', 1)[0]
+    conc_fn = train_src.split("function TrainService.stepConcurrentMsJf()", 1)[1].split("function TrainService.stepMsJf()", 1)[0]
+    find_fn = quest_src.split("local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)", 1)[1].split("function QuestService.getNextPrioritizedTarget()", 1)[0]
+    cache_block = find_fn.split("local cacheKey = table.concat({", 1)[1].split("}, \"|\")", 1)[0]
+    skip_block = find_fn.split("local skipMsJf =", 1)[1].split("local evRoutingEnabled =", 1)[0]
+    check(
+        "v9.0.P5.ConcurrentMsJfStationaryOverride",
+        "tr_concurrent_ms_jf_allow_stationary = true," in cfg_src
+        and "cb_ki_passive_blitz = true," in cfg_src
+        and "gear_auto_buy_shop_collection = false," in cfg_src
+        and "perf_adaptive_fps = false," in cfg_src
+        and "tr_concurrent_ms_jf_allow_stationary = true," in base_patch_fn
+        and "cb_ki_passive_blitz = true," in base_patch_fn
+        and "perf_adaptive_fps = true," in base_patch_fn
+        and "gear_auto_buy_shop_collection" not in base_patch_fn
+        and "patch.tr_concurrent_ms_jf_allow_stationary = false" in us_branch
+        and 'if Config.get("surv_strict_stealth") == true and Config.get("tr_concurrent_ms_jf_allow_stationary") ~= true then' in conc_fn
+        and "local grounded = hum.FloorMaterial ~= Enum.Material.Air" in conc_fn
+        and "local movingOrJumping =" in conc_fn
+        and 'tostring(Config.get("tr_concurrent_ms_jf_allow_stationary") == true)' in cache_block
+        and '(Config.get("surv_strict_stealth") ~= true or Config.get("tr_concurrent_ms_jf_allow_stationary") == true)' in skip_block,
+    )
+
+    # 2. CombatService Passive Killing-Intent Blitz (29-stud suppression + straggler redirect)
+    atk_fn = combat_src.split("local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)", 1)[1].split("function CombatService.getHuntIndexTelemetryText()", 1)[0]
+    sniper_fn = combat_src.split("function CombatService.getSniperStats()", 1)[1].split("function CombatService.getBlitzYieldSummary()", 1)[0]
+    combat_destroy = combat_src.split("function CombatService.destroy()", 1)[1]
+    check(
+        "v9.0.P5.PassiveKiBlitzAndStragglerRedirect",
+        "kiPassiveTicks = 0," in combat_src
+        and 'Config.get("cb_ki_passive_blitz") == true and kiMeltingClose == true and myHrp ~= nil and type(liveMobs) == "table"' in atk_fn
+        and "not isMobSoftDead(m.model, engagedNow)" in atk_fn
+        and "if d > 29 and d < stragglerDist then" in atk_fn
+        and "if not straggler then" in atk_fn
+        and "v3State.kiPassiveTicks = (tonumber(v3State.kiPassiveTicks) or 0) + 1" in atk_fn
+        and "return skillsFired, false" in atk_fn
+        and "mob = straggler" in atk_fn
+        and "targetPart = straggler.hrp" in atk_fn
+        and "aoEMob = straggler" in atk_fn
+        and "aoEPart = straggler.hrp" in atk_fn
+        and "spherePos = straggler.hrp.Position" in atk_fn
+        and "mobDist = stragglerDist" in atk_fn
+        and "kiMeltingClose = false" in atk_fn
+        and "kiPassiveTicks = tonumber(v3State.kiPassiveTicks) or 0," in sniper_fn
+        and "v3State.kiPassiveTicks = 0" in combat_destroy,
+    )
+
+    # 3. PerfService Adaptive FPS Gearshift (30 high-demand / 15 AFK after 5s / never overrides 3D off)
+    afps_fn = perf_src.split("function cpuKillState.stepAdaptiveFps(now)", 1)[1].split("function PerfService.stepFast()", 1)[0]
+    pfast_fn = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
+    pstats_fn = perf_src.split("function PerfService.getStats()", 1)[1].split("function PerfService.destroy()", 1)[0]
+    pdestroy_fn = perf_src.split("function PerfService.destroy()", 1)[1]
+    check(
+        "v9.0.P5.AdaptiveFpsGearshift",
+        'adaptiveFpsMode = "OFF",' in perf_src
+        and "adaptiveFpsTarget = 0," in perf_src
+        and "adaptiveFpsHighUntil = 0," in perf_src
+        and "lastAdaptiveFpsAt = 0," in perf_src
+        and "if renderDisabled == true then" in afps_fn
+        and 'cpuKillState.adaptiveFpsMode = "3D_OFF_15"' in afps_fn
+        and "cpuKillState.adaptiveFpsTarget = 15" in afps_fn
+        and 'if Config.get("perf_adaptive_fps") ~= true then' in afps_fn
+        and "applyFpsCapFor3d(false)" in afps_fn
+        and "State.isCombatEngaged == true" in afps_fn
+        and "State.isCounterAttacking == true" in afps_fn
+        and "State.isUltraInstinctDodging == true" in afps_fn
+        and "State.isBtRetreating == true" in afps_fn
+        and "State.isQuestTalking == true" in afps_fn
+        and "cpuKillState.adaptiveFpsHighUntil = now + 5.0" in afps_fn
+        and 'local wantFps = (now < (cpuKillState.adaptiveFpsHighUntil or 0)) and 30 or 15' in afps_fn
+        and 'local wantMode = (wantFps == 30) and "HIGH_30" or "AFK_15"' in afps_fn
+        and "pcall(setfpscap, wantFps)" in afps_fn
+        and "cpuKillState.stepAdaptiveFps(now)" in pfast_fn
+        and 'adaptiveFpsMode = tostring(cpuKillState.adaptiveFpsMode or "OFF")' in pstats_fn
+        and "adaptiveFpsTarget = tonumber(cpuKillState.adaptiveFpsTarget) or 0" in pstats_fn
+        and 'cpuKillState.adaptiveFpsMode = "OFF"' in pdestroy_fn
+        and "cpuKillState.adaptiveFpsTarget = 0" in pdestroy_fn
+        and "cpuKillState.adaptiveFpsHighUntil = 0" in pdestroy_fn
+        and "cpuKillState.lastAdaptiveFpsAt = 0" in pdestroy_fn,
+    )
+
+    # 4. GearService Shop Collection Harvester + Oracle card/execute + TabProgression UI
+    unowned_fn = gear_src.split("function GearService.getUnownedShopCollectionItems()", 1)[1].split("function GearService.buyNextUnownedShopItem(", 1)[0]
+    buynext_fn = gear_src.split("function GearService.buyNextUnownedShopItem(respectReserve)", 1)[1].split("local function getEquippedFunctionalAura(", 1)[0]
+    stepauto_fn = gear_src.split("function GearService.stepAuto()", 1)[1].split("function GearService.destroy()", 1)[0]
+    gdestroy_fn = gear_src.split("function GearService.destroy()", 1)[1]
+    shop_idx = stepauto_fn.find('Config.get("gear_auto_buy_shop_collection") == true')
+    pack_idx = stepauto_fn.find('Config.get("pack_auto_roll") == true')
+    check(
+        "v9.0.P5.ShardShopCollectionHarvester",
+        "local shopCollectState = { lastBuyAt = 0, backoffById = {} }" in gear_src
+        and "Registry.getShopItems()" in unowned_fn
+        and "buildOwnedItemGroups(data, cfgItems)" in unowned_fn
+        and "not ownedGroups[id]" in unowned_fn
+        and "ownedGroups[tostring(meta.ItemGroup)] == true" in unowned_fn
+        and "return a.price < b.price" in unowned_fn
+        and "return a.name < b.name" in unowned_fn
+        and 'Config.get("pack_shard_reserve")' in buynext_fn
+        and "(shards - item.price) >= reserve" in buynext_fn
+        and "shopCollectState.backoffById[item.id] = now + 30.0" in buynext_fn
+        and "GearService.buyShopItem(item.id)" in buynext_fn
+        and 0 <= shop_idx < pack_idx
+        and "(now - (shopCollectState.lastBuyAt or 0)) >= 3.5" in stepauto_fn
+        and "GearService.buyNextUnownedShopItem(true)" in stepauto_fn
+        and "shopCollectState.lastBuyAt = 0" in gdestroy_fn
+        and "shopCollectState.backoffById = {}" in gdestroy_fn
+        and "local function addShopCollectionCandidate(list)" in oracle_src
+        and "GearService.getUnownedShopCollectionItems" in oracle_src
+        and 'actionKind = "buy_shop_item"' in oracle_src
+        and "addShopCollectionCandidate(candidates)" in oracle_src
+        and 'if kind == "buy_shop_item" then' in oracle_src
+        and "pcall(GearService.buyShopItem, itemId)" in oracle_src
+        and '"gear_auto_buy_shop_collection"' in prog_src
+        and '"Buy Next Unowned Shop Item"' in prog_src
+        and "GearService.buyNextUnownedShopItem(true)" in prog_src
+        and '"All owned / insufficient Shards"' in prog_src,
+    )
+
+    # 5. Zero new top-level locals in train/quest/combat/perf + all Luau budgets pass
+    budget_targets = [
+        ("train_service.lua", train_path, 141, 141),
+        ("quest_service.lua", quest_path, 57, 75),
+        ("combat_service.lua", combat_path, 139, 139),
+        ("perf_service.lua", perf_path, 99, 99),
+        ("gear_service.lua", gear_path, 60, 60),
+        ("oracle.lua", oracle_path, 30, 30),
+        ("tab_progression.lua", prog_path, 35, 30),
+    ]
+    budget_failures = []
+    budget_summary = []
+    for label, p, max_chunk, max_top_lines in budget_targets:
+        funcs = analyze_luau_function_locals(p)
+        chunk_cnt = dict(funcs).get("<chunk>", 999)
+        top_lines = sum(1 for ln in p.read_text(encoding="utf-8").splitlines() if ln.startswith("local "))
+        mx_fn, mx_cnt = max(funcs, key=lambda x: x[1])
+        budget_summary.append(f"{label}(chunk={chunk_cnt},top={top_lines},max={mx_fn}:{mx_cnt})")
+        if chunk_cnt > max_chunk or top_lines > max_top_lines or mx_cnt >= 160:
+            budget_failures.append(f"{label}:chunk={chunk_cnt}/{max_chunk},top={top_lines}/{max_top_lines},max={mx_fn}:{mx_cnt}")
+
+    check(
+        "v9.0.P5.ZeroNewTopLevelLocalsAndBudgets",
+        len(budget_failures) == 0,
+        "; ".join(budget_failures) if budget_failures else ", ".join(budget_summary),
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v8.9.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -12486,6 +12653,7 @@ def main() -> int:
     test_v9_0_phase2_contracts()
     test_v9_0_phase3_contracts()
     test_v9_0_phase4_contracts()
+    test_v9_0_phase5_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

@@ -97,6 +97,10 @@ local cpuKillState = {
     disabledSkillLooks = {},
     nutcrackerFxConn = nil,
     prevChatTagSetting = nil,
+    adaptiveFpsMode = "OFF",
+    adaptiveFpsTarget = 0,
+    adaptiveFpsHighUntil = 0,
+    lastAdaptiveFpsAt = 0,
 }
 
 -- --- Helpers ---
@@ -1839,8 +1843,47 @@ function PerfService.init()
     end
 end
 
+function cpuKillState.stepAdaptiveFps(now)
+    if renderDisabled == true then
+        cpuKillState.adaptiveFpsMode = "3D_OFF_15"
+        cpuKillState.adaptiveFpsTarget = 15
+        return
+    end
+    if Config.get("perf_adaptive_fps") ~= true then
+        if cpuKillState.adaptiveFpsMode ~= "OFF" and cpuKillState.adaptiveFpsMode ~= "3D_OFF_15" then
+            cpuKillState.adaptiveFpsMode = "OFF"
+            cpuKillState.adaptiveFpsTarget = 0
+            applyFpsCapFor3d(false)
+        end
+        return
+    end
+    local isHighDemand = (State.isCombatEngaged == true)
+        or (State.isCounterAttacking == true)
+        or (State.isUltraInstinctDodging == true)
+        or (State.isBtRetreating == true)
+        or (State.isQuestTalking == true)
+        or (State.activeMode == "Combat")
+        or (State.activeMode == "Rep")
+    if isHighDemand then
+        cpuKillState.adaptiveFpsHighUntil = now + 5.0
+    end
+    local wantFps = (now < (cpuKillState.adaptiveFpsHighUntil or 0)) and 30 or 15
+    local wantMode = (wantFps == 30) and "HIGH_30" or "AFK_15"
+    if wantFps ~= cpuKillState.adaptiveFpsTarget and (now - (cpuKillState.lastAdaptiveFpsAt or 0)) >= 1.0 then
+        cpuKillState.adaptiveFpsTarget = wantFps
+        cpuKillState.adaptiveFpsMode = wantMode
+        cpuKillState.lastAdaptiveFpsAt = now
+        if type(setfpscap) == "function" then
+            pcall(setfpscap, wantFps)
+        end
+    else
+        cpuKillState.adaptiveFpsMode = wantMode
+    end
+end
+
 function PerfService.stepFast()
     local now = os.clock()
+    cpuKillState.stepAdaptiveFps(now)
     if shouldVfxNuke() then
         if not effectsConn or not effectsConn.Connected then
             PerfService.applyVfxNuke(true)
@@ -1893,6 +1936,8 @@ function PerfService.getStats()
         privacyApplied = privacyApplied,
         cpuFxSuppressedCount = cpuKillState.cpuFxSuppressedCount,
         staleEffectsPurged = cpuKillState.staleEffectsPurged,
+        adaptiveFpsMode = tostring(cpuKillState.adaptiveFpsMode or "OFF"),
+        adaptiveFpsTarget = tonumber(cpuKillState.adaptiveFpsTarget) or 0,
     }
 end
 
@@ -1957,6 +2002,10 @@ function PerfService.destroy()
     potatoGen = potatoGen + 1
     lastGcStepAt = 0
     lastChainPurgeAt = 0
+    cpuKillState.adaptiveFpsMode = "OFF"
+    cpuKillState.adaptiveFpsTarget = 0
+    cpuKillState.adaptiveFpsHighUntil = 0
+    cpuKillState.lastAdaptiveFpsAt = 0
 end
 
 return PerfService

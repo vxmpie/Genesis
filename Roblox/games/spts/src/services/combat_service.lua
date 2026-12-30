@@ -80,6 +80,7 @@ local v3State = {
     lastSpecialKey = nil,
     remoteConn = nil,
     closeInActive = false,
+    kiPassiveTicks = 0,
     recentEngagedMobs = {},
     countedDeaths = {},
     lastHpPct = nil,
@@ -3663,6 +3664,30 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         skillsFired = skillsFired + updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, skillsFired < MAX_SKILLS_PER_TICK)
     end
     local kiMeltingClose = (not skySiege) and (killingIntentActive == true) and (mobDist > 0) and (mobDist <= 28)
+    if Config.get("cb_ki_passive_blitz") == true and kiMeltingClose == true and myHrp ~= nil and type(liveMobs) == "table" then
+        local straggler = nil
+        local stragglerDist = math.huge
+        for _, m in ipairs(liveMobs) do
+            if m and m.hrp and m.hrp.Parent and m.humanoid and m.humanoid.Health > 0 and not isMobSoftDead(m.model, engagedNow) then
+                local d = (m.hrp.Position - myHrp.Position).Magnitude
+                if d > 29 and d < stragglerDist then
+                    straggler = m
+                    stragglerDist = d
+                end
+            end
+        end
+        if not straggler then
+            v3State.kiPassiveTicks = (tonumber(v3State.kiPassiveTicks) or 0) + 1
+            return skillsFired, false
+        end
+        mob = straggler
+        targetPart = straggler.hrp
+        aoEMob = straggler
+        aoEPart = straggler.hrp
+        spherePos = straggler.hrp.Position
+        mobDist = stragglerDist
+        kiMeltingClose = false
+    end
     local allowSphereRange = (posMode ~= "Bullet Kite (Far)") or (mobDist <= 14)
     local suppressSphere = shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
     v3State.lastSphereSuppressed = (suppressSphere == true)
@@ -4995,6 +5020,7 @@ function CombatService.getSniperStats()
         dualPerchBench = v3State.dualPerchBench,
         dualPerchUnsupported = v3State.dualPerch and v3State.dualPerch.unsupported or {},
         sphereSuppressed = v3State.lastSphereSuppressed == true,
+        kiPassiveTicks = tonumber(v3State.kiPassiveTicks) or 0,
         skySiegeActive = v3State.skySiegeActive == true,
         skySiegeZoneId = v3State.skySiegeZoneId,
         skySiegeAlt = tonumber(v3State.SKY_SIEGE_ALT) or 135,
@@ -6288,6 +6314,7 @@ function CombatService.destroy()
     v3State.lastSpecialCastAt = 0
     v3State.lastSpecialKey = nil
     v3State.closeInActive = false
+    v3State.kiPassiveTicks = 0
     v3State.recentEngagedMobs = {}
     v3State.countedDeaths = {}
     v3State.lastHpPct = nil

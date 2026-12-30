@@ -47,6 +47,7 @@ local requestedFullInvBoot = false
 local invHandlerConn = nil
 local lastRngResultSeq = 0
 local lastInvDeltaSeq = 0
+local shopCollectState = { lastBuyAt = 0, backoffById = {} }
 
 local function ensureInvRemoteHook()
     if invHandlerConn and invHandlerConn.Connected then
@@ -627,6 +628,61 @@ function GearService.buyShopItem(itemId)
     return ok
 end
 
+function GearService.getUnownedShopCollectionItems()
+    local shopItems = Registry.getShopItems()
+    local data = State.getClientData()
+    local itemCfg = Registry.getItemConfig()
+    local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
+    local ownedGroups = buildOwnedItemGroups(data, cfgItems)
+    local out = {}
+    if type(shopItems) == "table" then
+        for _, entry in ipairs(shopItems) do
+            if type(entry) == "table" then
+                local price = tonumber(entry.price) or 0
+                local id = entry.id
+                if price > 0 and type(id) == "string" and #id > 0 and not ownedGroups[id] then
+                    local meta = type(cfgItems) == "table" and cfgItems[id] or nil
+                    local groupOwned = type(meta) == "table"
+                        and meta.ItemGroup ~= nil
+                        and ownedGroups[tostring(meta.ItemGroup)] == true
+                    if not groupOwned then
+                        table.insert(out, {
+                            id = id,
+                            name = tostring(entry.name or id),
+                            price = price,
+                            itemType = tostring(entry.itemType or ""),
+                            rarity = tostring(entry.rarity or ""),
+                        })
+                    end
+                end
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.price ~= b.price then
+            return a.price < b.price
+        end
+        return a.name < b.name
+    end)
+    return out
+end
+
+function GearService.buyNextUnownedShopItem(respectReserve)
+    local now = os.clock()
+    local shards = tonumber(State.getStat("Shards")) or 0
+    local reserve = (respectReserve == true) and math.max(0, tonumber(Config.get("pack_shard_reserve")) or 0) or 0
+    for _, item in ipairs(GearService.getUnownedShopCollectionItems()) do
+        local backoffUntil = tonumber(shopCollectState.backoffById[item.id]) or 0
+        if now >= backoffUntil and (shards - item.price) >= reserve then
+            shopCollectState.lastBuyAt = now
+            shopCollectState.backoffById[item.id] = now + 30.0
+            local ok = GearService.buyShopItem(item.id)
+            return ok == true, item
+        end
+    end
+    return false, nil
+end
+
 local function getEquippedFunctionalAura(data, cfgItems)
     if type(data) ~= "table" then
         return nil
@@ -1087,6 +1143,18 @@ function GearService.stepAuto()
 
     stepSmartLoadout(now)
 
+    if Config.get("gear_auto_buy_shop_collection") == true
+        and not isAutoRolling
+        and not State.isQuestTalking
+        and not State.isDead
+        and not State.isEvading
+        and not State.isCounterAttacking
+        and not State.uiDodgeHopRequested
+        and (now - (shopCollectState.lastBuyAt or 0)) >= 3.5
+    then
+        GearService.buyNextUnownedShopItem(true)
+    end
+
     if Config.get("pack_auto_roll") == true
         and not isAutoRolling
         and not State.isQuestTalking
@@ -1227,6 +1295,8 @@ function GearService.destroy()
     lastSmartScanSeq = -1
     lastSmartScanContext = nil
     lastSmartScanAt = 0
+    shopCollectState.lastBuyAt = 0
+    shopCollectState.backoffById = {}
 end
 
 return GearService

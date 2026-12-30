@@ -208,6 +208,34 @@ local function addPackCandidate(list)
     end
 end
 
+local function addShopCollectionCandidate(list)
+    local okUn, unowned = pcall(GearService.getUnownedShopCollectionItems)
+    if not okUn or type(unowned) ~= "table" or #unowned == 0 then
+        return
+    end
+    local item = unowned[1]
+    if type(item) ~= "table" then
+        return
+    end
+    local price = tonumber(item.price) or 0
+    local shards = tonumber(State.getStat("Shards")) or 0
+    local reserve = math.max(0, tonumber(Config.get("pack_shard_reserve")) or 0)
+    if price > 0 and (shards - price) >= reserve then
+        table.insert(list, {
+            id = "buy_shop_" .. tostring(item.id),
+            score = 91,
+            left = "SHOP ITEM",
+            mid = tostring(item.name) .. " (+Coll)",
+            right = State.formatNumber(price) .. " Shd",
+            sub = "Tap: Buy " .. tostring(item.name) .. " for permanent bonus",
+            pct = 100,
+            color = "gold",
+            actionKind = "buy_shop_item",
+            actionArg = item.id,
+        })
+    end
+end
+
 local function addTimeCoinAndGuardianCandidate(list)
     local okTc, tc = pcall(State.getTimeCoinInfo)
     if okTc and type(tc) == "table" then
@@ -324,6 +352,7 @@ function Oracle.getRecommendations(snap, _ctx)
     addClaimCandidate(candidates, snap)
     addUpgradeCandidate(candidates)
     addPackCandidate(candidates)
+    addShopCollectionCandidate(candidates)
     addTimeCoinAndGuardianCandidate(candidates)
 
     table.sort(candidates, function(a, b)
@@ -404,6 +433,18 @@ function Oracle.execute(rec, hub, ctx)
             pcall(GearService.rollPack, packId, 9, { force = true })
         end)
         return true, "Rolling Pack #" .. tostring(packId) .. " (x9)"
+    end
+
+    if kind == "buy_shop_item" then
+        local itemId = tostring(arg or "")
+        if itemId == "" then
+            return false, "No shop item specified"
+        end
+        local okCall, okBuy = pcall(GearService.buyShopItem, itemId)
+        if not okCall then
+            return false, "Shop error: " .. tostring(okBuy)
+        end
+        return okBuy == true, okBuy and ("Purchased shop item " .. itemId) or ("Shop purchase failed: " .. itemId)
     end
 
     if kind == "buy_x2_speed" then

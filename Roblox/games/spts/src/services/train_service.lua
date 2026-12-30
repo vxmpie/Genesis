@@ -5777,7 +5777,7 @@ function TrainService.stepConcurrentMsJf()
     end
     local lp = Players.LocalPlayer
     local char = lp and lp.Character
-    if Config.get("surv_strict_stealth") == true then
+    if Config.get("surv_strict_stealth") == true and Config.get("tr_concurrent_ms_jf_allow_stationary") ~= true then
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         local hrp = char and char:FindFirstChild("HumanoidRootPart")
         if not hum or not hrp then

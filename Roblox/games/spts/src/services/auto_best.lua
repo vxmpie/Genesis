@@ -49,6 +49,7 @@ local function buildOptimalBasePatch(isPrivate)
         tr_dumbbell_farm_mobs = true,
         tr_dumbbell_fallback_spot = "Best Safe BT Zone (BT+FS)",
         tr_concurrent_ms_jf = true,
+        tr_concurrent_ms_jf_allow_stationary = true,
         tr_ms_jf_method = "Remote",
         tr_auto_push_next_zone = false,
         tr_auto_snipe_breakpoint = true,
@@ -73,6 +74,7 @@ local function buildOptimalBasePatch(isPrivate)
         cb_stealth_witness_radius = 450,
         cb_stealth_witness_sidestep = true,
         cb_use_killing_intent = true,
+        cb_ki_passive_blitz = true,
         cb_protect_alive_time = true,
         cb_avoid_unsafe_neighbor = true,
         cb_auto_max_skill_lvl = true,
@@ -150,6 +152,7 @@ local function buildOptimalBasePatch(isPrivate)
         surv_native_skill_tp = true,
 
         perf_extreme_afk = true,
+        perf_adaptive_fps = true,
         perf_vfx_nuke = true,
         perf_hide_drop_vfx = true,
         perf_hide_xp_popups = false,
@@ -229,6 +232,7 @@ function AutoBest.computeBestPatch(profileName)
         patch.perf_extreme_afk = true
         patch.cb_stealth_mode = true
         patch.surv_strict_stealth = true
+        patch.tr_concurrent_ms_jf_allow_stationary = false
     elseif canonical == "hero_hunter" then
         patch.tr_enabled = false
         patch.cb_enabled = false

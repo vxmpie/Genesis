@@ -1460,6 +1460,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         tostring(skipConcurrentRemoteMsJf == true),
         table.concat(order, ","),
         tostring(Config.get("tr_concurrent_ms_jf") == true),
+        tostring(Config.get("tr_concurrent_ms_jf_allow_stationary") == true),
         tostring(Config.get("surv_strict_stealth") == true),
         tostring(Config.get("tr_ms_jf_method") or "Remote"),
         tostring(Config.get("tr_fallback_stat") or "BT"),
@@ -1510,7 +1511,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
     end
     local concurrentMsJfBlocked = (underlyingStat == "PP")
     local skipMsJf = skipConcurrentRemoteMsJf == true
-        and Config.get("surv_strict_stealth") ~= true
+        and (Config.get("surv_strict_stealth") ~= true or Config.get("tr_concurrent_ms_jf_allow_stationary") == true)
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
     local evRoutingEnabled = Config.get("q_periodic_ev_routing") ~= false
