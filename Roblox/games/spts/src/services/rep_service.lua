@@ -135,6 +135,9 @@ local heroOppState = {
     returnCf = nil,
     savedSwitches = nil,
     hasCandidate = false,
+    nemesisLastScanAt = 0,
+    nemesisCooldownUntil = 0,
+    nemesisHasCandidate = false,
 }
 
 -- --- Helpers ---
@@ -479,6 +482,60 @@ local function findHeroOppCandidate(unlocked)
     return nil
 end
 
+heroOppState.findNemesisBountyCandidate = function(unlocked)
+    if Config.get("surv_nemesis_auto_bounty") ~= true or Config.get("rep_enabled") == true then
+        return nil
+    end
+    local ins = (type(TrainService.getAliveInsuranceStatus) == "function") and TrainService.getAliveInsuranceStatus() or nil
+    if type(ins) == "table" and ins.defcon == 1 then
+        return nil
+    end
+    if type(KillLogService.getOnlineNemeses) ~= "function" then
+        return nil
+    end
+    local now = os.clock()
+    local protectGoodRep = (Config.get("surv_counter_protect_good_rep") ~= false)
+    local myFS = State.getStat("FS") * State.getDamageMultiplier()
+    local rawPP = State.getStat("PP")
+    local hasSoul = unlocked and unlocked.SoulAttack == true
+    local list = KillLogService.getOnlineNemeses()
+    if type(list) ~= "table" then
+        return nil
+    end
+    for _, row in ipairs(list) do
+        local plr = row.player
+        if plr and plr.Parent and plr ~= LocalPlayer then
+            local blUntil = blacklistUntil[plr.UserId]
+            if (not blUntil or now >= blUntil)
+                and (not isProtectedTarget(plr))
+                and State.getPlayerGuardian(plr) == nil
+                and (not protectGoodRep or RepService.getPlayerReputation(plr) < 0)
+            then
+                local char = plr.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if hum and hrp and hum.Health > 0 then
+                    local maxHp = State.getPlayerRealMaxHp(hum)
+                    if maxHp > 0 then
+                        local invisAttr = plr:GetAttribute("SPTS_Invisible")
+                        local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
+                        local pRatio = State.getPlayerPowerRatio(plr)
+                        local enemyCanMeltUs = (enemyInvisPP ~= nil and rawPP > 0 and enemyInvisPP >= (rawPP * 5))
+                        local tooStrong = (pRatio ~= nil and pRatio >= 0.80)
+                        if (not enemyCanMeltUs) and (not tooStrong) then
+                            local canOneShot = (myFS >= (maxHp * 3)) or (hasSoul and enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111))
+                            if canOneShot then
+                                return plr
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
 local function matchesSide(rep)
     local side = tostring(Config.get("rep_side") or "Villain Farm")
     if side == "All Players (Rampage)" then
@@ -664,6 +721,27 @@ function RepService.needsStep()
             end
         end
     end
+    if Config.get("rep_enabled") ~= true
+        and Config.get("surv_nemesis_auto_bounty") == true
+        and State.isCombatEngaged ~= true
+        and State.isEvading ~= true
+        and State.isDead ~= true
+        and State.isQuestTalking ~= true
+        and State.isRollingPack ~= true
+        and State.isBtRetreating ~= true
+        and State.getHpPercent() >= 80
+    then
+        local now = os.clock()
+        if now >= (heroOppState.nemesisCooldownUntil or 0) then
+            if (now - (heroOppState.nemesisLastScanAt or 0)) >= 5.0 then
+                heroOppState.nemesisLastScanAt = now
+                heroOppState.nemesisHasCandidate = (heroOppState.findNemesisBountyCandidate(Registry.getUnlockedSkills()) ~= nil)
+            end
+            if heroOppState.nemesisHasCandidate == true then
+                return true
+            end
+        end
+    end
     return false
 end
 
@@ -745,7 +823,7 @@ local function selectBestTarget(unlocked)
                         local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
                         local realMax = State.getPlayerRealMaxHp(hum)
                 local score = (realMax > 0 and realMax or 100) + (dist * 0.25)
-                        local isRev = prioritizeRevenge and KillLogService.isRevengeTarget(plr)
+                        local isRev = prioritizeRevenge and (KillLogService.isRevengeTarget(plr) or (type(KillLogService.isNemesis) == "function" and select(1, KillLogService.isNemesis(plr)) == true))
                         if (isRev and not bestIsRevenge) or (isRev == bestIsRevenge and score < bestScore) then
                             bestIsRevenge = isRev
                             bestScore = score
@@ -1065,6 +1143,24 @@ function RepService.step()
         return true
     end
 
+    if counter.target == nil
+        and Config.get("rep_enabled") ~= true
+        and Config.get("surv_nemesis_auto_bounty") == true
+        and now >= (heroOppState.nemesisCooldownUntil or 0)
+    then
+        local nemCand = heroOppState.findNemesisBountyCandidate(unlocked)
+        if nemCand ~= nil then
+            heroOppState.nemesisCooldownUntil = now + 25.0
+            heroOppState.nemesisHasCandidate = false
+            if RepService.engageCounterTarget(nemCand, 6, "Nemesis Bounty") then
+                Watcher.recordAction("NEMESIS", "Auto-Bounty engaging " .. nemCand.Name)
+                return true
+            end
+        else
+            heroOppState.nemesisHasCandidate = false
+        end
+    end
+
     if Config.get("rep_enabled") ~= true and (heroOppState.active == true or (Config.get("rep_hero_opportunist") == true and now >= heroOppState.cooldownUntil and isHeroOppTierEligible() and not select(1, heroOppState.getRankAliveGateState()))) then
         if not heroOppState.active then
             local cand = findHeroOppCandidate(unlocked)
@@ -1232,6 +1328,9 @@ function RepService.destroy()
         heroOppState.cooldownUntil = 0
         heroOppState.lastScanAt = 0
     end
+    heroOppState.nemesisLastScanAt = 0
+    heroOppState.nemesisCooldownUntil = 0
+    heroOppState.nemesisHasCandidate = false
     clearEngagement()
     lastSettingKey = nil
     emptySinceAt = 0

@@ -61,6 +61,8 @@ local pollState = {
     initialLoadedRefreshed = false,
     lastKnownDeaths = 0,
     lastKnownKills = 0,
+    nemesisByUid = {},
+    nemesisByName = {},
 }
 
 -- --- Helpers ---
@@ -117,22 +119,67 @@ end
 
 local function rebuildBlackListIndex()
     blackListByUid = {}
-    if type(blackListData) ~= "table" then
+    if type(blackListData) == "table" then
+        for k, v in pairs(blackListData) do
+            if type(v) == "table" then
+                local uid = tonumber(v.UserId or v.UID or v.Id or k)
+                if uid then
+                    blackListByUid[uid] = true
+                end
+            elseif v == true then
+                local uid = tonumber(k)
+                if uid then
+                    blackListByUid[uid] = true
+                end
+            elseif tonumber(v) then
+                blackListByUid[tonumber(v)] = true
+            end
+        end
+    end
+    if type(pollState.rebuildNemesisIndex) == "function" then
+        pollState.rebuildNemesisIndex()
+    end
+end
+
+pollState.rebuildNemesisIndex = function()
+    pollState.nemesisByUid = {}
+    pollState.nemesisByName = {}
+    if type(defeatLogData) ~= "table" then
         return
     end
-    for k, v in pairs(blackListData) do
-        if type(v) == "table" then
-            local uid = tonumber(v.UserId or v.UID or v.Id or k)
-            if uid then
-                blackListByUid[uid] = true
+    local iter = (#defeatLogData > 0) and ipairs or pairs
+    for _, row in iter(defeatLogData) do
+        if type(row) == "table" then
+            local isEnv = (type(row.X) == "string" and #row.X > 0)
+            if not isEnv then
+                local count = tonumber(row.K) or 0
+                local aliveLostMin = tonumber(row.AT) or 0
+                local isAfk = (row.TR == true)
+                if count > 0 and (count >= 2 or aliveLostMin >= 300 or isAfk == true) then
+                    local uid = tonumber(row.UserId or row.UID or row.Id or row.U)
+                    local rawName = tostring(row.N or row.Name or row.PlayerName or row.Killer or "")
+                    local entry = {
+                        name = rawName,
+                        userId = uid,
+                        count = count,
+                        aliveLostMin = aliveLostMin,
+                        isAfk = isAfk,
+                    }
+                    if uid and uid > 0 then
+                        local prev = pollState.nemesisByUid[uid]
+                        if (not prev) or aliveLostMin > prev.aliveLostMin or (aliveLostMin == prev.aliveLostMin and count > prev.count) then
+                            pollState.nemesisByUid[uid] = entry
+                        end
+                    end
+                    if #rawName > 0 then
+                        local key = string.lower(rawName)
+                        local prev = pollState.nemesisByName[key]
+                        if (not prev) or aliveLostMin > prev.aliveLostMin or (aliveLostMin == prev.aliveLostMin and count > prev.count) then
+                            pollState.nemesisByName[key] = entry
+                        end
+                    end
+                end
             end
-        elseif v == true then
-            local uid = tonumber(k)
-            if uid then
-                blackListByUid[uid] = true
-            end
-        elseif tonumber(v) then
-            blackListByUid[tonumber(v)] = true
         end
     end
 end
@@ -729,11 +776,76 @@ function KillLogService.getSquadOnlineSummary()
     }
 end
 
+function KillLogService.isNemesis(plr)
+    if (not plr) or plr == LocalPlayer then
+        return false, nil
+    end
+    if KillLogService.isAllySquadMember(plr) then
+        return false, nil
+    end
+    local uid = getPlayerUid(plr)
+    if uid and pollState.nemesisByUid[uid] then
+        return true, pollState.nemesisByUid[uid]
+    end
+    local plrName = nil
+    if typeof(plr) == "Instance" and plr:IsA("Player") then
+        plrName = plr.Name
+    elseif type(plr) == "table" and type(plr.Name) == "string" then
+        plrName = plr.Name
+    elseif type(plr) == "string" then
+        plrName = plr
+    end
+    if plrName and #plrName > 0 then
+        local hit = pollState.nemesisByName[string.lower(plrName)]
+        if hit then
+            return true, hit
+        end
+    end
+    return false, nil
+end
+
+function KillLogService.getOnlineNemeses()
+    local out = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer
+            and (not State.isFriendCached(plr, false))
+            and (not KillLogService.isAllySquadMember(plr))
+        then
+            local isNem, info = KillLogService.isNemesis(plr)
+            if isNem and type(info) == "table" then
+                table.insert(out, {
+                    player = plr,
+                    name = plr.Name,
+                    userId = plr.UserId,
+                    count = tonumber(info.count) or 0,
+                    aliveLostMin = tonumber(info.aliveLostMin) or 0,
+                    isAfk = info.isAfk == true,
+                })
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.aliveLostMin ~= b.aliveLostMin then
+            return a.aliveLostMin > b.aliveLostMin
+        end
+        if a.count ~= b.count then
+            return a.count > b.count
+        end
+        return tostring(a.name) < tostring(b.name)
+    end)
+    return out
+end
+
 function KillLogService.getThreatSummary()
     local revengePlayers = {}
     local blackListPlayers = {}
     local allyPlayers = {}
     local enemyPlayers = {}
+    local onlineNemeses = KillLogService.getOnlineNemeses()
+    local nemesisPlayers = {}
+    for _, row in ipairs(onlineNemeses) do
+        table.insert(nemesisPlayers, row.player)
+    end
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
@@ -757,10 +869,12 @@ function KillLogService.getThreatSummary()
         blackListCount = #blackListPlayers,
         allyCount = #allyPlayers,
         enemyCount = #enemyPlayers,
+        nemesisCount = #nemesisPlayers,
         revengePlayers = revengePlayers,
         blackListPlayers = blackListPlayers,
         allyPlayers = allyPlayers,
         enemyPlayers = enemyPlayers,
+        nemesisPlayers = nemesisPlayers,
         dataStatus = dataStatusText,
         relStatus = relStatusText,
     }
@@ -850,6 +964,8 @@ function KillLogService.init()
     pollState.initialLoadedRefreshed = false
     pollState.lastKnownDeaths = tonumber(State.deaths) or 0
     pollState.lastKnownKills = (tonumber(State.repKills) or 0) + (tonumber(State.counterKills) or 0)
+    pollState.nemesisByUid = {}
+    pollState.nemesisByName = {}
     resetSquadOnlineState(0)
     bindRemoteEvents()
     bindSquadRemoteEvents()
@@ -922,6 +1038,8 @@ function KillLogService.destroy()
     pollState.initialLoadedRefreshed = false
     pollState.lastKnownDeaths = 0
     pollState.lastKnownKills = 0
+    pollState.nemesisByUid = {}
+    pollState.nemesisByName = {}
     appliedSquadPrivacy = {
         HideSquadOnline = false,
         HideSquadPower = false,

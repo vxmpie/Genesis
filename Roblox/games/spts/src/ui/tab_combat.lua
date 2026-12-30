@@ -230,6 +230,8 @@ local function buildPvpRepSubTab(ctx, box)
     Theme.addToggle(box, "rep_skip_friends", "Skip Friends", "Never attack players on your Roblox friends list")
     Theme.addToggle(box, "rep_skip_allies", "Skip Ally Squads", "Never attack Ally Squad members (Update 1.24)")
     Theme.addToggle(box, "rep_prioritize_revenge", "Prioritize Revenge", "Prefer KillLog Revenge / Squad Revenge targets first")
+    Theme.addToggle(box, "surv_nemesis_guard", "Nemesis 0ms APEX Guard", "Instant server hop if a dangerous past killer from KillLog enters the server")
+    Theme.addToggle(box, "surv_nemesis_auto_bounty", "Nemesis Auto-Bounty (Opt-In)", "Opportunistically hunt weaker past killers from KillLog (disabled during DEFCON 1; respects Good Rep guard)")
 
     local safeTog = Theme.addToggle(box, "rep_safe_only", "Anti-Reflect Safe Only", "Only engage players whose MaxHealth is safely below your FS/PP")
     local safeDep = hub:addDependencyBox(box)

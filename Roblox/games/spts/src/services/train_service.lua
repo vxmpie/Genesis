@@ -138,6 +138,8 @@ local tsState = {
     brainSvc = nil,
     unknownHopTimestamps = {},
     unknownHopCircuitUntil = 0,
+    lastNemesisHopAt = 0,
+    lastNemesisSnapshot = nil,
 }
 
 tsState.getBrainService = function()
@@ -3474,6 +3476,7 @@ local function isBadServerReason(reason)
         or string.find(r, "threat", 1, true) ~= nil
         or string.find(r, "ui dodge", 1, true) ~= nil
         or string.find(r, "grief", 1, true) ~= nil
+        or string.find(r, "nemesis", 1, true) ~= nil
 end
 
 local function recordBadServer(jobId, reason)
@@ -4263,6 +4266,121 @@ function TrainService.getAliveInsuranceStatus()
         alivePct = math.floor(alivePct * 10 + 0.5) / 10,
         waitingRank = waitingRank,
     }
+end
+
+function TrainService.evaluateNemesisRisk(plr)
+    if not plr then
+        return true, "UNKNOWN_HP"
+    end
+    local myPP = tonumber(State.getStat("PP")) or 0
+    local myFS = (tonumber(State.getStat("FS")) or 0) * (tonumber(State.getDamageMultiplier()) or 1)
+    local myMaxHp = tonumber(State.getEffectiveMaxHp()) or 0
+    local theirMaxHp = tonumber(State.getPlayerRealMaxHp(plr.Character or plr)) or 0
+    local rawInvis = plr:GetAttribute("SPTS_Invisible")
+    local enemyInvisPP = (type(rawInvis) == "number" and rawInvis > 0) and rawInvis or 0
+    local pRatio = State.getPlayerPowerRatio(plr)
+    local ins = TrainService.getAliveInsuranceStatus()
+    local isDefcon1 = (type(ins) == "table" and ins.defcon == 1)
+
+    if myPP > 0 and enemyInvisPP >= (myPP * 5) then
+        return true, "SOUL_THREAT"
+    end
+    if pRatio ~= nil and pRatio >= 0.50 then
+        return true, "APEX"
+    end
+    if theirMaxHp <= 0 or myMaxHp <= 0 then
+        return true, "UNKNOWN_HP"
+    end
+    if theirMaxHp >= (myMaxHp * 0.50) then
+        return true, "APEX"
+    end
+    local canOneShot = (myFS >= (theirMaxHp * 3)) or (enemyInvisPP > 0 and myPP >= (enemyInvisPP * 111))
+    if isDefcon1 and (not canOneShot) then
+        return true, "DEFCON1_UNSAFE"
+    end
+    if not canOneShot then
+        return true, "APEX"
+    end
+    return false, "KILLABLE"
+end
+
+function TrainService.getNemesisGuardStatus()
+    local snap = type(tsState.lastNemesisSnapshot) == "table" and tsState.lastNemesisSnapshot or nil
+    return {
+        guardEnabled = Config.get("surv_nemesis_guard") ~= false,
+        autoBountyEnabled = Config.get("surv_nemesis_auto_bounty") == true,
+        onlineCount = snap and (tonumber(snap.onlineCount) or 0) or 0,
+        names = snap and snap.names or {},
+        lastAction = snap and tostring(snap.lastAction or "NONE") or "NONE",
+    }
+end
+
+tsState.stepNemesisGuard = function()
+    if Config.get("surv_nemesis_guard") == false then
+        tsState.lastNemesisSnapshot = { onlineCount = 0, names = {}, lastAction = "DISABLED" }
+        return false
+    end
+    if Config.get("rep_enabled") == true or State.isCounterAttacking == true or Movement.isInSafeZone() then
+        return false
+    end
+    if type(KillLogService.getOnlineNemeses) ~= "function" then
+        return false
+    end
+    local okList, list = pcall(KillLogService.getOnlineNemeses)
+    if (not okList) or type(list) ~= "table" or #list == 0 then
+        tsState.lastNemesisSnapshot = { onlineCount = 0, names = {}, lastAction = "CLEAR" }
+        return false
+    end
+    local names = {}
+    local dangerous = false
+    local badRow = nil
+    local riskTag = nil
+    for i, row in ipairs(list) do
+        if i <= 5 then
+            table.insert(names, tostring(row.name or (row.player and row.player.Name) or "?"))
+        end
+        if (not dangerous) and row.player then
+            local isBad, tag = TrainService.evaluateNemesisRisk(row.player)
+            if isBad then
+                dangerous = true
+                badRow = row
+                riskTag = tag
+            end
+        end
+    end
+    tsState.lastNemesisSnapshot = {
+        onlineCount = #list,
+        names = names,
+        lastAction = dangerous and ("EVADE_" .. tostring(riskTag)) or "KILLABLE_WATCH",
+    }
+    if not dangerous or not badRow then
+        return false
+    end
+    local now = os.clock()
+    if (now - (tsState.lastNemesisHopAt or 0)) < 5.0 then
+        return false
+    end
+    tsState.lastNemesisHopAt = now
+    if State.isDeltaKeyLocked() then
+        if not Movement.isAtSkyPerch(80) then
+            Movement.tpToSkyPerch({ emergency = true })
+        end
+        TrainService.setProxDodgeHold(10.0, string.format("Nemesis %s (%s) [Key-Lock Sky Hold]", tostring(badRow.name), tostring(riskTag)))
+        Watcher.recordAction("NEMESIS", string.format("APEX Nemesis %s (%s) detected -> Key-Lock Sky Hold", tostring(badRow.name), tostring(riskTag)))
+        State.setDoing("Nemesis Sky Hold (" .. tostring(badRow.name) .. ")", "Evade")
+        return true
+    else
+        Watcher.recordAction("NEMESIS", string.format("APEX Nemesis %s (%s, %dm lost) -> 0ms Server Hop", tostring(badRow.name), tostring(riskTag), math.floor(tonumber(badRow.aliveLostMin) or 0)))
+        local hopped = TrainService.triggerServerHop("Nemesis APEX (" .. tostring(badRow.name) .. ")", { isCrowdHop = false, fallbackMode = "Any Low-Pop" })
+        if hopped ~= true then
+            if not Movement.isAtSkyPerch(80) then
+                Movement.tpToSkyPerch({ emergency = true })
+            end
+            TrainService.setProxDodgeHold(6.0)
+        end
+        State.setDoing("Nemesis Hop (" .. tostring(badRow.name) .. ")", "Evade")
+        return true
+    end
 end
 
 local function checkProximityThreat()
@@ -5649,6 +5767,10 @@ function TrainService.stepSurvival()
         return true
     end
 
+    if not State.isQuestTalking and tsState.stepNemesisGuard() then
+        return true
+    end
+
     if checkProximityThreat() then
         return true
     end
@@ -6150,6 +6272,8 @@ function TrainService.destroy()
     tsState.unknownHopTimestamps = {}
     tsState.unknownHopCircuitUntil = 0
     tsState.brainSvc = nil
+    tsState.lastNemesisHopAt = 0
+    tsState.lastNemesisSnapshot = nil
     proxDodgeUntil = 0
     State.isProxDodgeActive = false
     proxWaitStartedAt = 0

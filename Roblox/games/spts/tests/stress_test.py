@@ -12964,6 +12964,236 @@ def test_v9_1_phase2_contracts() -> None:
     )
 
 
+def test_v9_1_phase3_contracts() -> None:
+    kl_path = SPTS_SRC / "services" / "killlog_service.lua"
+    ts_path = SPTS_SRC / "services" / "train_service.lua"
+    rs_path = SPTS_SRC / "services" / "rep_service.lua"
+    wt_path = SPTS_SRC / "watcher.lua"
+    tc_path = SPTS_SRC / "ui" / "tab_combat.lua"
+
+    kl_src = kl_path.read_text(encoding="utf-8")
+    ts_src = ts_path.read_text(encoding="utf-8")
+    rs_src = rs_path.read_text(encoding="utf-8")
+    wt_src = wt_path.read_text(encoding="utf-8")
+    tc_src = tc_path.read_text(encoding="utf-8")
+
+    # 1. KillLogService Nemesis Index, isNemesis, getOnlineNemeses, getThreatSummary
+    def sim_nemesis_index(rows: list[dict]) -> tuple[dict, dict]:
+        by_uid: dict[int, dict] = {}
+        by_name: dict[str, dict] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            is_env = isinstance(row.get("X"), str) and len(row.get("X", "")) > 0
+            if is_env:
+                continue
+            count = float(row.get("K") or 0)
+            lost = float(row.get("AT") or 0)
+            is_afk = row.get("TR") is True
+            if count > 0 and (count >= 2 or lost >= 300 or is_afk):
+                uid = row.get("UserId") or row.get("UID") or row.get("Id") or row.get("U")
+                raw_name = str(row.get("N") or row.get("Name") or row.get("PlayerName") or row.get("Killer") or "")
+                entry = {"name": raw_name, "userId": uid, "count": count, "aliveLostMin": lost, "isAfk": is_afk}
+                if isinstance(uid, int) and uid > 0:
+                    prev = by_uid.get(uid)
+                    if (prev is None) or lost > prev["aliveLostMin"] or (lost == prev["aliveLostMin"] and count > prev["count"]):
+                        by_uid[uid] = entry
+                if len(raw_name) > 0:
+                    key = raw_name.lower()
+                    prev = by_name.get(key)
+                    if (prev is None) or lost > prev["aliveLostMin"] or (lost == prev["aliveLostMin"] and count > prev["count"]):
+                        by_name[key] = entry
+        return by_uid, by_name
+
+    def sim_is_nemesis(by_uid: dict, by_name: dict, plr: dict, allies: set[int]) -> bool:
+        if plr["uid"] in allies:
+            return False
+        if plr["uid"] in by_uid:
+            return True
+        if plr["name"].lower() in by_name:
+            return True
+        return False
+
+    by_uid, by_name = sim_nemesis_index([
+        {"N": "DarkBlade", "UserId": 101, "K": 2, "AT": 50, "TR": False},
+        {"N": "SoulReaper", "UserId": 102, "K": 1, "AT": 320, "TR": False},
+        {"N": "AfkGriefer", "UserId": 103, "K": 1, "AT": 10, "TR": True},
+        {"N": "OneShotOnce", "UserId": 104, "K": 1, "AT": 45, "TR": False},
+        {"X": "Monster", "XD": "Overlord", "K": 5, "AT": 500, "TR": False},
+        {"X": "BTChain", "XD": "Chain #3", "K": 9, "AT": 999, "TR": True},
+    ])
+    online = [
+        {"uid": 101, "name": "darkblade", "friend": False},
+        {"uid": 102, "name": "SoulReaper", "friend": False},
+        {"uid": 103, "name": "AfkGriefer", "friend": True},
+        {"uid": 105, "name": "AllyNem", "friend": False},
+        {"uid": 104, "name": "OneShotOnce", "friend": False},
+    ]
+    by_uid[105] = {"name": "AllyNem", "userId": 105, "count": 4, "aliveLostMin": 400, "isAfk": False}
+    allies = {105}
+    filtered_online = [
+        p["uid"] for p in online
+        if (not p["friend"]) and (p["uid"] not in allies) and sim_is_nemesis(by_uid, by_name, p, allies)
+    ]
+
+    check(
+        "v9.1.P3.KillLogNemesisIndexAndQueries",
+        "nemesisByUid = {}," in kl_src
+        and "nemesisByName = {}," in kl_src
+        and "pollState.rebuildNemesisIndex = function()" in kl_src
+        and "pollState.rebuildNemesisIndex()" in kl_src
+        and "function KillLogService.isNemesis(plr)" in kl_src
+        and "function KillLogService.getOnlineNemeses()" in kl_src
+        and "nemesisCount = #nemesisPlayers" in kl_src
+        and "nemesisPlayers = nemesisPlayers" in kl_src
+        and "State.isFriendCached(plr, false)" in kl_src
+        and "KillLogService.isAllySquadMember(plr)" in kl_src
+        and kl_src.count("pollState.nemesisByUid = {}") >= 3
+        and kl_src.count("pollState.nemesisByName = {}") >= 3
+        and sim_is_nemesis(by_uid, by_name, {"uid": 101, "name": "Renamed"}, allies) is True
+        and sim_is_nemesis(by_uid, by_name, {"uid": 999, "name": "soulreaper"}, allies) is True
+        and sim_is_nemesis(by_uid, by_name, {"uid": 103, "name": "AfkGriefer"}, allies) is True
+        and sim_is_nemesis(by_uid, by_name, {"uid": 104, "name": "OneShotOnce"}, allies) is False
+        and sim_is_nemesis(by_uid, by_name, {"uid": 105, "name": "AllyNem"}, allies) is False
+        and "overlord" not in by_name
+        and "btchain" not in by_name
+        and filtered_online == [101, 102],
+        f"uids={sorted(by_uid.keys())}, filtered={filtered_online}",
+    )
+
+    # 2. TrainService evaluateNemesisRisk, isBadServerReason, stepNemesisGuard, Key-Lock fallback
+    def sim_eval_risk(my_pp, my_fs, my_hp, their_hp, enemy_invis_pp, p_ratio, defcon):
+        if my_pp > 0 and enemy_invis_pp >= my_pp * 5:
+            return True, "SOUL_THREAT"
+        if p_ratio is not None and p_ratio >= 0.50:
+            return True, "APEX"
+        if their_hp <= 0 or my_hp <= 0:
+            return True, "UNKNOWN_HP"
+        if their_hp >= my_hp * 0.50:
+            return True, "APEX"
+        can_one_shot = (my_fs >= their_hp * 3) or (enemy_invis_pp > 0 and my_pp >= enemy_invis_pp * 111)
+        if defcon == 1 and (not can_one_shot):
+            return True, "DEFCON1_UNSAFE"
+        if not can_one_shot:
+            return True, "APEX"
+        return False, "KILLABLE"
+
+    def sim_is_bad_reason(reason: str) -> bool:
+        r = reason.lower()
+        return any(k in r for k in ("witness", "camp", "threat", "ui dodge", "grief", "nemesis"))
+
+    check(
+        "v9.1.P3.TrainNemesisGuardAndRisk",
+        "lastNemesisHopAt = 0," in ts_src
+        and "lastNemesisSnapshot = nil," in ts_src
+        and 'string.find(r, "nemesis", 1, true) ~= nil' in ts_src
+        and "function TrainService.evaluateNemesisRisk(plr)" in ts_src
+        and "function TrainService.getNemesisGuardStatus()" in ts_src
+        and "tsState.stepNemesisGuard = function()" in ts_src
+        and "if not State.isQuestTalking and tsState.stepNemesisGuard() then" in ts_src
+        and ts_src.index("tsState.stepNemesisGuard()") < ts_src.index("if checkProximityThreat() then")
+        and "State.isDeltaKeyLocked()" in ts_src
+        and 'TrainService.setProxDodgeHold(10.0, string.format("Nemesis %s (%s) [Key-Lock Sky Hold]"' in ts_src
+        and 'TrainService.triggerServerHop("Nemesis APEX (" .. tostring(badRow.name) .. ")"' in ts_src
+        and sim_is_bad_reason("Nemesis APEX (DarkBlade)") is True
+        and sim_eval_risk(1000, 5000, 1000, 100, 6000, 0.2, 2) == (True, "SOUL_THREAT")
+        and sim_eval_risk(1000, 5000, 1000, 100, 0, 0.6, 2) == (True, "APEX")
+        and sim_eval_risk(1000, 5000, 1000, 0, 0, 0.1, 2) == (True, "UNKNOWN_HP")
+        and sim_eval_risk(1000, 5000, 1000, 600, 0, 0.1, 2) == (True, "APEX")
+        and sim_eval_risk(1000, 500, 1000, 300, 0, 0.1, 1) == (True, "DEFCON1_UNSAFE")
+        and sim_eval_risk(1000, 500, 1000, 300, 0, 0.1, 2) == (True, "APEX")
+        and sim_eval_risk(1000, 5000, 1000, 200, 0, 0.1, 2) == (False, "KILLABLE")
+        and sim_eval_risk(100000, 10, 1000, 200, 500, 0.1, 1) == (False, "KILLABLE"),
+        "risk evaluator, 0ms hop order, Key-Lock Sky Hold, and bad-server marking verified",
+    )
+
+    # 3. RepService priority + opt-in Auto-Bounty + DEFCON 1 & Good Rep guards
+    def sim_bounty_pick(auto_bounty: bool, rep_enabled: bool, defcon: int, protect_good: bool, my_fs: float, raw_pp: float, has_soul: bool, target: dict) -> bool:
+        if not auto_bounty or rep_enabled or defcon == 1:
+            return False
+        if protect_good and target["rep"] >= 0:
+            return False
+        if target["maxHp"] <= 0:
+            return False
+        if target["invisPP"] > 0 and raw_pp > 0 and target["invisPP"] >= raw_pp * 5:
+            return False
+        if target["pRatio"] is not None and target["pRatio"] >= 0.80:
+            return False
+        return (my_fs >= target["maxHp"] * 3) or (has_soul and target["invisPP"] > 0 and raw_pp >= target["invisPP"] * 111)
+
+    weak_villain = {"rep": -50, "maxHp": 100, "invisPP": 0, "pRatio": 0.1}
+    weak_hero = {"rep": 50, "maxHp": 100, "invisPP": 0, "pRatio": 0.1}
+    strong_villain = {"rep": -50, "maxHp": 500, "invisPP": 0, "pRatio": 0.2}
+
+    rs_step = rs_src[rs_src.index("function RepService.step()"):]
+    check(
+        "v9.1.P3.RepNemesisPriorityAndAutoBounty",
+        "nemesisLastScanAt = 0," in rs_src
+        and "nemesisCooldownUntil = 0," in rs_src
+        and "nemesisHasCandidate = false," in rs_src
+        and "heroOppState.findNemesisBountyCandidate = function(unlocked)" in rs_src
+        and 'Config.get("surv_nemesis_auto_bounty")' in rs_src
+        and "ins.defcon == 1" in rs_src
+        and 'Config.get("surv_counter_protect_good_rep")' in rs_src
+        and "KillLogService.isNemesis(plr)" in rs_src
+        and 'RepService.engageCounterTarget(nemCand, 6, "Nemesis Bounty")' in rs_step
+        and rs_step.index('RepService.engageCounterTarget(nemCand, 6, "Nemesis Bounty")') < rs_step.index('Config.get("rep_hero_opportunist") == true')
+        and rs_src.count("heroOppState.nemesisCooldownUntil = 0") >= 1
+        and sim_bounty_pick(True, False, 2, True, 500, 0, False, weak_villain) is True
+        and sim_bounty_pick(True, False, 1, True, 500, 0, False, weak_villain) is False
+        and sim_bounty_pick(True, False, 2, True, 500, 0, False, weak_hero) is False
+        and sim_bounty_pick(True, False, 2, False, 500, 0, False, weak_hero) is True
+        and sim_bounty_pick(True, False, 2, True, 500, 0, False, strong_villain) is False
+        and sim_bounty_pick(False, False, 2, True, 500, 0, False, weak_villain) is False,
+        "priority, auto-bounty engage, DEFCON 1 block, and Good Rep guard verified",
+    )
+
+    # 4. Watcher exports & tab_combat toggles
+    check(
+        "v9.1.P3.WatcherExportsAndUiToggles",
+        "ts.getNemesisGuardStatus" in wt_src
+        and "ts.getConcurrentMsJfPacingInfo" in wt_src
+        and "nemesisGuard = nemesisGuard," in wt_src
+        and "msJfPacing = msJfPacing," in wt_src
+        and 'Theme.addToggle(box, "surv_nemesis_guard", "Nemesis 0ms APEX Guard"' in tc_src
+        and 'Theme.addToggle(box, "surv_nemesis_auto_bounty", "Nemesis Auto-Bounty (Opt-In)"' in tc_src,
+        "watcher exports and tab_combat toggles verified",
+    )
+
+    # 5. Zero new top-level locals & zero circular requires
+    expected_chunks = {
+        kl_path: (45, 45),
+        ts_path: (141, 141),
+        rs_path: (60, 60),
+        wt_path: (67, 60),
+        tc_path: (20, 20),
+    }
+    local_ok = True
+    local_details = []
+    for p, (exp_chunk, exp_top) in expected_chunks.items():
+        funcs = analyze_luau_function_locals(p)
+        chunk_cnt = dict(funcs).get("<chunk>", 999)
+        top_cnt = sum(1 for ln in p.read_text(encoding="utf-8").splitlines() if ln.startswith("local "))
+        max_fn, max_cnt = max(funcs, key=lambda x: x[1])
+        local_details.append(f"{p.name}(chunk={chunk_cnt},top={top_cnt},max={max_fn}:{max_cnt})")
+        if chunk_cnt > exp_chunk or top_cnt > exp_top or max_cnt >= 160:
+            local_ok = False
+
+    kl_reqs = set(re.findall(r'require\(\s*"([^"]+)"\s*\)', kl_src))
+    ts_reqs = set(re.findall(r'require\(\s*"([^"]+)"\s*\)', ts_src))
+    rs_reqs = set(re.findall(r'require\(\s*"([^"]+)"\s*\)', rs_src))
+    no_cycle = (
+        "services/train_service" not in kl_reqs
+        and "services/rep_service" not in kl_reqs
+        and "services/rep_service" not in ts_reqs
+    )
+    check(
+        "v9.1.P3.ZeroNewTopLevelLocalsAndNoCycles",
+        local_ok and no_cycle,
+        ", ".join(local_details) + f" | kl_reqs={sorted(kl_reqs)}",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.0.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -13100,6 +13330,7 @@ def main() -> int:
     test_v9_0_phase6_contracts()
     test_v9_1_phase1_contracts()
     test_v9_1_phase2_contracts()
+    test_v9_1_phase3_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

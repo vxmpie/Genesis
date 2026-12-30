@@ -995,6 +995,8 @@ function Watcher.dumpNow()
     local btLadder = nil
     local serverYieldMemory = nil
     local aliveInsurance = nil
+    local nemesisGuard = nil
+    local msJfPacing = nil
     local okTs, ts = pcall(require, "services/train_service")
     if okTs and type(ts) == "table" then
         if type(ts.getBtRetreatState) == "function" then
@@ -1019,6 +1021,18 @@ function Watcher.dumpNow()
             local okAi, aiRes = pcall(ts.getAliveInsuranceStatus)
             if okAi then
                 aliveInsurance = aiRes
+            end
+        end
+        if type(ts.getNemesisGuardStatus) == "function" then
+            local okNg, ngRes = pcall(ts.getNemesisGuardStatus)
+            if okNg then
+                nemesisGuard = ngRes
+            end
+        end
+        if type(ts.getConcurrentMsJfPacingInfo) == "function" then
+            local okMp, mpRes = pcall(ts.getConcurrentMsJfPacingInfo)
+            if okMp then
+                msJfPacing = mpRes
             end
         end
     end
@@ -1167,6 +1181,8 @@ function Watcher.dumpNow()
         btLadder = btLadder,
         serverYieldMemory = serverYieldMemory,
         aliveInsurance = aliveInsurance,
+        nemesisGuard = nemesisGuard,
+        msJfPacing = msJfPacing,
         rateHealth = Watcher.getRateHealth(),
         presenceAura = presenceAura,
         tokenRoi = tokenRoi,
