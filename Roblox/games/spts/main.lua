@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v9.0.0",
-    commit = "b8cda6a",
-    builtAt = "2026-12-30 19:04",
+    commit = "41cb3f7",
+    builtAt = "2026-12-30 19:14",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "41cb3f7", date = "2026-12-30", message = "feat(spts): add Nemesis index, 0ms APEX Nemesis hop guard, and opt-in auto-bounty" },
+        { hash = "e5f7131", date = "2026-12-30", message = "build(spts): bundle v9.0.0 main.lua from b8cda6a" },
         { hash = "b8cda6a", date = "2026-12-30", message = "feat(spts): add jump-scaled Super-Domino brain and sub-1h quest courtesy gate" },
         { hash = "2844c2c", date = "2026-12-30", message = "build(spts): bundle v9.0.0 main.lua from 60bb440" },
         { hash = "60bb440", date = "2026-12-30", message = "feat(spts): add v910 config schema auto-migration and smart MS/JF eco-pacing" },
         { hash = "ffd82de", date = "2026-12-30", message = "build(spts): bundle v9.0.0 main.lua from 0ceb8b0" },
         { hash = "0ceb8b0", date = "2026-12-30", message = "fix(spts): reset stale 3D_OFF_15 adaptive FPS label when 3D render restores" },
         { hash = "5e8b189", date = "2026-12-30", message = "build(spts): bundle v9.0.0 main.lua from 4b1ab31" },
-        { hash = "4b1ab31", date = "2026-12-30", message = "feat(spts): ship v9.0.0 Grandmaster release, verify_v900 audit, and Discord #spts-live upgrade" },
-        { hash = "a2a9963", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from cc35c7a" },
     },
 }
 end
@@ -28253,6 +28253,8 @@ local pollState = {
     initialLoadedRefreshed = false,
     lastKnownDeaths = 0,
     lastKnownKills = 0,
+    nemesisByUid = {},
+    nemesisByName = {},
 }
 
 -- --- Helpers ---
@@ -28309,22 +28311,67 @@ end
 
 local function rebuildBlackListIndex()
     blackListByUid = {}
-    if type(blackListData) ~= "table" then
+    if type(blackListData) == "table" then
+        for k, v in pairs(blackListData) do
+            if type(v) == "table" then
+                local uid = tonumber(v.UserId or v.UID or v.Id or k)
+                if uid then
+                    blackListByUid[uid] = true
+                end
+            elseif v == true then
+                local uid = tonumber(k)
+                if uid then
+                    blackListByUid[uid] = true
+                end
+            elseif tonumber(v) then
+                blackListByUid[tonumber(v)] = true
+            end
+        end
+    end
+    if type(pollState.rebuildNemesisIndex) == "function" then
+        pollState.rebuildNemesisIndex()
+    end
+end
+
+pollState.rebuildNemesisIndex = function()
+    pollState.nemesisByUid = {}
+    pollState.nemesisByName = {}
+    if type(defeatLogData) ~= "table" then
         return
     end
-    for k, v in pairs(blackListData) do
-        if type(v) == "table" then
-            local uid = tonumber(v.UserId or v.UID or v.Id or k)
-            if uid then
-                blackListByUid[uid] = true
+    local iter = (#defeatLogData > 0) and ipairs or pairs
+    for _, row in iter(defeatLogData) do
+        if type(row) == "table" then
+            local isEnv = (type(row.X) == "string" and #row.X > 0)
+            if not isEnv then
+                local count = tonumber(row.K) or 0
+                local aliveLostMin = tonumber(row.AT) or 0
+                local isAfk = (row.TR == true)
+                if count > 0 and (count >= 2 or aliveLostMin >= 300 or isAfk == true) then
+                    local uid = tonumber(row.UserId or row.UID or row.Id or row.U)
+                    local rawName = tostring(row.N or row.Name or row.PlayerName or row.Killer or "")
+                    local entry = {
+                        name = rawName,
+                        userId = uid,
+                        count = count,
+                        aliveLostMin = aliveLostMin,
+                        isAfk = isAfk,
+                    }
+                    if uid and uid > 0 then
+                        local prev = pollState.nemesisByUid[uid]
+                        if (not prev) or aliveLostMin > prev.aliveLostMin or (aliveLostMin == prev.aliveLostMin and count > prev.count) then
+                            pollState.nemesisByUid[uid] = entry
+                        end
+                    end
+                    if #rawName > 0 then
+                        local key = string.lower(rawName)
+                        local prev = pollState.nemesisByName[key]
+                        if (not prev) or aliveLostMin > prev.aliveLostMin or (aliveLostMin == prev.aliveLostMin and count > prev.count) then
+                            pollState.nemesisByName[key] = entry
+                        end
+                    end
+                end
             end
-        elseif v == true then
-            local uid = tonumber(k)
-            if uid then
-                blackListByUid[uid] = true
-            end
-        elseif tonumber(v) then
-            blackListByUid[tonumber(v)] = true
         end
     end
 end
@@ -28921,11 +28968,76 @@ function KillLogService.getSquadOnlineSummary()
     }
 end
 
+function KillLogService.isNemesis(plr)
+    if (not plr) or plr == LocalPlayer then
+        return false, nil
+    end
+    if KillLogService.isAllySquadMember(plr) then
+        return false, nil
+    end
+    local uid = getPlayerUid(plr)
+    if uid and pollState.nemesisByUid[uid] then
+        return true, pollState.nemesisByUid[uid]
+    end
+    local plrName = nil
+    if typeof(plr) == "Instance" and plr:IsA("Player") then
+        plrName = plr.Name
+    elseif type(plr) == "table" and type(plr.Name) == "string" then
+        plrName = plr.Name
+    elseif type(plr) == "string" then
+        plrName = plr
+    end
+    if plrName and #plrName > 0 then
+        local hit = pollState.nemesisByName[string.lower(plrName)]
+        if hit then
+            return true, hit
+        end
+    end
+    return false, nil
+end
+
+function KillLogService.getOnlineNemeses()
+    local out = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer
+            and (not State.isFriendCached(plr, false))
+            and (not KillLogService.isAllySquadMember(plr))
+        then
+            local isNem, info = KillLogService.isNemesis(plr)
+            if isNem and type(info) == "table" then
+                table.insert(out, {
+                    player = plr,
+                    name = plr.Name,
+                    userId = plr.UserId,
+                    count = tonumber(info.count) or 0,
+                    aliveLostMin = tonumber(info.aliveLostMin) or 0,
+                    isAfk = info.isAfk == true,
+                })
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.aliveLostMin ~= b.aliveLostMin then
+            return a.aliveLostMin > b.aliveLostMin
+        end
+        if a.count ~= b.count then
+            return a.count > b.count
+        end
+        return tostring(a.name) < tostring(b.name)
+    end)
+    return out
+end
+
 function KillLogService.getThreatSummary()
     local revengePlayers = {}
     local blackListPlayers = {}
     local allyPlayers = {}
     local enemyPlayers = {}
+    local onlineNemeses = KillLogService.getOnlineNemeses()
+    local nemesisPlayers = {}
+    for _, row in ipairs(onlineNemeses) do
+        table.insert(nemesisPlayers, row.player)
+    end
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
@@ -28949,10 +29061,12 @@ function KillLogService.getThreatSummary()
         blackListCount = #blackListPlayers,
         allyCount = #allyPlayers,
         enemyCount = #enemyPlayers,
+        nemesisCount = #nemesisPlayers,
         revengePlayers = revengePlayers,
         blackListPlayers = blackListPlayers,
         allyPlayers = allyPlayers,
         enemyPlayers = enemyPlayers,
+        nemesisPlayers = nemesisPlayers,
         dataStatus = dataStatusText,
         relStatus = relStatusText,
     }
@@ -29042,6 +29156,8 @@ function KillLogService.init()
     pollState.initialLoadedRefreshed = false
     pollState.lastKnownDeaths = tonumber(State.deaths) or 0
     pollState.lastKnownKills = (tonumber(State.repKills) or 0) + (tonumber(State.counterKills) or 0)
+    pollState.nemesisByUid = {}
+    pollState.nemesisByName = {}
     resetSquadOnlineState(0)
     bindRemoteEvents()
     bindSquadRemoteEvents()
@@ -29114,6 +29230,8 @@ function KillLogService.destroy()
     pollState.initialLoadedRefreshed = false
     pollState.lastKnownDeaths = 0
     pollState.lastKnownKills = 0
+    pollState.nemesisByUid = {}
+    pollState.nemesisByName = {}
     appliedSquadPrivacy = {
         HideSquadOnline = false,
         HideSquadPower = false,
@@ -34458,6 +34576,9 @@ local heroOppState = {
     returnCf = nil,
     savedSwitches = nil,
     hasCandidate = false,
+    nemesisLastScanAt = 0,
+    nemesisCooldownUntil = 0,
+    nemesisHasCandidate = false,
 }
 
 -- --- Helpers ---
@@ -34802,6 +34923,60 @@ local function findHeroOppCandidate(unlocked)
     return nil
 end
 
+heroOppState.findNemesisBountyCandidate = function(unlocked)
+    if Config.get("surv_nemesis_auto_bounty") ~= true or Config.get("rep_enabled") == true then
+        return nil
+    end
+    local ins = (type(TrainService.getAliveInsuranceStatus) == "function") and TrainService.getAliveInsuranceStatus() or nil
+    if type(ins) == "table" and ins.defcon == 1 then
+        return nil
+    end
+    if type(KillLogService.getOnlineNemeses) ~= "function" then
+        return nil
+    end
+    local now = os.clock()
+    local protectGoodRep = (Config.get("surv_counter_protect_good_rep") ~= false)
+    local myFS = State.getStat("FS") * State.getDamageMultiplier()
+    local rawPP = State.getStat("PP")
+    local hasSoul = unlocked and unlocked.SoulAttack == true
+    local list = KillLogService.getOnlineNemeses()
+    if type(list) ~= "table" then
+        return nil
+    end
+    for _, row in ipairs(list) do
+        local plr = row.player
+        if plr and plr.Parent and plr ~= LocalPlayer then
+            local blUntil = blacklistUntil[plr.UserId]
+            if (not blUntil or now >= blUntil)
+                and (not isProtectedTarget(plr))
+                and State.getPlayerGuardian(plr) == nil
+                and (not protectGoodRep or RepService.getPlayerReputation(plr) < 0)
+            then
+                local char = plr.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if hum and hrp and hum.Health > 0 then
+                    local maxHp = State.getPlayerRealMaxHp(hum)
+                    if maxHp > 0 then
+                        local invisAttr = plr:GetAttribute("SPTS_Invisible")
+                        local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
+                        local pRatio = State.getPlayerPowerRatio(plr)
+                        local enemyCanMeltUs = (enemyInvisPP ~= nil and rawPP > 0 and enemyInvisPP >= (rawPP * 5))
+                        local tooStrong = (pRatio ~= nil and pRatio >= 0.80)
+                        if (not enemyCanMeltUs) and (not tooStrong) then
+                            local canOneShot = (myFS >= (maxHp * 3)) or (hasSoul and enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111))
+                            if canOneShot then
+                                return plr
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
 local function matchesSide(rep)
     local side = tostring(Config.get("rep_side") or "Villain Farm")
     if side == "All Players (Rampage)" then
@@ -34987,6 +35162,27 @@ function RepService.needsStep()
             end
         end
     end
+    if Config.get("rep_enabled") ~= true
+        and Config.get("surv_nemesis_auto_bounty") == true
+        and State.isCombatEngaged ~= true
+        and State.isEvading ~= true
+        and State.isDead ~= true
+        and State.isQuestTalking ~= true
+        and State.isRollingPack ~= true
+        and State.isBtRetreating ~= true
+        and State.getHpPercent() >= 80
+    then
+        local now = os.clock()
+        if now >= (heroOppState.nemesisCooldownUntil or 0) then
+            if (now - (heroOppState.nemesisLastScanAt or 0)) >= 5.0 then
+                heroOppState.nemesisLastScanAt = now
+                heroOppState.nemesisHasCandidate = (heroOppState.findNemesisBountyCandidate(Registry.getUnlockedSkills()) ~= nil)
+            end
+            if heroOppState.nemesisHasCandidate == true then
+                return true
+            end
+        end
+    end
     return false
 end
 
@@ -35068,7 +35264,7 @@ local function selectBestTarget(unlocked)
                         local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
                         local realMax = State.getPlayerRealMaxHp(hum)
                 local score = (realMax > 0 and realMax or 100) + (dist * 0.25)
-                        local isRev = prioritizeRevenge and KillLogService.isRevengeTarget(plr)
+                        local isRev = prioritizeRevenge and (KillLogService.isRevengeTarget(plr) or (type(KillLogService.isNemesis) == "function" and select(1, KillLogService.isNemesis(plr)) == true))
                         if (isRev and not bestIsRevenge) or (isRev == bestIsRevenge and score < bestScore) then
                             bestIsRevenge = isRev
                             bestScore = score
@@ -35388,6 +35584,24 @@ function RepService.step()
         return true
     end
 
+    if counter.target == nil
+        and Config.get("rep_enabled") ~= true
+        and Config.get("surv_nemesis_auto_bounty") == true
+        and now >= (heroOppState.nemesisCooldownUntil or 0)
+    then
+        local nemCand = heroOppState.findNemesisBountyCandidate(unlocked)
+        if nemCand ~= nil then
+            heroOppState.nemesisCooldownUntil = now + 25.0
+            heroOppState.nemesisHasCandidate = false
+            if RepService.engageCounterTarget(nemCand, 6, "Nemesis Bounty") then
+                Watcher.recordAction("NEMESIS", "Auto-Bounty engaging " .. nemCand.Name)
+                return true
+            end
+        else
+            heroOppState.nemesisHasCandidate = false
+        end
+    end
+
     if Config.get("rep_enabled") ~= true and (heroOppState.active == true or (Config.get("rep_hero_opportunist") == true and now >= heroOppState.cooldownUntil and isHeroOppTierEligible() and not select(1, heroOppState.getRankAliveGateState()))) then
         if not heroOppState.active then
             local cand = findHeroOppCandidate(unlocked)
@@ -35555,6 +35769,9 @@ function RepService.destroy()
         heroOppState.cooldownUntil = 0
         heroOppState.lastScanAt = 0
     end
+    heroOppState.nemesisLastScanAt = 0
+    heroOppState.nemesisCooldownUntil = 0
+    heroOppState.nemesisHasCandidate = false
     clearEngagement()
     lastSettingKey = nil
     emptySinceAt = 0
@@ -35706,6 +35923,8 @@ local tsState = {
     brainSvc = nil,
     unknownHopTimestamps = {},
     unknownHopCircuitUntil = 0,
+    lastNemesisHopAt = 0,
+    lastNemesisSnapshot = nil,
 }
 
 tsState.getBrainService = function()
@@ -39042,6 +39261,7 @@ local function isBadServerReason(reason)
         or string.find(r, "threat", 1, true) ~= nil
         or string.find(r, "ui dodge", 1, true) ~= nil
         or string.find(r, "grief", 1, true) ~= nil
+        or string.find(r, "nemesis", 1, true) ~= nil
 end
 
 local function recordBadServer(jobId, reason)
@@ -39831,6 +40051,121 @@ function TrainService.getAliveInsuranceStatus()
         alivePct = math.floor(alivePct * 10 + 0.5) / 10,
         waitingRank = waitingRank,
     }
+end
+
+function TrainService.evaluateNemesisRisk(plr)
+    if not plr then
+        return true, "UNKNOWN_HP"
+    end
+    local myPP = tonumber(State.getStat("PP")) or 0
+    local myFS = (tonumber(State.getStat("FS")) or 0) * (tonumber(State.getDamageMultiplier()) or 1)
+    local myMaxHp = tonumber(State.getEffectiveMaxHp()) or 0
+    local theirMaxHp = tonumber(State.getPlayerRealMaxHp(plr.Character or plr)) or 0
+    local rawInvis = plr:GetAttribute("SPTS_Invisible")
+    local enemyInvisPP = (type(rawInvis) == "number" and rawInvis > 0) and rawInvis or 0
+    local pRatio = State.getPlayerPowerRatio(plr)
+    local ins = TrainService.getAliveInsuranceStatus()
+    local isDefcon1 = (type(ins) == "table" and ins.defcon == 1)
+
+    if myPP > 0 and enemyInvisPP >= (myPP * 5) then
+        return true, "SOUL_THREAT"
+    end
+    if pRatio ~= nil and pRatio >= 0.50 then
+        return true, "APEX"
+    end
+    if theirMaxHp <= 0 or myMaxHp <= 0 then
+        return true, "UNKNOWN_HP"
+    end
+    if theirMaxHp >= (myMaxHp * 0.50) then
+        return true, "APEX"
+    end
+    local canOneShot = (myFS >= (theirMaxHp * 3)) or (enemyInvisPP > 0 and myPP >= (enemyInvisPP * 111))
+    if isDefcon1 and (not canOneShot) then
+        return true, "DEFCON1_UNSAFE"
+    end
+    if not canOneShot then
+        return true, "APEX"
+    end
+    return false, "KILLABLE"
+end
+
+function TrainService.getNemesisGuardStatus()
+    local snap = type(tsState.lastNemesisSnapshot) == "table" and tsState.lastNemesisSnapshot or nil
+    return {
+        guardEnabled = Config.get("surv_nemesis_guard") ~= false,
+        autoBountyEnabled = Config.get("surv_nemesis_auto_bounty") == true,
+        onlineCount = snap and (tonumber(snap.onlineCount) or 0) or 0,
+        names = snap and snap.names or {},
+        lastAction = snap and tostring(snap.lastAction or "NONE") or "NONE",
+    }
+end
+
+tsState.stepNemesisGuard = function()
+    if Config.get("surv_nemesis_guard") == false then
+        tsState.lastNemesisSnapshot = { onlineCount = 0, names = {}, lastAction = "DISABLED" }
+        return false
+    end
+    if Config.get("rep_enabled") == true or State.isCounterAttacking == true or Movement.isInSafeZone() then
+        return false
+    end
+    if type(KillLogService.getOnlineNemeses) ~= "function" then
+        return false
+    end
+    local okList, list = pcall(KillLogService.getOnlineNemeses)
+    if (not okList) or type(list) ~= "table" or #list == 0 then
+        tsState.lastNemesisSnapshot = { onlineCount = 0, names = {}, lastAction = "CLEAR" }
+        return false
+    end
+    local names = {}
+    local dangerous = false
+    local badRow = nil
+    local riskTag = nil
+    for i, row in ipairs(list) do
+        if i <= 5 then
+            table.insert(names, tostring(row.name or (row.player and row.player.Name) or "?"))
+        end
+        if (not dangerous) and row.player then
+            local isBad, tag = TrainService.evaluateNemesisRisk(row.player)
+            if isBad then
+                dangerous = true
+                badRow = row
+                riskTag = tag
+            end
+        end
+    end
+    tsState.lastNemesisSnapshot = {
+        onlineCount = #list,
+        names = names,
+        lastAction = dangerous and ("EVADE_" .. tostring(riskTag)) or "KILLABLE_WATCH",
+    }
+    if not dangerous or not badRow then
+        return false
+    end
+    local now = os.clock()
+    if (now - (tsState.lastNemesisHopAt or 0)) < 5.0 then
+        return false
+    end
+    tsState.lastNemesisHopAt = now
+    if State.isDeltaKeyLocked() then
+        if not Movement.isAtSkyPerch(80) then
+            Movement.tpToSkyPerch({ emergency = true })
+        end
+        TrainService.setProxDodgeHold(10.0, string.format("Nemesis %s (%s) [Key-Lock Sky Hold]", tostring(badRow.name), tostring(riskTag)))
+        Watcher.recordAction("NEMESIS", string.format("APEX Nemesis %s (%s) detected -> Key-Lock Sky Hold", tostring(badRow.name), tostring(riskTag)))
+        State.setDoing("Nemesis Sky Hold (" .. tostring(badRow.name) .. ")", "Evade")
+        return true
+    else
+        Watcher.recordAction("NEMESIS", string.format("APEX Nemesis %s (%s, %dm lost) -> 0ms Server Hop", tostring(badRow.name), tostring(riskTag), math.floor(tonumber(badRow.aliveLostMin) or 0)))
+        local hopped = TrainService.triggerServerHop("Nemesis APEX (" .. tostring(badRow.name) .. ")", { isCrowdHop = false, fallbackMode = "Any Low-Pop" })
+        if hopped ~= true then
+            if not Movement.isAtSkyPerch(80) then
+                Movement.tpToSkyPerch({ emergency = true })
+            end
+            TrainService.setProxDodgeHold(6.0)
+        end
+        State.setDoing("Nemesis Hop (" .. tostring(badRow.name) .. ")", "Evade")
+        return true
+    end
 end
 
 local function checkProximityThreat()
@@ -41217,6 +41552,10 @@ function TrainService.stepSurvival()
         return true
     end
 
+    if not State.isQuestTalking and tsState.stepNemesisGuard() then
+        return true
+    end
+
     if checkProximityThreat() then
         return true
     end
@@ -41718,6 +42057,8 @@ function TrainService.destroy()
     tsState.unknownHopTimestamps = {}
     tsState.unknownHopCircuitUntil = 0
     tsState.brainSvc = nil
+    tsState.lastNemesisHopAt = 0
+    tsState.lastNemesisSnapshot = nil
     proxDodgeUntil = 0
     State.isProxDodgeActive = false
     proxWaitStartedAt = 0
@@ -47041,6 +47382,8 @@ local function buildPvpRepSubTab(ctx, box)
     Theme.addToggle(box, "rep_skip_friends", "Skip Friends", "Never attack players on your Roblox friends list")
     Theme.addToggle(box, "rep_skip_allies", "Skip Ally Squads", "Never attack Ally Squad members (Update 1.24)")
     Theme.addToggle(box, "rep_prioritize_revenge", "Prioritize Revenge", "Prefer KillLog Revenge / Squad Revenge targets first")
+    Theme.addToggle(box, "surv_nemesis_guard", "Nemesis 0ms APEX Guard", "Instant server hop if a dangerous past killer from KillLog enters the server")
+    Theme.addToggle(box, "surv_nemesis_auto_bounty", "Nemesis Auto-Bounty (Opt-In)", "Opportunistically hunt weaker past killers from KillLog (disabled during DEFCON 1; respects Good Rep guard)")
 
     local safeTog = Theme.addToggle(box, "rep_safe_only", "Anti-Reflect Safe Only", "Only engage players whose MaxHealth is safely below your FS/PP")
     local safeDep = hub:addDependencyBox(box)
@@ -60305,6 +60648,8 @@ function Watcher.dumpNow()
     local btLadder = nil
     local serverYieldMemory = nil
     local aliveInsurance = nil
+    local nemesisGuard = nil
+    local msJfPacing = nil
     local okTs, ts = pcall(require, "services/train_service")
     if okTs and type(ts) == "table" then
         if type(ts.getBtRetreatState) == "function" then
@@ -60329,6 +60674,18 @@ function Watcher.dumpNow()
             local okAi, aiRes = pcall(ts.getAliveInsuranceStatus)
             if okAi then
                 aliveInsurance = aiRes
+            end
+        end
+        if type(ts.getNemesisGuardStatus) == "function" then
+            local okNg, ngRes = pcall(ts.getNemesisGuardStatus)
+            if okNg then
+                nemesisGuard = ngRes
+            end
+        end
+        if type(ts.getConcurrentMsJfPacingInfo) == "function" then
+            local okMp, mpRes = pcall(ts.getConcurrentMsJfPacingInfo)
+            if okMp then
+                msJfPacing = mpRes
             end
         end
     end
@@ -60477,6 +60834,8 @@ function Watcher.dumpNow()
         btLadder = btLadder,
         serverYieldMemory = serverYieldMemory,
         aliveInsurance = aliveInsurance,
+        nemesisGuard = nemesisGuard,
+        msJfPacing = msJfPacing,
         rateHealth = Watcher.getRateHealth(),
         presenceAura = presenceAura,
         tokenRoi = tokenRoi,
