@@ -811,6 +811,23 @@ def build_spts_board_payload(
     ms_jf_pacing = s.get("ms_jf_pacing") if isinstance(s.get("ms_jf_pacing"), dict) else {}
     if ms_jf_pacing and str(ms_jf_pacing.get("mode") or "").strip():
         badges_lines.append(f"MS/JF Pace: `{str(ms_jf_pacing['mode']).strip()[:16]}`")
+    pvp_hunter = s.get("pvp_hunter") if isinstance(s.get("pvp_hunter"), dict) else {}
+    if pvp_hunter:
+        def _ph_int(key: str) -> int:
+            try:
+                return max(0, int(pvp_hunter.get(key) or 0))
+            except (TypeError, ValueError):
+                return 0
+
+        ph_1s = _ph_int("one_shot_kills")
+        ph_b = _ph_int("burst_kills")
+        ph_ab = _ph_int("aborted_tanks")
+        ph_gh = _ph_int("ghost_escapes")
+        ph_da = _ph_int("dodge_aborts")
+        ph_tc = _ph_int("tank_cache_count")
+        ph_tier = str(pvp_hunter.get("active_tier") or "IDLE").strip().upper()[:16] or "IDLE"
+        if ph_tier != "IDLE" or (ph_1s + ph_b + ph_ab + ph_gh + ph_da + ph_tc) > 0:
+            badges_lines.append(f"Assassin [{ph_tier}]: `1S:{ph_1s} B:{ph_b} Ab:{ph_ab} Gh:{ph_gh} TC:{ph_tc}`")
 
     milestones = s.get("milestones") if isinstance(s.get("milestones"), dict) else {}
     cal_now = float(now_ts if now_ts is not None else time.time())
@@ -980,6 +997,51 @@ def build_pvp_session_summary_payload(
         dur_int = 0
     dur_label = f"{dur_int}s" if dur_int < 60 else format_remaining_short(dur_int)
 
+    fields = [
+        {
+            "name": tr(mode, "Session Mode & Duration", "โหมดและระยะเวลา"),
+            "value": f"Mode: `{profile_label}`\nDuration: `{dur_label}`",
+            "inline": True,
+        },
+        {
+            "name": tr(mode, "Kills & Deaths", "คิลและจำนวนตาย"),
+            "value": (
+                f"Total PvP Kills: `{total_pvp_kills}` | Deaths: `{d_deaths}`\n"
+                f"Villains: `{d_villains}` | Heroes: `{d_heroes}` | Innocents: `{d_innocents}` | Counter: `{d_counter}`"
+            ),
+            "inline": True,
+        },
+        {
+            "name": tr(mode, "Rep Tier & Token Bonus Delta", "การเปลี่ยนแปลง Rep Tier และโบนัส Token"),
+            "value": (
+                f"Rep Tier: `T{before_tier} -> T{after_tier}` | "
+                f"Token Bonus: `+{before_bonus_pct}% -> +{after_bonus_pct}%`"
+            ),
+            "inline": False,
+        },
+    ]
+
+    b_ph = b.get("pvp_hunter") if isinstance(b.get("pvp_hunter"), dict) else {}
+    a_ph = a.get("pvp_hunter") if isinstance(a.get("pvp_hunter"), dict) else {}
+    if bool(b_ph) or bool(a_ph):
+        d_one_shot = max(0, _safe_i(a_ph, "one_shot_kills") - _safe_i(b_ph, "one_shot_kills"))
+        d_burst = max(0, _safe_i(a_ph, "burst_kills") - _safe_i(b_ph, "burst_kills"))
+        d_aborts = max(0, _safe_i(a_ph, "aborted_tanks") - _safe_i(b_ph, "aborted_tanks"))
+        d_ghosts = max(0, _safe_i(a_ph, "ghost_escapes") - _safe_i(b_ph, "ghost_escapes"))
+        d_dodge_aborts = max(0, _safe_i(a_ph, "dodge_aborts") - _safe_i(b_ph, "dodge_aborts"))
+        d_empty_hops = max(0, _safe_i(a_ph, "empty_hops") - _safe_i(b_ph, "empty_hops"))
+        tank_cache_now = max(0, _safe_i(a_ph, "tank_cache_count"))
+        fields.append(
+            {
+                "name": tr(mode, "Phantom Assassin Telemetry", "สถิติ Phantom Assassin"),
+                "value": (
+                    f"1-Shot: `{d_one_shot}` | Burst: `{d_burst}` | Tank Aborts: `{d_aborts}`\n"
+                    f"Ghost Escapes: `{d_ghosts}` | Dodge Aborts: `{d_dodge_aborts}` | Empty Hops: `{d_empty_hops}` | Tank Cache: `{tank_cache_now}`"
+                ),
+                "inline": False,
+            }
+        )
+
     embed = {
         "title": f"{UI_ICONS['swords']} {tr(mode, 'PVP SESSION SUMMARY', 'สรุปผลการออกล่า PvP')}",
         "description": tr(
@@ -988,29 +1050,7 @@ def build_pvp_session_summary_payload(
             f"จบโหมด `{profile_label}` แล้ว กดปุ่มด้านล่างเพื่อกลับไปโหมด Best AFK ทันที",
         ),
         "color": color,
-        "fields": [
-            {
-                "name": tr(mode, "Session Mode & Duration", "โหมดและระยะเวลา"),
-                "value": f"Mode: `{profile_label}`\nDuration: `{dur_label}`",
-                "inline": True,
-            },
-            {
-                "name": tr(mode, "Kills & Deaths", "คิลและจำนวนตาย"),
-                "value": (
-                    f"Total PvP Kills: `{total_pvp_kills}` | Deaths: `{d_deaths}`\n"
-                    f"Villains: `{d_villains}` | Heroes: `{d_heroes}` | Innocents: `{d_innocents}` | Counter: `{d_counter}`"
-                ),
-                "inline": True,
-            },
-            {
-                "name": tr(mode, "Rep Tier & Token Bonus Delta", "การเปลี่ยนแปลง Rep Tier และโบนัส Token"),
-                "value": (
-                    f"Rep Tier: `T{before_tier} -> T{after_tier}` | "
-                    f"Token Bonus: `+{before_bonus_pct}% -> +{after_bonus_pct}%`"
-                ),
-                "inline": False,
-            },
-        ],
+        "fields": fields,
         "footer": {"text": f"{GUILD_HUB_NAME} | SPTS PvP Session Card | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }

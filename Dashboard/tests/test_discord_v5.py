@@ -2251,6 +2251,177 @@ class TestDiscordV55ProactiveOps(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(sp_false["nemesis_guard"]["auto_bounty"])
         self.assertFalse(sp_false["ms_jf_pacing"]["smart_pacing"])
 
+    def test_v920_pvp_hunter_telemetry_parity_and_cards(self) -> None:
+        live_v920_diag = {
+            "version": "v9.2.0",
+            "rankName": "Grandmaster",
+            "timestamp": "2026-12-31 04:00:00",
+            "stats": {"TP": 3e28, "BT": 1.5e28, "VillainKilled": 10},
+            "rates": {"BT": 5e28},
+            "perf": {"fps": 60, "ramMB": 1020.0},
+            "perfStats": {"adaptiveFpsMode": "PVP_60"},
+            "repKills": 12,
+            "pvpHunter": {
+                "activeTier": "one_shot",
+                "lastTarget": "TargetPlayerX",
+                "oneShotKills": 7,
+                "burstKills": 2,
+                "abortedTanks": 1,
+                "ghostEscapes": 8,
+                "emptyHops": 4,
+                "dodgeAborts": 3,
+                "tankCacheCount": 3,
+            },
+            "rateHealth": {"status": "OK"},
+        }
+        with patch.object(
+            discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")
+        ), patch.object(discord_roblox, "_ensure_adb_connected"), patch.object(
+            discord_roblox, "read_adb_json_file", return_value=live_v920_diag
+        ):
+            sp = discord_roblox.get_live_spts_snapshot()
+
+        self.assertEqual(sp["rep_kills"], 12)
+        self.assertEqual(sp["adaptive_fps_mode"], "PVP_60")
+        self.assertEqual(
+            sp["pvp_hunter"],
+            {
+                "active_tier": "ONE_SHOT",
+                "last_target": "TargetPlayerX",
+                "one_shot_kills": 7,
+                "burst_kills": 2,
+                "aborted_tanks": 1,
+                "ghost_escapes": 8,
+                "empty_hops": 4,
+                "dodge_aborts": 3,
+                "tank_cache_count": 3,
+            },
+        )
+
+        snake_diag = copy.deepcopy(live_v920_diag)
+        del snake_diag["repKills"]
+        del snake_diag["pvpHunter"]
+        snake_diag["rep_kills"] = -5
+        snake_diag["pvp_hunter"] = {
+            "active_tier": "burst",
+            "last_target": "   ",
+            "one_shot_kills": -2,
+            "burst_kills": 5,
+            "aborted_tanks": 1,
+            "ghost_escapes": 2,
+            "empty_hops": 0,
+            "dodge_aborts": 1,
+            "tank_cache_count": 2,
+        }
+        with patch.object(
+            discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")
+        ), patch.object(discord_roblox, "_ensure_adb_connected"), patch.object(
+            discord_roblox, "read_adb_json_file", return_value=snake_diag
+        ):
+            sp_snake = discord_roblox.get_live_spts_snapshot()
+
+        self.assertEqual(sp_snake["rep_kills"], 0)
+        self.assertEqual(sp_snake["pvp_hunter"]["active_tier"], "BURST")
+        self.assertEqual(sp_snake["pvp_hunter"]["last_target"], "None")
+        self.assertEqual(sp_snake["pvp_hunter"]["one_shot_kills"], 0)
+        self.assertEqual(sp_snake["pvp_hunter"]["burst_kills"], 5)
+        self.assertEqual(sp_snake["pvp_hunter"]["tank_cache_count"], 2)
+
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(None, None)):
+            sp_offline = discord_roblox.get_live_spts_snapshot()
+        self.assertEqual(sp_offline["rep_kills"], 0)
+        self.assertEqual(sp_offline["pvp_hunter"], {})
+
+        with patch.object(
+            discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")
+        ), patch.object(discord_roblox, "_ensure_adb_connected"), patch.object(
+            discord_roblox, "read_adb_json_file", return_value=None
+        ):
+            sp_nodiag = discord_roblox.get_live_spts_snapshot()
+        self.assertEqual(sp_nodiag["rep_kills"], 0)
+        self.assertEqual(sp_nodiag["pvp_hunter"], {})
+
+        board_active = discord_templates.build_spts_board_payload(sp, "dual")
+        board_active_json = json.dumps(board_active, ensure_ascii=False)
+        self.assertIn("Assassin [ONE_SHOT]: `1S:7 B:2 Ab:1 Gh:8 TC:3`", board_active_json)
+        self.assertIn("FPS Gear: `PVP_60`", board_active_json)
+        self.assertIsNone(_DASH_RE.search(board_active_json))
+
+        sp_empty_ph = copy.deepcopy(sp)
+        sp_empty_ph["pvp_hunter"] = {}
+        board_empty_json = json.dumps(discord_templates.build_spts_board_payload(sp_empty_ph, "dual"), ensure_ascii=False)
+        self.assertNotIn("Assassin [", board_empty_json)
+
+        sp_idle_zero = copy.deepcopy(sp)
+        sp_idle_zero["pvp_hunter"] = {
+            "active_tier": "IDLE",
+            "last_target": "None",
+            "one_shot_kills": 0,
+            "burst_kills": 0,
+            "aborted_tanks": 0,
+            "ghost_escapes": 0,
+            "empty_hops": 0,
+            "dodge_aborts": 0,
+            "tank_cache_count": 0,
+        }
+        board_idle_json = json.dumps(discord_templates.build_spts_board_payload(sp_idle_zero, "dual"), ensure_ascii=False)
+        self.assertNotIn("Assassin [", board_idle_json)
+
+        before_snap = {
+            "villain_killed": 10,
+            "hero_killed": 1,
+            "innocent_killed": 0,
+            "counter_kills": 2,
+            "deaths": 1,
+            "rep_tier": 1,
+            "rep_bonus_pct": 10,
+            "pvp_hunter": {
+                "one_shot_kills": 2,
+                "burst_kills": 1,
+                "aborted_tanks": 1,
+                "ghost_escapes": 3,
+                "dodge_aborts": 1,
+                "empty_hops": 2,
+                "tank_cache_count": 1,
+            },
+        }
+        after_snap = {
+            "villain_killed": 15,
+            "hero_killed": 2,
+            "innocent_killed": 0,
+            "counter_kills": 4,
+            "deaths": 1,
+            "rep_tier": 2,
+            "rep_bonus_pct": 20,
+            "pvp_hunter": {
+                "one_shot_kills": 9,
+                "burst_kills": 4,
+                "aborted_tanks": 3,
+                "ghost_escapes": 11,
+                "dodge_aborts": 4,
+                "empty_hops": 6,
+                "tank_cache_count": 5,
+            },
+        }
+        pvp_card = discord_templates.build_pvp_session_summary_payload(
+            before_snap, after_snap, profile="hero_hunter", duration_sec=300.0, lang="dual"
+        )
+        pvp_fields = pvp_card["embeds"][0]["fields"]
+        self.assertEqual(len(pvp_fields), 4)
+        self.assertIn("Phantom Assassin Telemetry", pvp_fields[3]["name"])
+        self.assertEqual(
+            pvp_fields[3]["value"],
+            "1-Shot: `7` | Burst: `3` | Tank Aborts: `2`\nGhost Escapes: `8` | Dodge Aborts: `3` | Empty Hops: `4` | Tank Cache: `5`",
+        )
+        self.assertIsNone(_DASH_RE.search(json.dumps(pvp_card, ensure_ascii=False)))
+
+        before_no_ph = {k: v for k, v in before_snap.items() if k != "pvp_hunter"}
+        after_no_ph = {k: v for k, v in after_snap.items() if k != "pvp_hunter"}
+        legacy_card = discord_templates.build_pvp_session_summary_payload(
+            before_no_ph, after_no_ph, profile="hero_hunter", duration_sec=300.0, lang="dual"
+        )
+        self.assertEqual(len(legacy_card["embeds"][0]["fields"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

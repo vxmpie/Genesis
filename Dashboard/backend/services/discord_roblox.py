@@ -685,6 +685,8 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "nemesis_guard": {},
             "ms_jf_pacing": {},
             "counter_kills": 0,
+            "rep_kills": 0,
+            "pvp_hunter": {},
             "villain_killed": 0,
             "hero_killed": 0,
             "innocent_killed": 0,
@@ -757,6 +759,8 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "nemesis_guard": {},
             "ms_jf_pacing": {},
             "counter_kills": 0,
+            "rep_kills": 0,
+            "pvp_hunter": {},
             "villain_killed": 0,
             "hero_killed": 0,
             "innocent_killed": 0,
@@ -1051,6 +1055,74 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             ),
         }
 
+    ph_raw = _as_dict(diag.get("pvpHunter") if "pvpHunter" in diag else diag.get("pvp_hunter"))
+    pvp_hunter: dict = {}
+    if ph_raw:
+        pvp_hunter = {
+            "active_tier": (
+                str((ph_raw.get("activeTier") if "activeTier" in ph_raw else ph_raw.get("active_tier")) or "IDLE")
+                .strip()
+                .upper()[:16]
+                or "IDLE"
+            ),
+            "last_target": (
+                str((ph_raw.get("lastTarget") if "lastTarget" in ph_raw else ph_raw.get("last_target")) or "None")
+                .strip()[:40]
+                or "None"
+            ),
+            "one_shot_kills": max(
+                0,
+                _safe_int(
+                    ph_raw.get("oneShotKills") if "oneShotKills" in ph_raw else ph_raw.get("one_shot_kills"),
+                    0,
+                ),
+            ),
+            "burst_kills": max(
+                0,
+                _safe_int(
+                    ph_raw.get("burstKills") if "burstKills" in ph_raw else ph_raw.get("burst_kills"),
+                    0,
+                ),
+            ),
+            "aborted_tanks": max(
+                0,
+                _safe_int(
+                    ph_raw.get("abortedTanks") if "abortedTanks" in ph_raw else ph_raw.get("aborted_tanks"),
+                    0,
+                ),
+            ),
+            "ghost_escapes": max(
+                0,
+                _safe_int(
+                    ph_raw.get("ghostEscapes") if "ghostEscapes" in ph_raw else ph_raw.get("ghost_escapes"),
+                    0,
+                ),
+            ),
+            "empty_hops": max(
+                0,
+                _safe_int(
+                    ph_raw.get("emptyHops") if "emptyHops" in ph_raw else ph_raw.get("empty_hops"),
+                    0,
+                ),
+            ),
+            "dodge_aborts": max(
+                0,
+                _safe_int(
+                    ph_raw.get("dodgeAborts") if "dodgeAborts" in ph_raw else ph_raw.get("dodge_aborts"),
+                    0,
+                ),
+            ),
+            "tank_cache_count": max(
+                0,
+                _safe_int(
+                    ph_raw.get("tankCacheCount") if "tankCacheCount" in ph_raw else ph_raw.get("tank_cache_count"),
+                    0,
+                ),
+            ),
+        }
+
+    rep_kills = max(0, _safe_int(diag.get("repKills") if "repKills" in diag else diag.get("rep_kills"), 0))
+
     alive_raw = _as_dict(diag.get("aliveInsurance"))
     alive_insurance: dict = {}
     if alive_raw:
@@ -1165,6 +1237,8 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         "nemesis_guard": nemesis_guard,
         "ms_jf_pacing": ms_jf_pacing,
         "counter_kills": _safe_int(diag.get("counterKills"), 0),
+        "rep_kills": rep_kills,
+        "pvp_hunter": pvp_hunter,
         "villain_killed": _safe_int(
             stats.get("VillainKilled") if "VillainKilled" in stats else stats.get("villainKilled"), 0
         ),
