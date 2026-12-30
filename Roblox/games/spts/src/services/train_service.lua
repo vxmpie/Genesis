@@ -68,6 +68,10 @@ local badServerState = {
         sessionStartShards = 0,
         sessionStartKills = 0,
         sessionStartGrief = 0,
+        sessionStartDodges = 0,
+        combatActiveSec = 0,
+        trainActiveSec = 0,
+        lastModeTickAt = 0,
         lastFlushAt = 0,
     },
 }
@@ -2036,6 +2040,14 @@ function TrainService.resolveTargetStat()
                 elseif preTarget.kind == "extra" then
                     return nil, "quest_mob"
                 end
+            elseif preTarget.preResetSprint == true then
+                zonePushState.activeInfo = nil
+                tsState.breakpointSnipe = nil
+                if preTarget.statCode then
+                    return preTarget.statCode, "priority_sprint"
+                elseif preTarget.kind == "extra" then
+                    return nil, "quest_mob"
+                end
             elseif qType == "Daily"
                 and (tonumber(preTarget.resetSec) or math.huge) <= 1800
                 and (tonumber(preTarget.etaSec) or math.huge) <= 1800
@@ -2391,7 +2403,7 @@ end
 function TrainService.syncActiveTrainMetadata(primaryStat, dualStat)
     local _, reason = TrainService.resolveTargetStat()
     local longTermStat = nil
-    if reason == "priority_daily" or reason == "priority_weekly" then
+    if reason == "priority_daily" or reason == "priority_weekly" or reason == "priority_sprint" then
         local ltStat, isRealQuest = QuestService.getUnderlyingLongTermStat()
         if isRealQuest == true then
             longTermStat = ltStat
@@ -3491,8 +3503,21 @@ function badServerState.flushCurrentServerYield(opts)
         ym.sessionStartShards = tonumber(State.getStat("Shards")) or 0
         ym.sessionStartKills = tonumber(State.mobKills) or 0
         ym.sessionStartGrief = tonumber(State.griefDeaths) or 0
+        ym.sessionStartDodges = (tonumber(State.proxDodgeCount) or 0) + (tonumber(State.uiDodgeCount) or 0)
+        ym.combatActiveSec = 0
+        ym.trainActiveSec = 0
+        ym.lastModeTickAt = nowClock
         if not isDeparture then
             return false
+        end
+    end
+    local dtMode = math.clamp(nowClock - (ym.lastModeTickAt > 0 and ym.lastModeTickAt or nowClock), 0, 15)
+    ym.lastModeTickAt = nowClock
+    if dtMode > 0 then
+        if State.isCombatEngaged == true or State.activeMode == "Combat" or State.isDumbbellMobSync == true then
+            ym.combatActiveSec = (tonumber(ym.combatActiveSec) or 0) + dtMode
+        elseif State.activeTrainStat ~= nil or string.sub(tostring(State.activeMode or ""), 1, 5) == "Train" then
+            ym.trainActiveSec = (tonumber(ym.trainActiveSec) or 0) + dtMode
         end
     end
     local durationSec = math.max(0, nowClock - ym.sessionStartAt)
@@ -3512,18 +3537,31 @@ function badServerState.flushCurrentServerYield(opts)
     local curShards = tonumber(State.getStat("Shards")) or 0
     local curKills = tonumber(State.mobKills) or 0
     local curGrief = tonumber(State.griefDeaths) or 0
+    local curDodges = (tonumber(State.proxDodgeCount) or 0) + (tonumber(State.uiDodgeCount) or 0)
     local dShards = math.max(0, curShards - (tonumber(ym.sessionStartShards) or 0))
     local dKills = math.max(0, curKills - (tonumber(ym.sessionStartKills) or 0))
     local dGrief = math.max(0, curGrief - (tonumber(ym.sessionStartGrief) or 0))
+    local dDodges = math.max(0, curDodges - (tonumber(ym.sessionStartDodges) or 0))
     local hours = math.max(1 / 3600, durationSec / 3600)
     local shardsPerHr = math.floor((dShards / hours) * 10) / 10
     local killsPerHr = math.floor((dKills / hours) * 10) / 10
     local prev = ym.entries[jobId]
     local prevHops = (type(prev) == "table" and tonumber(prev.hopCount)) or 0
     local prevGrief = (type(prev) == "table" and tonumber(prev.griefCount)) or 0
+    local prevDodges = (type(prev) == "table" and tonumber(prev.dodgeCount)) or 0
+    local combatSec = math.floor(tonumber(ym.combatActiveSec) or 0)
+    local trainSec = math.floor(tonumber(ym.trainActiveSec) or 0)
+    local srvMode = (combatSec >= trainSec and combatSec >= 60) and "combat" or "train"
+    if (shardsPerHr > 0 or killsPerHr > 0) and combatSec == 0 and trainSec == 0 then
+        srvMode = "combat"
+    end
     local nowSec = os.time()
     ym.entries[jobId] = {
         jobId = jobId,
+        mode = srvMode,
+        combatActiveSec = combatSec,
+        trainActiveSec = trainSec,
+        dodgeCount = math.max(prevDodges, dDodges),
         shardsPerHr = shardsPerHr,
         killsPerHr = killsPerHr,
         durationSec = math.floor(durationSec),
@@ -3550,11 +3588,22 @@ function TrainService.computeServerCandidateScore(srv, yieldMemMap, nowSec)
         if type(m) == "table" and (tonumber(m.expiresAt) or 0) > nowTs then
             local griefCount = tonumber(m.griefCount) or 0
             local hopCount = tonumber(m.hopCount) or 0
+            local dodgeCount = tonumber(m.dodgeCount) or 0
             local durSec = tonumber(m.durationSec) or 0
             local shardsHr = tonumber(m.shardsPerHr) or 0
             local killsHr = tonumber(m.killsPerHr) or 0
+            local mMode = tostring(m.mode or "")
+            if mMode ~= "train" and mMode ~= "combat" then
+                mMode = (shardsHr > 0 or killsHr > 0) and "combat" or "legacy"
+            end
             if griefCount > 0 then
                 score = score + 500
+            elseif mMode == "train" then
+                if hopCount >= 2 or dodgeCount >= 2 then
+                    score = score + 350
+                elseif durSec >= 300 and dodgeCount == 0 then
+                    score = score - math.min(180, math.floor(durSec / 60) * 8)
+                end
             elseif hopCount >= 2 or (durSec >= 300 and shardsHr <= 0 and killsHr <= 0) then
                 score = score + 350
             elseif durSec >= 300 and (shardsHr > 0 or killsHr >= 1000) then
@@ -3576,10 +3625,23 @@ function TrainService.getServerYieldMemorySummary()
             trackedCount = trackedCount + 1
             local griefCount = tonumber(m.griefCount) or 0
             local hopCount = tonumber(m.hopCount) or 0
+            local dodgeCount = tonumber(m.dodgeCount) or 0
             local durSec = tonumber(m.durationSec) or 0
             local shardsHr = tonumber(m.shardsPerHr) or 0
             local killsHr = tonumber(m.killsPerHr) or 0
-            if griefCount > 0 or hopCount >= 2 or (durSec >= 300 and shardsHr <= 0 and killsHr <= 0) then
+            local mMode = tostring(m.mode or "")
+            if mMode ~= "train" and mMode ~= "combat" then
+                mMode = (shardsHr > 0 or killsHr > 0) and "combat" or "legacy"
+            end
+            if griefCount > 0 then
+                penalizedCount = penalizedCount + 1
+            elseif mMode == "train" then
+                if hopCount >= 2 or dodgeCount >= 2 then
+                    penalizedCount = penalizedCount + 1
+                elseif durSec >= 300 and dodgeCount == 0 then
+                    goodCount = goodCount + 1
+                end
+            elseif hopCount >= 2 or (durSec >= 300 and shardsHr <= 0 and killsHr <= 0) then
                 penalizedCount = penalizedCount + 1
             elseif durSec >= 300 and (shardsHr > 0 or killsHr >= 1000) then
                 goodCount = goodCount + 1
@@ -5644,7 +5706,7 @@ function TrainService.step()
     ensureDesiredLegWeight(stat)
 
     local longTermStat = nil
-    if reason == "priority_daily" or reason == "priority_weekly" then
+    if reason == "priority_daily" or reason == "priority_weekly" or reason == "priority_sprint" then
         local ltStat, isRealQuest = QuestService.getUnderlyingLongTermStat()
         if isRealQuest == true then
             longTermStat = ltStat
@@ -5745,6 +5807,10 @@ function TrainService.destroy()
     badServerState.yieldMem.sessionStartShards = 0
     badServerState.yieldMem.sessionStartKills = 0
     badServerState.yieldMem.sessionStartGrief = 0
+    badServerState.yieldMem.sessionStartDodges = 0
+    badServerState.yieldMem.combatActiveSec = 0
+    badServerState.yieldMem.trainActiveSec = 0
+    badServerState.yieldMem.lastModeTickAt = 0
     badServerState.yieldMem.lastFlushAt = 0
     tsState.unknownHopTimestamps = {}
     tsState.unknownHopCircuitUntil = 0

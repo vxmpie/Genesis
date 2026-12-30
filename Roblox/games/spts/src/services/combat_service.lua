@@ -1347,11 +1347,11 @@ function CombatService.getQuestMobZoneId()
                     for _, z in ipairs(zones) do
                         local zLower = string.lower(tostring(z.name or ""))
                         if (#zLower > 0) and (string.find(zLower, kLower, 1, true) or string.find(kLower, zLower, 1, true) or string.find(hLower, zLower, 1, true)) then
-                            return z.id
+                            return z.id, false
                         end
                     end
                     if #zones > 0 and (not isNonMobQuestText(combined)) and isMobQuestHintText(combined) then
-                        return zones[1].id
+                        return zones[1].id, false
                     end
                 end
             end
@@ -1369,11 +1369,11 @@ function CombatService.getQuestMobZoneId()
                 end
             end
             if bestSafeId then
-                return bestSafeId
+                return bestSafeId, true
             end
         end
     end
-    return nil
+    return nil, false
 end
 
 -- --- Skill Execution ---
@@ -1501,6 +1501,19 @@ function CombatService.isZoneSafe(zone)
         snap.safeCache[zone.id] = isSafe
     end
     return isSafe
+end
+
+function CombatService.hasAnySafeMobZone()
+    local zones = (v3State.tickSnapshot and v3State.tickSnapshot.zones) or Registry.getMonsterZones()
+    if type(zones) ~= "table" then
+        return false
+    end
+    for _, z in ipairs(zones) do
+        if type(z) == "table" and z.isEventZone ~= true and (tonumber(z.id) or 0) < 100 and CombatService.isZoneSafe(z) == true then
+            return true
+        end
+    end
+    return false
 end
 
 local function isLocalInvisible()
@@ -2201,11 +2214,13 @@ function CombatService.selectTargetZone(readOnly)
         and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
         and Config.get("cb_quest_override") == true
     then
-        local qZoneId = CombatService.getQuestMobZoneId()
+        local qZoneId, isPeriodicMob = CombatService.getQuestMobZoneId()
         if qZoneId then
             local qz = findZoneById(zones, qZoneId)
             if qz and CombatService.isZoneSafe(qz) then
-                return qz, "quest"
+                if not (isPeriodicMob == true and Config.get("cb_zone_mode") == "Shard Blitz (All Safe)") then
+                    return qz, "quest"
+                end
             end
         end
     end

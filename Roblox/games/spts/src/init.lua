@@ -83,6 +83,7 @@ end)
 TrainService.ensureWarnWatcher()
 TrainService.setFarmZoneSidestepHandler(CombatService.sidestepCurrentZone)
 TrainService.setZonePushProvider(CombatService.getNextLockedZoneInfo)
+QuestService.setMobFarmableChecker(CombatService.hasAnySafeMobZone)
 Watcher.setRecoveryHandlers({
     onSoftHeal = function()
         if not State.acquireActionLock("soft_heal", 4.0) then

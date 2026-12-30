@@ -48,7 +48,11 @@ local specialClaimBackoffUntil = {}
 local lastStarterPackDismissAt = 0
 local lastTokenGiftClaimAt = 0
 local lastLegacyTrophyAt = 0
-local prioritizedCache = { at = 0, key = "", result = nil, promotedDailyKey = nil }
+local prioritizedCache = { at = 0, key = "", result = nil, promotedDailyKey = nil, mobFarmableChecker = nil }
+
+function QuestService.setMobFarmableChecker(fn)
+    prioritizedCache.mobFarmableChecker = type(fn) == "function" and fn or nil
+end
 local lastPromotedDailyKey = nil
 local lastStickyPeriodic = { key = nil, questType = nil, at = 0, cacheKeyBase = "" }
 local sprintState = {
@@ -1102,11 +1106,31 @@ local function collectPeriodicTargets(questType, dataKey)
                 if allowMob and req > 0 then
                     local met = prog >= req
                     local remaining = math.max(0, req - prog)
-                    local estSec = remaining * 2.5
+                    local rollingKills = tonumber(State.getRollingRatePerSec("Kills", false)) or 0
+                    if rollingKills ~= rollingKills or rollingKills == math.huge or rollingKills < 0 then
+                        rollingKills = 0
+                    end
+                    local killRate = (rollingKills > 0.1) and rollingKills or 0.75
+                    local rateSrc = (rollingKills > 0.1) and "rolling_kills" or "mob_est"
+                    local estSec = (remaining <= 0) and 0 or (remaining / killRate)
+                    local etaCapFeasible = (not etaFilter) or (maxEtaMin <= 0) or (estSec <= (maxEtaMin * 60))
+                    local resetFeasible = (not resetGateEnabled) or (estSec <= (resetSec * 0.92))
+                    local mobFarmable = true
+                    if type(prioritizedCache.mobFarmableChecker) == "function" then
+                        local okMf, resMf = pcall(prioritizedCache.mobFarmableChecker)
+                        mobFarmable = (not okMf) or (resMf == true)
+                    end
+                    local feasible = etaCapFeasible and resetFeasible and mobFarmable
+                    local skipReason = (not mobFarmable) and "no_safe_zone"
+                        or ((not resetFeasible) and "reset_deadline"
+                        or ((not etaCapFeasible) and "eta_cap" or nil))
+                    local rewardTokens = extractPeriodicRewardTokens(info, dataKey, keyStr, questType)
+                    local evTokensPerHr = (estSec < math.huge) and (rewardTokens / math.max(estSec / 3600, 0.05)) or 0
                     local pct = math.clamp((prog / req) * 100, 0, 100)
                     table.insert(out, {
                         questType = questType,
                         kind = "extra",
+                        isPeriodicMob = true,
                         questKey = keyStr,
                         name = string.format("%s (%s)", questType, keyStr),
                         statCode = nil,
@@ -1115,10 +1139,14 @@ local function collectPeriodicTargets(questType, dataKey)
                         remaining = remaining,
                         etaSec = estSec,
                         resetSec = resetSec,
+                        rewardTokens = rewardTokens,
+                        evTokensPerHr = evTokensPerHr,
+                        skipReason = skipReason,
                         met = met,
-                        eligible = not met,
-                        infeasible = false,
-                        rateSource = "mob_est",
+                        eligible = (not met) and feasible,
+                        infeasible = (not met) and (not feasible),
+                        capMin = maxEtaMin,
+                        rateSource = rateSrc,
                         readinessPct = pct,
                     })
                 elseif (not allowMob) and req > 0 and prog < req then
@@ -1873,6 +1901,19 @@ function QuestService.getActiveTrainingEta(activeStat)
     end
     local statCode = target.statCode
     if not statCode then
+        local etaSec = nil
+        local etaShortText = "Mob Kills"
+        local etaText = "Mob Kills"
+        local rawEta = tonumber(target.etaSec)
+        if target.kind == "alive" and target.etaSec then
+            etaSec = target.etaSec
+            etaShortText = State.formatDuration(target.etaSec)
+            etaText = "Alive " .. State.formatDuration(target.etaSec)
+        elseif target.kind == "extra" and rawEta and rawEta == rawEta and rawEta < math.huge and rawEta > 0 then
+            etaSec = rawEta
+            etaShortText = State.formatDuration(target.etaSec)
+            etaText = State.formatDuration(target.etaSec) .. " (Mobs)"
+        end
         return {
             stat = nil,
             questType = target.questType,
@@ -1881,9 +1922,9 @@ function QuestService.getActiveTrainingEta(activeStat)
             req = target.req or 0,
             remaining = target.remaining or 0,
             ratePerSec = 0,
-            etaSec = (target.kind == "alive") and target.etaSec or nil,
-            etaShortText = (target.kind == "alive" and target.etaSec) and State.formatDuration(target.etaSec) or "Mob Kills",
-            etaText = (target.kind == "alive" and target.etaSec) and ("Alive " .. State.formatDuration(target.etaSec)) or "Mob Kills",
+            etaSec = etaSec,
+            etaShortText = etaShortText,
+            etaText = etaText,
             metadataLoading = false,
         }
     end

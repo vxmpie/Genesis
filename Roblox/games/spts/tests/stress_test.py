@@ -11563,6 +11563,149 @@ def test_v8_9_0_contracts() -> None:
     )
 
 
+def test_v9_0_phase1_contracts() -> None:
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    autobest_src = (SPTS_SRC / "services" / "auto_best.lua").read_text(encoding="utf-8")
+
+    # 1. QuestService: MK EV, gates, mobFarmableChecker hook, zero circular require, real MK ETA
+    mk_branch = quest_src.split("elseif isMobQuest then", 1)[1].split("elseif statCode then", 1)[0]
+    eta_fn = quest_src.split("function QuestService.getActiveTrainingEta(", 1)[1].split("-- --- Special NPC Interaction ---", 1)[0]
+    check(
+        "v9.0.P1.QuestServiceMkEvAndSafetyHook",
+        'require("services/combat_service")' not in quest_src
+        and "function QuestService.setMobFarmableChecker(fn)" in quest_src
+        and "prioritizedCache.mobFarmableChecker" in quest_src
+        and "isPeriodicMob = true" in mk_branch
+        and "rewardTokens = rewardTokens" in mk_branch
+        and "evTokensPerHr = evTokensPerHr" in mk_branch
+        and "extractPeriodicRewardTokens(info, dataKey, keyStr, questType)" in mk_branch
+        and 'State.getRollingRatePerSec("Kills", false)' in mk_branch
+        and 'skipReason = skipReason' in mk_branch
+        and '"no_safe_zone"' in mk_branch
+        and '"reset_deadline"' in mk_branch
+        and '"eta_cap"' in mk_branch
+        and "eligible = (not met) and feasible" in mk_branch
+        and "infeasible = (not met) and (not feasible)" in mk_branch
+        and 'State.formatDuration(target.etaSec) .. " (Mobs)"' in eta_fn,
+        "quest_service.lua missing MK EV/gate calculation, mobFarmableChecker hook, or MK ETA formatting",
+    )
+
+    # 2. CombatService: hasAnySafeMobZone, 2-value getQuestMobZoneId, Shard Blitz fallthrough
+    qmob_fn = combat_src.split("function CombatService.getQuestMobZoneId()", 1)[1].split("-- --- Skill Execution ---", 1)[0]
+    sel_fn = combat_src.split("function CombatService.selectTargetZone(", 1)[1].split('if Config.get("cb_hunt_index_enabled") == true then', 1)[0]
+    check(
+        "v9.0.P1.CombatServiceMkShardBlitz",
+        "function CombatService.hasAnySafeMobZone()" in combat_src
+        and "return z.id, false" in qmob_fn
+        and "return zones[1].id, false" in qmob_fn
+        and "return bestSafeId, true" in qmob_fn
+        and "return nil, false" in qmob_fn
+        and "local qZoneId, isPeriodicMob = CombatService.getQuestMobZoneId()" in sel_fn
+        and 'if not (isPeriodicMob == true and Config.get("cb_zone_mode") == "Shard Blitz (All Safe)") then' in sel_fn,
+        "combat_service.lua missing hasAnySafeMobZone, 2-value getQuestMobZoneId, or Shard Blitz fallthrough",
+    )
+
+    # 3. Bootstrap wiring in init.lua
+    check(
+        "v9.0.P1.InitWiresMobFarmableChecker",
+        "QuestService.setMobFarmableChecker(CombatService.hasAnySafeMobZone)" in init_src,
+        "init.lua missing QuestService.setMobFarmableChecker(CombatService.hasAnySafeMobZone)",
+    )
+
+    # 4. TrainService: preResetSprint preemption + mode-aware yield memory
+    resolve_fn = train_src.split("function TrainService.resolveTargetStat()", 1)[1].split("local function evaluateCliffBreakpointSnipe()", 1)[0]
+    flush_fn = train_src.split("function badServerState.flushCurrentServerYield(", 1)[1].split("function TrainService.computeServerCandidateScore(", 1)[0]
+    score_fn = train_src.split("function TrainService.computeServerCandidateScore(", 1)[1].split("function TrainService.getServerYieldMemorySummary()", 1)[0]
+    sum_fn = train_src.split("function TrainService.getServerYieldMemorySummary()", 1)[1].split("local function readSavedPrivateServer()", 1)[0]
+    destroy_fn = train_src.split("function TrainService.destroy()", 1)[1]
+
+    idx_sprint = resolve_fn.find("elseif preTarget.preResetSprint == true then")
+    idx_daily = resolve_fn.find('elseif qType == "Daily"')
+    idx_accum = flush_fn.find("ym.combatActiveSec = (tonumber(ym.combatActiveSec) or 0) + dtMode")
+    idx_early = flush_fn.find("if durationSec < 120 then")
+
+    def sim_v9_score(srv: dict, ym_map: dict, now_sec: int) -> float:
+        playing = float(srv.get("playing", 0))
+        raw_ping = float(srv.get("ping", 600))
+        score = (playing * 100.0) + (min(raw_ping, 600.0) * 0.5) + (400.0 if raw_ping > 250.0 else 0.0)
+        m = ym_map.get(srv.get("id"))
+        if isinstance(m, dict) and float(m.get("expiresAt", 0)) > now_sec:
+            grief = float(m.get("griefCount", 0))
+            hops = float(m.get("hopCount", 0))
+            dodges = float(m.get("dodgeCount", 0))
+            dur = float(m.get("durationSec", 0))
+            shards = float(m.get("shardsPerHr", 0))
+            kills = float(m.get("killsPerHr", 0))
+            mode = str(m.get("mode", ""))
+            if mode not in ("train", "combat"):
+                mode = "combat" if (shards > 0 or kills > 0) else "legacy"
+            if grief > 0:
+                score += 500.0
+            elif mode == "train":
+                if hops >= 2 or dodges >= 2:
+                    score += 350.0
+                elif dur >= 300 and dodges == 0:
+                    score -= min(180.0, (int(dur) // 60) * 8.0)
+            elif hops >= 2 or (dur >= 300 and shards <= 0 and kills <= 0):
+                score += 350.0
+            elif dur >= 300 and (shards > 0 or kills >= 1000):
+                score -= min(220.0, (int(dur) // 60) * 10.0)
+        return score
+
+    now_ts = 1_700_000_000
+    ym_v9 = {
+        "train_clean": {"expiresAt": now_ts + 86400, "mode": "train", "durationSec": 600, "shardsPerHr": 0, "killsPerHr": 0, "griefCount": 0, "dodgeCount": 0, "hopCount": 0},
+        "train_dodged": {"expiresAt": now_ts + 86400, "mode": "train", "durationSec": 600, "shardsPerHr": 0, "killsPerHr": 0, "griefCount": 0, "dodgeCount": 2, "hopCount": 0},
+        "legacy_clean": {"expiresAt": now_ts + 86400, "durationSec": 900, "shardsPerHr": 4000, "killsPerHr": 1500, "griefCount": 0, "hopCount": 0},
+        "legacy_stag": {"expiresAt": now_ts + 86400, "durationSec": 400, "shardsPerHr": 0, "killsPerHr": 0, "griefCount": 0, "hopCount": 0},
+    }
+    sc_train_clean = sim_v9_score({"id": "train_clean", "playing": 5, "ping": 80}, ym_v9, now_ts)
+    sc_unverified = sim_v9_score({"id": "fresh", "playing": 5, "ping": 80}, ym_v9, now_ts)
+    sc_train_dodged = sim_v9_score({"id": "train_dodged", "playing": 5, "ping": 80}, ym_v9, now_ts)
+    sc_legacy_clean = sim_v9_score({"id": "legacy_clean", "playing": 5, "ping": 80}, ym_v9, now_ts)
+    sc_legacy_stag = sim_v9_score({"id": "legacy_stag", "playing": 5, "ping": 80}, ym_v9, now_ts)
+
+    check(
+        "v9.0.P1.TrainServiceSprintAndYieldMemory",
+        0 < idx_sprint < idx_daily
+        and '"priority_sprint"' in resolve_fn
+        and train_src.count('reason == "priority_daily" or reason == "priority_weekly" or reason == "priority_sprint"') >= 2
+        and "sessionStartDodges = 0," in train_src
+        and "combatActiveSec = 0," in train_src
+        and "trainActiveSec = 0," in train_src
+        and "lastModeTickAt = 0," in train_src
+        and 0 < idx_accum < idx_early
+        and "mode = srvMode," in flush_fn
+        and "combatActiveSec = combatSec," in flush_fn
+        and "trainActiveSec = trainSec," in flush_fn
+        and "dodgeCount = math.max(prevDodges, dDodges)," in flush_fn
+        and 'elseif mMode == "train" then' in score_fn
+        and 'elseif mMode == "train" then' in sum_fn
+        and "badServerState.yieldMem.sessionStartDodges = 0" in destroy_fn
+        and "badServerState.yieldMem.combatActiveSec = 0" in destroy_fn
+        and "badServerState.yieldMem.trainActiveSec = 0" in destroy_fn
+        and "badServerState.yieldMem.lastModeTickAt = 0" in destroy_fn
+        and sc_train_clean == 460.0
+        and sc_unverified == 540.0
+        and sc_train_dodged == 890.0
+        and sc_legacy_clean == 390.0
+        and sc_legacy_stag == 890.0
+        and sc_train_clean < sc_unverified < sc_train_dodged,
+        "train_service.lua missing preResetSprint preemption or mode-aware yield memory contract",
+    )
+
+    # 5. AutoBest default q_auto_periodic_mob = true
+    base_patch_fn = autobest_src.split("local function buildOptimalBasePatch(", 1)[1].split("local function syncHubControls(", 1)[0]
+    check(
+        "v9.0.P1.AutoBestPeriodicMobDefault",
+        "q_auto_periodic_mob = true," in base_patch_fn,
+        "auto_best.lua missing q_auto_periodic_mob = true in buildOptimalBasePatch",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v8.9.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -11691,6 +11834,7 @@ def main() -> int:
     test_v8_7_3_remote_audit_contracts()
     test_v8_8_0_contracts()
     test_v8_9_0_contracts()
+    test_v9_0_phase1_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

@@ -89,6 +89,7 @@ local function buildOptimalBasePatch(isPrivate)
         q_periodic_eta_filter = false,
         q_periodic_reset_gate = true,
         q_periodic_ev_routing = true,
+        q_auto_periodic_mob = true,
         rep_hero_opportunist = true,
         rep_hero_opp_wait_alive_rank = true,
         event_auto_accept_enabled = true,
