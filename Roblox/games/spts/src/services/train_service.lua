@@ -2172,7 +2172,8 @@ function TrainService.resolveTargetStat()
             else
                 local refreshedPw = getPwEta(active.stat, targetReq)
                 local origCap = tonumber(active.origCap) or 1200
-                if refreshedPw <= (origCap * 1.25) and isStatAreaUnlocked(active.stat) then
+                local superAllowed = (active.isSuperDomino ~= true) or (Config.get("brain_super_domino_enabled") ~= false)
+                if superAllowed and refreshedPw <= (origCap * 1.25) and isStatAreaUnlocked(active.stat) then
                     active.etaSec = refreshedPw
                     active.pct = (targetReq > 0) and math.clamp((cur / targetReq) * 100, 0, 100) or (tonumber(active.pct) or 0)
                     zonePushState.activeInfo = {
@@ -2187,6 +2188,7 @@ function TrainService.resolveTargetStat()
                         rationale = active.rationale,
                         dominoSavedSec = active.dominoSavedSec,
                         overlapCount = active.overlapCount,
+                        isSuperDomino = active.isSuperDomino == true,
                     }
                     recordBrain(
                         "SNIPE",
@@ -2259,6 +2261,7 @@ function TrainService.resolveTargetStat()
                 dominoSavedSec = best.dominoSavedSec,
                 overlapCount = best.overlapCount,
                 rationale = best.rationale,
+                isSuperDomino = best.isSuperDomino == true,
             }
             recordBrain(
                 "SNIPE",

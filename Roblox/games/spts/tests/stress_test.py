@@ -12685,6 +12685,285 @@ def test_v9_1_phase1_contracts() -> None:
     )
 
 
+def test_v9_1_phase2_contracts() -> None:
+    brain_path = SPTS_SRC / "services" / "brain_service.lua"
+    train_path = SPTS_SRC / "services" / "train_service.lua"
+    brain_src = brain_path.read_text(encoding="utf-8")
+    train_src = train_path.read_text(encoding="utf-8")
+
+    dom_fn = brain_src.split("function BrainService.evaluateDominoSnipe(", 1)[1].split(
+        "function BrainService.evaluateQuestLoanUpgrade(", 1
+    )[0]
+    rec_fn = brain_src.split("function BrainService.recordDecision(", 1)[1].split(
+        "function BrainService.getDecisionSummary()", 1
+    )[0]
+    sum_fn = brain_src.split("function BrainService.getDecisionSummary()", 1)[1].split(
+        "function BrainService.destroy()", 1
+    )[0]
+    des_fn = brain_src.split("function BrainService.destroy()", 1)[1]
+    snipe_fn = train_src.split("local function evaluateCliffBreakpointSnipe()", 1)[1].split(
+        'if (mode ~= "Quest Priority Auto"', 1
+    )[0]
+
+    def sim_domino_v91(
+        candidates: list[dict],
+        daily_targets: list[dict],
+        weekly_targets: list[dict],
+        cfg_super_enabled: bool = True,
+        bypass_config: bool = False,
+        min_other_override: float | None = None,
+    ) -> dict | None:
+        super_enabled = cfg_super_enabled or bypass_config
+        best = None
+        for bp in candidates:
+            stat = bp["stat"]
+            label = bp.get("label", f"{stat} Next Tier")
+            req = float(bp["req"])
+            cur = float(bp["current"])
+            jm = float(bp["jumpMult"])
+            pct = float(bp["progressPct"])
+            invest = float(bp["investSec"])
+            cur_rate = float(bp["curRate"])
+            if req <= cur or jm < 2:
+                continue
+            max_horizon = 28800.0 if (super_enabled and jm >= 50) else 14400.0
+            if invest <= 0 or invest > max_horizon:
+                continue
+            min_other = float(min_other_override) if min_other_override is not None else float("inf")
+            if min_other_override is None:
+                for q in daily_targets + weekly_targets:
+                    if (
+                        q.get("kind") == "stat"
+                        and not q.get("met")
+                        and q.get("eligible") is True
+                        and q.get("statCode") is not None
+                        and q.get("statCode") != stat
+                    ):
+                        q_eta = q.get("etaSec")
+                        if isinstance(q_eta, (int, float)) and 0 < q_eta < min_other:
+                            min_other = float(q_eta)
+            need_delta = max(0.0, req - cur)
+            domino_saved = 0.0
+            overlap_count = 0
+            for q in daily_targets + weekly_targets:
+                if q.get("kind") == "stat" and q.get("statCode") == stat and not q.get("met") and float(q.get("remaining", 0)) > 0:
+                    rem = float(q["remaining"])
+                    r_sec = float(q.get("resetSec", float("inf")))
+                    if cur_rate > 0:
+                        q_before = rem / cur_rate
+                        q_after = rem / (cur_rate * jm)
+                        if (invest + q_after) <= (r_sec * 0.92):
+                            domino_saved = min(48 * 3600.0, domino_saved + min(24 * 3600.0, max(0.0, q_before - q_after)))
+                    if rem <= (need_delta * 1.15) and invest <= (r_sec * 0.92):
+                        overlap_count += 1
+            synergy = 1.0 + (min(0.40, overlap_count * 0.15) if overlap_count > 0 else 0.0)
+            is_quick = (jm >= 2 and invest <= 1200 and pct >= 75)
+            is_mega = (jm >= 20 and invest <= 14400 and pct >= 20)
+            is_domino = (jm >= 5 and invest <= 10800 and domino_saved >= (invest * 1.25))
+            courtesy_blocked = (min_other <= 3600.0)
+            is_super = super_enabled and (not courtesy_blocked) and (jm >= 50) and (invest <= 28800.0) and (domino_saved >= (invest * 3.0))
+            if is_quick or is_mega or is_domino or is_super:
+                score = ((jm + (domino_saved / 1800.0)) * synergy) / max(invest / 60.0, 1.0)
+                orig_cap = 28800 if is_super else (14400 if is_mega else (10800 if is_domino else 1200))
+                prefix = "Super-Domino" if (is_super and not is_quick and not is_mega and not is_domino) else "Snipe"
+                rationale = f"{prefix} {stat} {label} (x{int(jm)}): {int(invest)}s invest"
+                cand = {
+                    "stat": stat,
+                    "origCap": orig_cap,
+                    "dominoSavedSec": domino_saved,
+                    "score": score,
+                    "rationale": rationale,
+                    "isSuperDomino": bool(is_super),
+                }
+                if best is None or cand["score"] > best["score"]:
+                    best = cand
+        return best
+
+    pp_cliff_6h = {
+        "stat": "PP",
+        "label": "Crescent Moon",
+        "req": 1000000,
+        "current": 8000,
+        "jumpMult": 80,
+        "progressPct": 0.8,
+        "investSec": 21600,
+        "curRate": 10.0,
+    }
+    pp_weekly_24h_save = {
+        "kind": "stat",
+        "statCode": "PP",
+        "met": False,
+        "eligible": True,
+        "remaining": 874936.71,
+        "etaSec": 87493.67,
+        "resetSec": 259200,
+        "rewardTokens": 10000,
+    }
+
+    # 1. Super-Domino approves 6h x80 cliff with >=3x savings and no other quick quest
+    res_approve = sim_domino_v91(
+        [pp_cliff_6h],
+        [{"kind": "stat", "statCode": "BT", "met": False, "eligible": True, "etaSec": 7200, "remaining": 50000}],
+        [pp_weekly_24h_save],
+    )
+    check(
+        "v9.1.P2.SuperDominoApproves6hX80Cliff",
+        'local superDominoEnabled = (Config.get("brain_super_domino_enabled") ~= false) or (o.bypassConfig == true)' in dom_fn
+        and '.. "|" .. (superDominoEnabled and "1" or "0")' in dom_fn
+        and "local maxHorizonSec = (superDominoEnabled and jm >= 50) and 28800 or 14400" in dom_fn
+        and "if isFinitePositive(investSec) and investSec <= maxHorizonSec then" in dom_fn
+        and "local origCap = isSuperDomino and 28800 or (isMegaCliff and 14400 or (isDominoWin and 10800 or 1200))" in dom_fn
+        and '"Super-Domino %s %s (x%s): %s invest"' in dom_fn
+        and "isSuperDomino = isSuperDomino == true," in dom_fn
+        and "superDomino = false," in brain_src
+        and "superDomino = (m.isSuperDomino == true or m.superDomino == true)," in rec_fn
+        and "superDomino = (d.superDomino == true)," in sum_fn
+        and "superDomino = false," in des_fn
+        and res_approve is not None
+        and res_approve["isSuperDomino"] is True
+        and res_approve["origCap"] == 28800
+        and "Super-Domino" in res_approve["rationale"],
+        f"res_approve={res_approve}",
+    )
+
+    # 2. Sub-1h Quest Courtesy Gate blocks Super-Domino when another stat has eligible unfinished quest <=1h
+    res_blocked_40m = sim_domino_v91(
+        [pp_cliff_6h],
+        [{"kind": "stat", "statCode": "BT", "met": False, "eligible": True, "etaSec": 2400, "remaining": 24000}],
+        [pp_weekly_24h_save],
+    )
+    res_blocked_1h = sim_domino_v91(
+        [pp_cliff_6h],
+        [{"kind": "stat", "statCode": "FS", "met": False, "eligible": True, "etaSec": 3600, "remaining": 36000}],
+        [pp_weekly_24h_save],
+    )
+    res_blocked_override = sim_domino_v91(
+        [pp_cliff_6h],
+        [],
+        [pp_weekly_24h_save],
+        min_other_override=1800,
+    )
+    check(
+        "v9.1.P2.Sub1hQuestCourtesyGateBlocks",
+        "local minOtherQuestEtaSec = tonumber(o.minOtherQuestEtaSec) or math.huge" in dom_fn
+        and "and q.statCode ~= stat" in dom_fn
+        and "and q.eligible == true" in dom_fn
+        and "local courtesyBlocked = (minOtherQuestEtaSec <= 3600)" in dom_fn
+        and "(not courtesyBlocked)" in dom_fn
+        and res_blocked_40m is None
+        and res_blocked_1h is None
+        and res_blocked_override is None,
+        f"40m={res_blocked_40m}, 1h={res_blocked_1h}, ovr={res_blocked_override}",
+    )
+
+    # 3. Sub-1h Courtesy Gate ignores same-stat, ineligible, or already-met quests
+    res_same_stat = sim_domino_v91(
+        [pp_cliff_6h],
+        [{"kind": "stat", "statCode": "PP", "met": False, "eligible": True, "etaSec": 1800, "remaining": 18000, "resetSec": 43200}],
+        [pp_weekly_24h_save],
+    )
+    res_ineligible = sim_domino_v91(
+        [pp_cliff_6h],
+        [{"kind": "stat", "statCode": "BT", "met": False, "eligible": False, "etaSec": 1800, "remaining": 18000}],
+        [pp_weekly_24h_save],
+    )
+    res_already_met = sim_domino_v91(
+        [pp_cliff_6h],
+        [{"kind": "stat", "statCode": "BT", "met": True, "eligible": True, "etaSec": 600, "remaining": 0}],
+        [pp_weekly_24h_save],
+    )
+    check(
+        "v9.1.P2.CourtesyGateIgnoresSameStatOrIneligible",
+        res_same_stat is not None and res_same_stat["isSuperDomino"] is True
+        and res_ineligible is not None and res_ineligible["isSuperDomino"] is True
+        and res_already_met is not None and res_already_met["isSuperDomino"] is True,
+        f"same={res_same_stat}, inelig={res_ineligible}, met={res_already_met}",
+    )
+
+    # 4. Hard 8h cap, 3x savings guard, and 4h cap preserved for jumpMult < 50
+    res_over_8h = sim_domino_v91(
+        [{**pp_cliff_6h, "investSec": 32400}],
+        [],
+        [pp_weekly_24h_save],
+    )
+    res_low_savings = sim_domino_v91(
+        [pp_cliff_6h],
+        [],
+        [{**pp_weekly_24h_save, "remaining": 364556.96}],
+    )
+    res_jm40_5h = sim_domino_v91(
+        [{**pp_cliff_6h, "jumpMult": 40, "investSec": 18000}],
+        [],
+        [pp_weekly_24h_save],
+    )
+    res_jm40_3h_ok = sim_domino_v91(
+        [{**pp_cliff_6h, "jumpMult": 40, "investSec": 10800}],
+        [],
+        [pp_weekly_24h_save],
+    )
+    check(
+        "v9.1.P2.Hard8hCapAnd3xSavingsGuard",
+        "(jm >= 50)" in dom_fn
+        and "(investSec <= 28800)" in dom_fn
+        and "(dominoSavedSec >= (investSec * 3.0))" in dom_fn
+        and res_over_8h is None
+        and res_low_savings is None
+        and res_jm40_5h is None
+        and res_jm40_3h_ok is not None
+        and res_jm40_3h_ok["isSuperDomino"] is False
+        and res_jm40_3h_ok["origCap"] == 10800,
+        f"9h={res_over_8h}, lowSav={res_low_savings}, jm40_5h={res_jm40_5h}, jm40_3h={res_jm40_3h_ok}",
+    )
+
+    # 5. Config kill-switch in brain_service and immediate hold drop in train_service
+    res_kill_off = sim_domino_v91(
+        [pp_cliff_6h],
+        [],
+        [pp_weekly_24h_save],
+        cfg_super_enabled=False,
+        bypass_config=False,
+    )
+    res_kill_bypass = sim_domino_v91(
+        [pp_cliff_6h],
+        [],
+        [pp_weekly_24h_save],
+        cfg_super_enabled=False,
+        bypass_config=True,
+    )
+    check(
+        "v9.1.P2.ConfigKillSwitchAndTrainHoldGuard",
+        res_kill_off is None
+        and res_kill_bypass is not None and res_kill_bypass["isSuperDomino"] is True
+        and 'local superAllowed = (active.isSuperDomino ~= true) or (Config.get("brain_super_domino_enabled") ~= false)' in snipe_fn
+        and "if superAllowed and refreshedPw <= (origCap * 1.25) and isStatAreaUnlocked(active.stat) then" in snipe_fn
+        and "isSuperDomino = active.isSuperDomino == true," in snipe_fn
+        and "isSuperDomino = best.isSuperDomino == true," in snipe_fn,
+        f"off={res_kill_off}, bypass={res_kill_bypass}",
+    )
+
+    # 6. Zero top-level local regression and zero circular requires
+    req_mods = set(re.findall(r'require\(\s*"([^"]+)"\s*\)', brain_src))
+    b_funcs = analyze_luau_function_locals(brain_path)
+    b_chunk = dict(b_funcs).get("<chunk>", 999)
+    b_top_lines = sum(1 for ln in brain_src.splitlines() if ln.startswith("local "))
+    b_max_fn, b_max_cnt = max(b_funcs, key=lambda x: x[1])
+    t_funcs = analyze_luau_function_locals(train_path)
+    t_chunk = dict(t_funcs).get("<chunk>", 999)
+    t_top_lines = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    t_max_fn, t_max_cnt = max(t_funcs, key=lambda x: x[1])
+    check(
+        "v9.1.P2.ZeroTopLevelLocalAndCircularDepRegression",
+        req_mods == {"config", "registry", "state", "watcher"}
+        and b_chunk <= 8
+        and b_top_lines <= 8
+        and b_max_cnt < 160
+        and t_chunk <= 141
+        and t_top_lines <= 141
+        and t_max_cnt < 160,
+        f"reqs={sorted(req_mods)}, brain=(chunk={b_chunk},top={b_top_lines},max={b_max_fn}:{b_max_cnt}), train=(chunk={t_chunk},top={t_top_lines},max={t_max_fn}:{t_max_cnt})",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.0.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -12820,6 +13099,7 @@ def main() -> int:
     test_v9_0_phase5_contracts()
     test_v9_0_phase6_contracts()
     test_v9_1_phase1_contracts()
+    test_v9_1_phase2_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

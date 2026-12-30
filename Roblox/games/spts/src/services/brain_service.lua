@@ -17,6 +17,7 @@ local brainState = {
         overlapCount = 0,
         overlapTokens = 0,
         score = 0,
+        superDomino = false,
         updatedAt = 0,
     },
     lastLoggedSig = "",
@@ -50,6 +51,7 @@ function BrainService.evaluateDominoSnipe(opts)
 
     local dailyTargets = type(o.dailyTargets) == "table" and o.dailyTargets or {}
     local weeklyTargets = type(o.weeklyTargets) == "table" and o.weeklyTargets or {}
+    local superDominoEnabled = (Config.get("brain_super_domino_enabled") ~= false) or (o.bypassConfig == true)
     local now = os.clock()
     local cacheKey = statLogBucket("FS")
         .. "|" .. statLogBucket("BT")
@@ -57,6 +59,7 @@ function BrainService.evaluateDominoSnipe(opts)
         .. "|" .. (o.hasDumbbellMobSync == true and "1" or "0")
         .. "|" .. (o.concurrentMsJf == true and "1" or "0")
         .. "|" .. tostring(#dailyTargets) .. ":" .. tostring(#weeklyTargets)
+        .. "|" .. (superDominoEnabled and "1" or "0")
 
     if o.bypassCache ~= true
         and brainState.dominoCache.key == cacheKey
@@ -126,7 +129,30 @@ function BrainService.evaluateDominoSnipe(opts)
                     end
                 end
 
-                if isFinitePositive(investSec) and investSec <= 14400 then
+                local maxHorizonSec = (superDominoEnabled and jm >= 50) and 28800 or 14400
+                if isFinitePositive(investSec) and investSec <= maxHorizonSec then
+                    local minOtherQuestEtaSec = tonumber(o.minOtherQuestEtaSec) or math.huge
+                    if o.minOtherQuestEtaSec == nil then
+                        for _, list in ipairs({ dailyTargets, weeklyTargets }) do
+                            if type(list) == "table" then
+                                for _, q in ipairs(list) do
+                                    if type(q) == "table"
+                                        and q.kind == "stat"
+                                        and q.met ~= true
+                                        and q.eligible == true
+                                        and q.statCode ~= nil
+                                        and q.statCode ~= stat
+                                    then
+                                        local qEta = tonumber(q.etaSec)
+                                        if isFinitePositive(qEta) and qEta < minOtherQuestEtaSec then
+                                            minOtherQuestEtaSec = qEta
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+
                     local needDelta = math.max(0, req - cur)
                     local dominoSavedSec = 0
                     local overlapCount = 0
@@ -176,17 +202,34 @@ function BrainService.evaluateDominoSnipe(opts)
                     local isQuickCliff = (jm >= 2 and investSec <= 1200 and pct >= 75)
                     local isMegaCliff = (jm >= 20 and investSec <= 14400 and pct >= 20)
                     local isDominoWin = (jm >= 5 and investSec <= 10800 and dominoSavedSec >= (investSec * 1.25))
+                    local courtesyBlocked = (minOtherQuestEtaSec <= 3600)
+                    local isSuperDomino = superDominoEnabled
+                        and (not courtesyBlocked)
+                        and (jm >= 50)
+                        and (investSec <= 28800)
+                        and (dominoSavedSec >= (investSec * 3.0))
 
-                    if isQuickCliff or isMegaCliff or isDominoWin then
+                    if isQuickCliff or isMegaCliff or isDominoWin or isSuperDomino then
                         local score = ((jm + (dominoSavedSec / 1800)) * synergyMult) / math.max(investSec / 60, 1)
-                        local origCap = isMegaCliff and 14400 or (isDominoWin and 10800 or 1200)
-                        local rationale = string.format(
-                            "Snipe %s %s (x%s): %s invest",
-                            stat,
-                            label,
-                            State.formatNumber(jm),
-                            State.formatDuration(investSec)
-                        )
+                        local origCap = isSuperDomino and 28800 or (isMegaCliff and 14400 or (isDominoWin and 10800 or 1200))
+                        local rationale
+                        if isSuperDomino and (not isQuickCliff) and (not isMegaCliff) and (not isDominoWin) then
+                            rationale = string.format(
+                                "Super-Domino %s %s (x%s): %s invest",
+                                stat,
+                                label,
+                                State.formatNumber(jm),
+                                State.formatDuration(investSec)
+                            )
+                        else
+                            rationale = string.format(
+                                "Snipe %s %s (x%s): %s invest",
+                                stat,
+                                label,
+                                State.formatNumber(jm),
+                                State.formatDuration(investSec)
+                            )
+                        end
                         if dominoSavedSec >= 300 then
                             rationale = rationale .. string.format(" saves %s", State.formatDuration(dominoSavedSec))
                         end
@@ -222,6 +265,7 @@ function BrainService.evaluateDominoSnipe(opts)
                                 synergyMult = synergyMult,
                                 score = score,
                                 rationale = rationale,
+                                isSuperDomino = isSuperDomino == true,
                             }
                         end
                     end
@@ -351,6 +395,7 @@ function BrainService.recordDecision(kind, stat, rationale, meta)
         overlapCount = tonumber(m.overlapCount) or 0,
         overlapTokens = tonumber(m.overlapTokens) or 0,
         score = tonumber(m.score) or 0,
+        superDomino = (m.isSuperDomino == true or m.superDomino == true),
         updatedAt = os.time(),
     }
 
@@ -376,6 +421,7 @@ function BrainService.getDecisionSummary()
         overlapCount = tonumber(d.overlapCount) or 0,
         overlapTokens = tonumber(d.overlapTokens) or 0,
         score = tonumber(d.score) or 0,
+        superDomino = (d.superDomino == true),
         updatedAt = tonumber(d.updatedAt) or 0,
     }
 end
@@ -391,6 +437,7 @@ function BrainService.destroy()
         overlapCount = 0,
         overlapTokens = 0,
         score = 0,
+        superDomino = false,
         updatedAt = 0,
     }
     brainState.lastLoggedSig = ""
