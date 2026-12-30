@@ -354,6 +354,12 @@ function heroOppState.getRankAliveGateState()
     return false, nil, 0
 end
 
+function RepService.notifyRankChanged()
+    heroOppState.lastScanAt = 0
+    heroOppState.cooldownUntil = 0
+    heroOppState.hasCandidate = false
+end
+
 function RepService.getHeroOppStatus()
     local enabled = Config.get("rep_hero_opportunist") == true
     local targetTier = tonumber(Config.get("rep_hero_target_tier")) or 5

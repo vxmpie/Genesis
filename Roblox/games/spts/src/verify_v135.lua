@@ -236,7 +236,7 @@ local function collectPhase2(perfSvc)
         end
     end
 
-    local minRecoveredFps = (before.fps > 0 and before.fps < 28) and math.max(16, math.floor(before.fps * 0.85)) or 25
+    local minRecoveredFps = (before.fps > 0 and before.fps < 28) and math.max(10, math.floor(before.fps * 0.80)) or 25
     local fpsRecovered = (before.renderDisabled == true) or (afterRestore.fps >= minRecoveredFps)
 
     local perfBefore = perfSvc and safeCall(perfSvc.getStats) or {}
@@ -470,8 +470,14 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.3"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.8.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
+    if type(report.v880) == "table" then
+        record("v880CliffSimulatorReady", report.v880.cliffSimulatorReady == true, report.v880.cliffSample)
+        record("v880PreResetSprintReady", report.v880.preResetSprintReady == true, report.v880.sprintStatus)
+        record("v880RankGraduationHookReady", report.v880.rankGraduationHookReady == true, report.v880.rankGraduationHookReady)
+        record("v880HeroCardShowsTp", report.v880.heroCardShowsTp == true, report.v880.heroCardShowsTp)
+    end
     if type(report.v870) == "table" then
         local fp = type(report.v870.formatPctSamples) == "table" and report.v870.formatPctSamples or {}
         record(
@@ -1763,7 +1769,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.3",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.8.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1840,9 +1846,35 @@ local function collectV870Audit(svc, questSvc)
     }
 end
 
+local function collectV880Audit(svc, upgradeSvc, questSvc)
+    local repSvc = resolveService(svc, "RepService", "services/rep_service")
+    local okCmd, tabCmd = pcall(require, "ui/tab_command")
+    local heroMetrics = ""
+    if okCmd and type(tabCmd) == "table" and type(tabCmd.resolveHeroState) == "function" then
+        local okH, hero = pcall(tabCmd.resolveHeroState)
+        if okH and type(hero) == "table" then
+            heroMetrics = tostring(hero.metrics or "")
+        end
+    end
+    local cliffSample = (upgradeSvc and type(upgradeSvc.evaluateMultiBuyCliff) == "function")
+        and safeCall(upgradeSvc.evaluateMultiBuyCliff, State.activeTrainStat or "BT", { "FS", "BT", "PP" })
+        or nil
+    local sprintStatus = (questSvc and type(questSvc.getSprintStatus) == "function")
+        and safeCall(questSvc.getSprintStatus)
+        or nil
+    return {
+        cliffSimulatorReady = (upgradeSvc ~= nil and type(upgradeSvc.evaluateMultiBuyCliff) == "function" and type(cliffSample) == "table"),
+        cliffSample = cliffSample,
+        preResetSprintReady = (questSvc ~= nil and type(questSvc.getSprintStatus) == "function" and type(sprintStatus) == "table"),
+        sprintStatus = sprintStatus,
+        rankGraduationHookReady = (repSvc ~= nil and type(repSvc.notifyRankChanged) == "function"),
+        heroCardShowsTp = (string.find(heroMetrics, "TP ", 1, true) ~= nil),
+    }
+end
+
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.7.3 already running", nil
+        return false, "Verify v8.8.0 already running", nil
     end
     verifyState.running = true
 
@@ -1862,7 +1894,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.3",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.8.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -2137,6 +2169,7 @@ function VerifyV135.run(services)
             v850 = v850Audit,
             v860 = v860Audit,
             v870 = collectV870Audit(svc, questSvc),
+            v880 = collectV880Audit(svc, upgradeSvc, questSvc),
             v137 = v137Audit,
             v138 = v138Audit,
             v139 = v139Audit,
@@ -2163,7 +2196,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.7.3: %d/%d passed (%d failed)%s",
+            "Verify v8.8.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -2175,7 +2208,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.7.3 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.8.0 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end

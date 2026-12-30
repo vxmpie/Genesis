@@ -445,8 +445,17 @@ local milestoneState = {
     initialized = false,
     lastActiveMode = nil,
     lastQuestNo = nil,
+    lastRankName = nil,
+    lastFastSkillSpeed = nil,
     lastMulti = {},
 }
+
+local function isValidRankName(name)
+    if type(name) ~= "string" then
+        return false
+    end
+    return name ~= "" and name ~= "Unknown" and name ~= "Offline" and name ~= "Loading"
+end
 
 local function notifyMilestone(_title, detail)
     Watcher.recordAction("MILESTONE", detail)
@@ -455,6 +464,7 @@ end
 local function stepMilestones()
     local curMode = tostring(State.activeMode or "")
     local curQuest = tonumber(State.getStat("MainQuestNo")) or 0
+    local curRank = tostring(State.getRankName() or "")
     local stats = { "FS", "BT", "PP", "MS", "JF" }
 
     if not milestoneState.initialized then
@@ -463,6 +473,12 @@ local function stepMilestones()
             milestoneState.lastActiveMode = curMode
         end
         milestoneState.lastQuestNo = curQuest
+        if isValidRankName(curRank) then
+            milestoneState.lastRankName = curRank
+        end
+        if State.isSaveLoaded() == true then
+            milestoneState.lastFastSkillSpeed = State.hasFastSkillSpeed() == true
+        end
         for _, code in ipairs(stats) do
             milestoneState.lastMulti[code] = tonumber(State.getMultiplier(code)) or 0
         end
@@ -486,6 +502,44 @@ local function stepMilestones()
         )
     end
     milestoneState.lastQuestNo = curQuest
+
+    if isValidRankName(curRank) then
+        local prevRank = milestoneState.lastRankName
+        if isValidRankName(prevRank) and prevRank ~= curRank then
+            notifyMilestone(
+                "SPTS Rank Graduation",
+                string.format("Rank Graduation: %s -> %s", prevRank, curRank)
+            )
+            State.resetRollingSamples()
+            local okRs, repSvc = pcall(require, "services/rep_service")
+            if okRs and type(repSvc) == "table" and type(repSvc.notifyRankChanged) == "function" then
+                pcall(repSvc.notifyRankChanged)
+            end
+            task.spawn(Watcher.dumpNow)
+        end
+        milestoneState.lastRankName = curRank
+    end
+
+    if State.isSaveLoaded() == true then
+        local curFast = State.hasFastSkillSpeed() == true
+        if milestoneState.lastFastSkillSpeed == false and curFast == true then
+            notifyMilestone(
+                "SPTS x2SkillSpeed Unlocked",
+                "x2SkillSpeed UNLOCKED: recalibrated Combat Blitz & Watchdog (640/m)"
+            )
+            State.resetRollingSamples()
+            rateWatchdog.peakWindow = {}
+            rateWatchdog.peakRatePerSec = 0
+            rateWatchdog.degradedSinceAt = 0
+            rateWatchdog.stalledSec = 0
+            local okCs, combatSvc = pcall(require, "services/combat_service")
+            if okCs and type(combatSvc) == "table" and type(combatSvc.resetBlitzYield) == "function" then
+                pcall(combatSvc.resetBlitzYield)
+            end
+            task.spawn(Watcher.dumpNow)
+        end
+        milestoneState.lastFastSkillSpeed = curFast
+    end
 
     for _, code in ipairs(stats) do
         local curMult = tonumber(State.getMultiplier(code)) or 0
@@ -891,6 +945,13 @@ function Watcher.dumpNow()
         end
     end
     local okQs, qs = pcall(require, "services/quest_service")
+    local sprintStatus = nil
+    if okQs and type(qs) == "table" and type(qs.getSprintStatus) == "function" then
+        local okSp, spRes = pcall(qs.getSprintStatus)
+        if okSp and type(spRes) == "table" then
+            sprintStatus = spRes
+        end
+    end
     if trainingEta == nil and okQs and type(qs) == "table" and type(qs.getActiveTrainingEta) == "function" then
         local okEta, etaRes = pcall(qs.getActiveTrainingEta, State.activeTrainStat)
         if okEta then
@@ -970,7 +1031,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.3",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.8.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -1060,6 +1121,8 @@ function Watcher.dumpNow()
         runtimeErrors = runtimeErrors,
         recentActions = recentActions,
         nextRank = (type(State.getNextRankProgress) == "function") and State.getNextRankProgress() or nil,
+        sprintStatus = sprintStatus,
+        sprintActive = (type(sprintStatus) == "table" and sprintStatus.active == true),
         heroOpp = (function()
             local okRs, rs = pcall(require, "services/rep_service")
             if okRs and type(rs) == "table" and type(rs.getHeroOppStatus) == "function" then
@@ -1654,7 +1717,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.7.3",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.8.0",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,

@@ -153,6 +153,22 @@ function Telemetry.getPowerMatrixRows(activeStat, selectedStat, isCombat)
     local act = tostring(activeStat or State.activeTrainStat or "")
     local sel = tostring(selectedStat or "")
     local rows = {}
+    local tpVal = tonumber(stats.TP) or 0
+    local rankName = tostring(stats.Rank or State.getRankName() or "Unknown")
+    local tpGainHr = (tonumber(gains.TP) or 0) / elapsedHr
+    local tpSub = (Theme.isFiniteNum(tpGainHr) and tpGainHr > 0)
+        and ("Total Power | +" .. State.formatNumber(tpGainHr) .. "/h")
+        or "Total Power"
+    table.insert(rows, {
+        code = "TP",
+        left = "TP",
+        mid = State.formatNumber(tpVal),
+        right = rankName,
+        sub = tpSub,
+        pct = 100,
+        color = "gold",
+        active = true,
+    })
     for _, code in ipairs(STAT_CODES) do
         local curVal = tonumber(stats[code]) or 0
         local liveSec = tonumber(State.getRollingRatePerSec(code)) or 0

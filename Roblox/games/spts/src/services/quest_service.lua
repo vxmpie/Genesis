@@ -51,6 +51,88 @@ local lastLegacyTrophyAt = 0
 local prioritizedCache = { at = 0, key = "", result = nil, promotedDailyKey = nil }
 local lastPromotedDailyKey = nil
 local lastStickyPeriodic = { key = nil, questType = nil, at = 0, cacheKeyBase = "" }
+local sprintState = {
+    active = false,
+    questType = nil,
+    questKey = nil,
+    stat = nil,
+    resetSec = nil,
+    etaSec = nil,
+}
+
+local function clearSprintState()
+    sprintState.active = false
+    sprintState.questType = nil
+    sprintState.questKey = nil
+    sprintState.stat = nil
+    sprintState.resetSec = nil
+    sprintState.etaSec = nil
+end
+
+function QuestService.getSprintStatus()
+    return {
+        active = sprintState.active == true,
+        questType = sprintState.questType,
+        questKey = sprintState.questKey,
+        stat = sprintState.stat,
+        resetSec = sprintState.resetSec,
+        etaSec = sprintState.etaSec,
+    }
+end
+
+local function isPreResetSprintCandidate(t)
+    if type(t) ~= "table" or t.eligible ~= true or t.met == true then
+        return false
+    end
+    if t.questType ~= "Daily" and t.questType ~= "Weekly" then
+        return false
+    end
+    local rSec = tonumber(t.resetSec) or 0
+    local eSec = tonumber(t.etaSec) or 0
+    return rSec > 0 and rSec <= 21600 and eSec > 0 and eSec <= (rSec * 0.88)
+end
+
+local function pickPreResetSprintTarget(bucketTargets, skipMsJf, concurrentMsJfBlocked, filterStat)
+    if Config.get("q_pre_reset_sprint") == false then
+        return nil
+    end
+    local best = nil
+    for _, pBucket in ipairs({ "Daily", "Weekly" }) do
+        local rows = bucketTargets[pBucket]
+        if type(rows) == "table" then
+            for _, t in ipairs(rows) do
+                local isSkippedMsJf = skipMsJf
+                    and (t.statCode == "MS" or t.statCode == "JF")
+                    and not concurrentMsJfBlocked
+                if (not isSkippedMsJf)
+                    and (filterStat == nil or t.statCode == filterStat)
+                    and isPreResetSprintCandidate(t)
+                then
+                    if best == nil then
+                        best = t
+                    else
+                        local rNew = tonumber(t.resetSec) or math.huge
+                        local rBest = tonumber(best.resetSec) or math.huge
+                        local evNew = tonumber(t.evTokensPerHr) or 0
+                        local evBest = tonumber(best.evTokensPerHr) or 0
+                        if rNew ~= rBest then
+                            if rNew < rBest then
+                                best = t
+                            end
+                        elseif evNew ~= evBest then
+                            if evNew > evBest then
+                                best = t
+                            end
+                        elseif (tonumber(t.etaSec) or math.huge) < (tonumber(best.etaSec) or math.huge) then
+                            best = t
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
 
 local function invalidatePrioritizedCache()
     prioritizedCache.at = 0
@@ -62,6 +144,7 @@ local function invalidatePrioritizedCache()
     lastStickyPeriodic.questType = nil
     lastStickyPeriodic.at = 0
     lastStickyPeriodic.cacheKeyBase = ""
+    clearSprintState()
 end
 
 local function isSurvivalBusy()
@@ -1357,6 +1440,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         tostring(Config.get("q_periodic_eta_filter") ~= false),
         tostring(Config.get("q_periodic_reset_gate") ~= false),
         tostring(Config.get("q_periodic_ev_routing") ~= false),
+        tostring(Config.get("q_pre_reset_sprint") ~= false),
         tostring(tonumber(Config.get("q_daily_max_eta_min")) or 120),
         tostring(tonumber(Config.get("q_weekly_max_eta_min")) or 720),
         tostring(tonumber(Config.get("event_min_readiness_pct")) or 1),
@@ -1447,75 +1531,90 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
     local chosenBucket = nil
     local chosenBucketIdx = nil
     local dailyBucketIdx = nil
-    for bIdx, bucket in ipairs(order) do
-        if bucket == "Daily" and dailyBucketIdx == nil then
-            dailyBucketIdx = bIdx
+    local sprintTarget = pickPreResetSprintTarget(bucketTargets, skipMsJf, concurrentMsJfBlocked, filterStat)
+    if sprintTarget ~= nil then
+        sprintTarget.preResetSprint = true
+        chosen = sprintTarget
+        chosenBucket = tostring(sprintTarget.questType or "Daily")
+        for bIdx, bucket in ipairs(order) do
+            if bucket == "Daily" and dailyBucketIdx == nil then
+                dailyBucketIdx = bIdx
+            end
+            if bucket == chosenBucket and chosenBucketIdx == nil then
+                chosenBucketIdx = bIdx
+            end
         end
-        local isPeriodicBucket = (bucket == "Daily" or bucket == "Weekly")
-        if evRoutingEnabled and isPeriodicBucket then
-            local evPool = (bucket == "Daily" and nonPeriodicBeforeWeeklyEligible)
-                and { "Daily" }
-                or { "Daily", "Weekly" }
-            local evCandidates = {}
-            for _, pBucket in ipairs(evPool) do
-                local pRows = bucketTargets[pBucket]
-                if type(pRows) == "table" then
-                    for _, t in ipairs(pRows) do
-                        local isSkippedMsJf = skipMsJf
-                            and (t.statCode == "MS" or t.statCode == "JF")
-                            and not concurrentMsJfBlocked
-                        if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
-                            table.insert(evCandidates, t)
+    else
+        for bIdx, bucket in ipairs(order) do
+            if bucket == "Daily" and dailyBucketIdx == nil then
+                dailyBucketIdx = bIdx
+            end
+            local isPeriodicBucket = (bucket == "Daily" or bucket == "Weekly")
+            if evRoutingEnabled and isPeriodicBucket then
+                local evPool = (bucket == "Daily" and nonPeriodicBeforeWeeklyEligible)
+                    and { "Daily" }
+                    or { "Daily", "Weekly" }
+                local evCandidates = {}
+                for _, pBucket in ipairs(evPool) do
+                    local pRows = bucketTargets[pBucket]
+                    if type(pRows) == "table" then
+                        for _, t in ipairs(pRows) do
+                            local isSkippedMsJf = skipMsJf
+                                and (t.statCode == "MS" or t.statCode == "JF")
+                                and not concurrentMsJfBlocked
+                            if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
+                                table.insert(evCandidates, t)
+                            end
                         end
                     end
                 end
-            end
-            if #evCandidates > 0 then
-                table.sort(evCandidates, function(a, b)
-                    local ua = isUrgentDaily(a)
-                    local ub = isUrgentDaily(b)
-                    if ua ~= ub then
-                        return ua
-                    end
-                    local eva = tonumber(a.evTokensPerHr) or 0
-                    local evb = tonumber(b.evTokensPerHr) or 0
-                    if eva ~= evb then
-                        return eva > evb
-                    end
-                    local ea = tonumber(a.etaSec) or math.huge
-                    local eb = tonumber(b.etaSec) or math.huge
-                    if ea ~= eb then
-                        return ea < eb
-                    end
-                    if a.questType ~= b.questType then
-                        return a.questType == "Daily"
-                    end
-                    return tostring(a.questKey or "") < tostring(b.questKey or "")
-                end)
-                chosen = evCandidates[1]
-                chosenBucket = tostring(chosen.questType or bucket)
-                chosenBucketIdx = bIdx
-                break
-            end
-        else
-            local targets = bucketTargets[bucket]
-            if targets then
-                for _, t in ipairs(targets) do
-                    local isExemptBucket = (bucket == "Daily" or bucket == "Weekly" or bucket == "Main")
-                    local isSkippedMsJf = skipMsJf
-                        and isExemptBucket
-                        and (t.statCode == "MS" or t.statCode == "JF")
-                        and not (concurrentMsJfBlocked and isExemptBucket)
-                    if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
-                        chosen = t
-                        chosenBucket = bucket
-                        chosenBucketIdx = bIdx
-                        break
+                if #evCandidates > 0 then
+                    table.sort(evCandidates, function(a, b)
+                        local ua = isUrgentDaily(a)
+                        local ub = isUrgentDaily(b)
+                        if ua ~= ub then
+                            return ua
+                        end
+                        local eva = tonumber(a.evTokensPerHr) or 0
+                        local evb = tonumber(b.evTokensPerHr) or 0
+                        if eva ~= evb then
+                            return eva > evb
+                        end
+                        local ea = tonumber(a.etaSec) or math.huge
+                        local eb = tonumber(b.etaSec) or math.huge
+                        if ea ~= eb then
+                            return ea < eb
+                        end
+                        if a.questType ~= b.questType then
+                            return a.questType == "Daily"
+                        end
+                        return tostring(a.questKey or "") < tostring(b.questKey or "")
+                    end)
+                    chosen = evCandidates[1]
+                    chosenBucket = tostring(chosen.questType or bucket)
+                    chosenBucketIdx = bIdx
+                    break
+                end
+            else
+                local targets = bucketTargets[bucket]
+                if targets then
+                    for _, t in ipairs(targets) do
+                        local isExemptBucket = (bucket == "Daily" or bucket == "Weekly" or bucket == "Main")
+                        local isSkippedMsJf = skipMsJf
+                            and isExemptBucket
+                            and (t.statCode == "MS" or t.statCode == "JF")
+                            and not (concurrentMsJfBlocked and isExemptBucket)
+                        if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
+                            chosen = t
+                            chosenBucket = bucket
+                            chosenBucketIdx = bIdx
+                            break
+                        end
                     end
                 end
-            end
-            if chosen then
-                break
+                if chosen then
+                    break
+                end
             end
         end
     end
@@ -1613,6 +1712,16 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
             end
         end
         lastPromotedDailyKey = promotedDailyKey
+        if chosen ~= nil and Config.get("q_pre_reset_sprint") ~= false and isPreResetSprintCandidate(chosen) then
+            sprintState.active = true
+            sprintState.questType = chosen.questType
+            sprintState.questKey = chosen.questKey
+            sprintState.stat = chosen.statCode
+            sprintState.resetSec = tonumber(chosen.resetSec)
+            sprintState.etaSec = tonumber(chosen.etaSec)
+        else
+            clearSprintState()
+        end
     end
     prioritizedCache.at = now
     prioritizedCache.key = cacheKey

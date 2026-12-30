@@ -554,6 +554,11 @@ local function resolveHeroState(sharedSnap)
     local tag, state, accent = snap.statusTag, snap.statusState, snap.accent
     local hpPct = snap.hpPct
 
+    local stats = (type(snap.stats) == "table" and snap.stats.TP ~= nil) and snap.stats or (State.getAllStats() or {})
+    local tpStr = State.formatNumber(tonumber(stats.TP) or 0)
+    local rankStr = Theme.escapeRichText(tostring(stats.Rank or State.getRankName() or "Unknown"))
+    local tpLine = string.format('<font color="#F5B82E"><b>TP %s</b></font> <font color="#38BDF8"><b>| %s</b></font>', tpStr, rankStr)
+
     local zoneParts = {}
     local curZone = stripZoneDetail(State.currentZone)
     local curTarget = tostring(State.combatTarget or "")
@@ -589,7 +594,8 @@ local function resolveHeroState(sharedSnap)
     end
 
     local metrics = string.format(
-        "%s\n<font color=\"%s\">HP %d%%</font> | Deaths %d | Dodges %d%s\n<font color=\"#F5B82E\">Trace: %s</font>",
+        "%s\n%s\n<font color=\"%s\">HP %d%%</font> | Deaths %d | Dodges %d%s\n<font color=\"#F5B82E\">Trace: %s</font>",
+        tpLine,
         zoneLine,
         hpColor,
         hpPct,
@@ -619,6 +625,8 @@ local function resolveHeroState(sharedSnap)
         metrics = metrics,
     }
 end
+
+TabCommand.resolveHeroState = resolveHeroState
 
 function TabCommand.resolveNextBestAction(snap)
     local s = type(snap) == "table" and snap or {}
@@ -1815,8 +1823,8 @@ local function buildGoalAndTelemetry(ctx, tab)
     ctx.cmdRoadmapTable = hub:addMetricTable(roadBox, { maxRows = 4, rowHeight = 30, showBars = true })
     updateRoadmapTable(ctx, initSnap)
 
-    local charBox = hub:addRightGroupbox(tab, "5-Stat Power Matrix & Wallet", "user")
-    ctx.cmdPowerTable = hub:addMetricTable(charBox, { maxRows = 5, rowHeight = 28, showBars = true })
+    local charBox = hub:addRightGroupbox(tab, "Power Matrix & Wallet", "user")
+    ctx.cmdPowerTable = hub:addMetricTable(charBox, { maxRows = 6, rowHeight = 28, showBars = true })
     updatePowerTable(ctx, initSnap)
     local charInitText = TabCommand.formatCharacterRichText(initSnap)
     if type(hub.ensureIdentity) == "function" then

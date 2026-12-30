@@ -83,6 +83,161 @@ local function resolveLongTermFallback()
     return nil, false
 end
 
+local function getSteadyTokenRatePerSecSafe()
+    local rate = (type(State.getSteadyTokenRatePerSec) == "function")
+        and (tonumber(State.getSteadyTokenRatePerSec()) or 0)
+        or 0
+    if rate <= 0 then
+        local rates = State.getSessionRates()
+        local sessRate = (type(rates) == "table" and tonumber(rates.Tokens) or 0) / 3600
+        rate = (sessRate > 0) and sessRate or 0
+    end
+    if rate ~= rate or rate == math.huge or rate < 0 then
+        return 0
+    end
+    return rate
+end
+
+local function estimateStatUpgradeSavedSec(statCode, price, nextMulti, lazyQuestSvc)
+    if not VALID_STAT_SET[statCode] or (tonumber(price) or 0) <= 0 then
+        return 0
+    end
+    local curMulti = tonumber(State.getMultiplier(statCode)) or 0
+    local factor = (curMulti > 0 and (tonumber(nextMulti) or 0) > curMulti) and (nextMulti / curMulti) or 2
+    if factor <= 1.01 then
+        return 0
+    end
+    local baseEtaSec = 0
+    if lazyQuestSvc and type(lazyQuestSvc.getActiveTrainingEta) == "function" then
+        local okEta, etaInfo = pcall(lazyQuestSvc.getActiveTrainingEta, statCode)
+        if okEta and type(etaInfo) == "table" and tostring(etaInfo.stat or "") == statCode then
+            local v = tonumber(etaInfo.etaSec) or 0
+            if v > 0 and v == v and v ~= math.huge then
+                baseEtaSec = math.min(v, 86400 * 14)
+            end
+        end
+    end
+    if baseEtaSec <= 0 and type(Registry.getNextTrainingBreakpoint) == "function" then
+        local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, statCode)
+        if okBp and type(bp) == "table" and (tonumber(bp.req) or 0) > 0 then
+            local liveRate = (type(State.getRollingRatePerSec) == "function")
+                and (tonumber(State.getRollingRatePerSec(statCode)) or 0)
+                or 0
+            if liveRate <= 0 and type(Registry.estimateStatRatePerSec) == "function" then
+                local rawEst = Registry.estimateStatRatePerSec(statCode, { useColdEstimate = true })
+                liveRate = tonumber(rawEst) or 0
+            end
+            if liveRate > 0 and type(Registry.estimatePiecewiseEta) == "function" then
+                local targetVal = (tonumber(bp.req) or 0) * 2
+                local okCur, pwCur = pcall(Registry.estimatePiecewiseEta, statCode, targetVal, liveRate)
+                local okUp, pwUp = pcall(Registry.estimatePiecewiseEta, statCode, targetVal, liveRate * factor)
+                if okCur and okUp and type(pwCur) == "number" and type(pwUp) == "number" and pwCur > pwUp then
+                    return math.min(pwCur - pwUp, 86400 * 14)
+                end
+            end
+            local rem = math.max(0, (tonumber(bp.req) or 0) - (tonumber(bp.current) or 0))
+            if liveRate > 0 and rem > 0 then
+                baseEtaSec = math.min(rem / liveRate, 86400 * 14)
+            end
+        end
+    end
+    if baseEtaSec <= 0 then
+        return 0
+    end
+    return baseEtaSec * (1 - (1 / factor))
+end
+
+local function collectCliffCandidates(anchorStat)
+    local out = {}
+    local seen = {}
+    if VALID_STAT_SET[anchorStat] then
+        seen[anchorStat] = true
+        table.insert(out, anchorStat)
+    end
+    appendPriorityStats(out, seen)
+    for _, activeCode in ipairs({ State.activeTrainStat, State.activeTrainDualStat }) do
+        if VALID_STAT_SET[activeCode] and not seen[activeCode] then
+            seen[activeCode] = true
+            table.insert(out, activeCode)
+        end
+    end
+    return out
+end
+
+function UpgradeService.evaluateMultiBuyCliff(activeStat, candidates, tokens, reserve, tokenRatePerSec)
+    local buyMode = tostring(Config.get("up_buy_mode") or "Match Active Training")
+    if buyMode ~= "Smart ROI (Min ETA)" then
+        return { decision = "HOLD_ACTIVE", detourStat = nil, reason = "mode_not_smart_roi" }
+    end
+    local anchorStat = tostring(activeStat or "")
+    if not VALID_STAT_SET[anchorStat] then
+        return { decision = "HOLD_ACTIVE", detourStat = nil, reason = "no_anchor" }
+    end
+    local activePrice, activeNextMulti = UpgradeService.getUpgradeInfo(anchorStat)
+    if activePrice <= 0 then
+        return { decision = "HOLD_ACTIVE", detourStat = nil, reason = "anchor_max" }
+    end
+    local tok = tonumber(tokens)
+    if tok == nil then
+        tok = tonumber(State.getStat("Tokens")) or 0
+    end
+    local res = tonumber(reserve)
+    if res == nil then
+        res = math.max(0, tonumber(Config.get("up_token_reserve")) or 0)
+    end
+    if activePrice <= (tok - res) then
+        return { decision = "HOLD_ACTIVE", detourStat = nil, reason = "anchor_affordable" }
+    end
+    local rate = tonumber(tokenRatePerSec)
+    if rate == nil then
+        rate = getSteadyTokenRatePerSecSafe()
+    end
+    local okQ, qSvc = pcall(require, "services/quest_service")
+    local lazyQuestSvc = (okQ and type(qSvc) == "table") and qSvc or nil
+    local activeSavedSec = estimateStatUpgradeSavedSec(anchorStat, activePrice, activeNextMulti, lazyQuestSvc)
+    local activeRoi = activeSavedSec / activePrice
+    local pool = (type(candidates) == "table" and #candidates > 0) and candidates or collectCliffCandidates(anchorStat)
+    local best = nil
+    for _, cand in ipairs(pool) do
+        local code = (type(cand) == "table") and tostring(cand.code or "") or tostring(cand or "")
+        if VALID_STAT_SET[code] and code ~= anchorStat then
+            local secPrice, secNextMulti = UpgradeService.getUpgradeInfo(code)
+            if secPrice > 0 and (tok - secPrice) >= res and secPrice <= (activePrice * 0.25) then
+                local delaySec = (rate > 0) and (secPrice / rate) or math.huge
+                local secSavedSec = estimateStatUpgradeSavedSec(code, secPrice, secNextMulti, lazyQuestSvc)
+                local secRoi = secSavedSec / secPrice
+                if secSavedSec > 0 and secSavedSec >= (delaySec * 1.5) and secRoi > activeRoi then
+                    if best == nil or secRoi > best.roi or (secRoi == best.roi and secSavedSec > best.savedSec) then
+                        best = {
+                            code = code,
+                            roi = secRoi,
+                            savedSec = secSavedSec,
+                            delaySec = delaySec,
+                        }
+                    end
+                end
+            end
+        end
+    end
+    if best ~= nil then
+        return {
+            decision = "DETOUR_BUY",
+            detourStat = best.code,
+            reason = string.format(
+                "detour %s (saves %s >= 1.5x %s delay)",
+                best.code,
+                State.formatDuration(best.savedSec),
+                State.formatDuration(best.delaySec)
+            ),
+        }
+    end
+    return {
+        decision = "HOLD_ACTIVE",
+        detourStat = nil,
+        reason = "hold_" .. anchorStat,
+    }
+end
+
 -- --- Inspection ---
 function UpgradeService.getUpgradeInfo(statCode)
     local data = State.getClientData()
@@ -323,6 +478,24 @@ function UpgradeService.getAllowedStats()
         for _, item in ipairs(scored) do
             table.insert(allowed, item.code)
         end
+        if Config.get("up_strict_priority") ~= true and #allowed > 1 then
+            local cliff = UpgradeService.evaluateMultiBuyCliff(
+                allowed[1],
+                allowed,
+                tonumber(State.getStat("Tokens")) or 0,
+                math.max(0, tonumber(Config.get("up_token_reserve")) or 0),
+                getSteadyTokenRatePerSecSafe()
+            )
+            if type(cliff) == "table" and cliff.decision == "DETOUR_BUY" and VALID_STAT_SET[cliff.detourStat] and cliff.detourStat ~= allowed[1] then
+                for i = #allowed, 1, -1 do
+                    if allowed[i] == cliff.detourStat then
+                        table.remove(allowed, i)
+                    end
+                end
+                table.insert(allowed, 1, cliff.detourStat)
+                syncLabel = "CliffDetour->" .. cliff.detourStat
+            end
+        end
         return allowed, buyMode, syncLabel
     end
     if buyMode == "Priority Order" then
@@ -447,15 +620,7 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
     local steadyRate = (type(State.getSteadyTokenRatePerSec) == "function")
         and (tonumber(State.getSteadyTokenRatePerSec()) or 0)
         or 0
-    local tokensRatePerSec = steadyRate
-    if tokensRatePerSec <= 0 then
-        local rates = State.getSessionRates()
-        local sessRate = (type(rates) == "table" and tonumber(rates.Tokens) or 0) / 3600
-        tokensRatePerSec = (sessRate > 0) and sessRate or 0
-    end
-    if tokensRatePerSec ~= tokensRatePerSec or tokensRatePerSec == math.huge or tokensRatePerSec < 0 then
-        tokensRatePerSec = 0
-    end
+    local tokensRatePerSec = (steadyRate > 0) and steadyRate or getSteadyTokenRatePerSecSafe()
     local tokensEtaSec = nil
     if nextPrice > 0 then
         if canAfford then
@@ -536,6 +701,14 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
         )
     end
 
+    local cliffEval = UpgradeService.evaluateMultiBuyCliff(
+        stat,
+        collectCliffCandidates(stat),
+        currentTokens,
+        reserve,
+        tokensRatePerSec
+    )
+
     return {
         stat = stat,
         nextPrice = nextPrice,
@@ -548,6 +721,11 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
         effectiveEtaSec = effectiveEtaSec,
         linearEtaSec = etaStatMatch and activeEta.linearEtaSec or nil,
         nextJumpLabel = etaStatMatch and activeEta.nextJumpLabel or nil,
+        cliffDecision = {
+            decision = cliffEval.decision,
+            detourStat = cliffEval.detourStat,
+            reason = cliffEval.reason,
+        },
         summaryText = summaryText,
     }
 end
