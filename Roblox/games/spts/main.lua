@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v9.0.0",
-    commit = "60bb440",
-    builtAt = "2026-12-30 18:55",
+    commit = "b8cda6a",
+    builtAt = "2026-12-30 19:04",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "b8cda6a", date = "2026-12-30", message = "feat(spts): add jump-scaled Super-Domino brain and sub-1h quest courtesy gate" },
+        { hash = "2844c2c", date = "2026-12-30", message = "build(spts): bundle v9.0.0 main.lua from 60bb440" },
         { hash = "60bb440", date = "2026-12-30", message = "feat(spts): add v910 config schema auto-migration and smart MS/JF eco-pacing" },
         { hash = "ffd82de", date = "2026-12-30", message = "build(spts): bundle v9.0.0 main.lua from 0ceb8b0" },
         { hash = "0ceb8b0", date = "2026-12-30", message = "fix(spts): reset stale 3D_OFF_15 adaptive FPS label when 3D render restores" },
         { hash = "5e8b189", date = "2026-12-30", message = "build(spts): bundle v9.0.0 main.lua from 4b1ab31" },
         { hash = "4b1ab31", date = "2026-12-30", message = "feat(spts): ship v9.0.0 Grandmaster release, verify_v900 audit, and Discord #spts-live upgrade" },
         { hash = "a2a9963", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from cc35c7a" },
-        { hash = "cc35c7a", date = "2026-12-30", message = "feat(spts): restore stationary concurrent MS/JF, add passive KI blitz, adaptive FPS, and shop harvester" },
-        { hash = "0b1efcb", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from fa3fae4" },
     },
 }
 end
@@ -18051,6 +18051,7 @@ local brainState = {
         overlapCount = 0,
         overlapTokens = 0,
         score = 0,
+        superDomino = false,
         updatedAt = 0,
     },
     lastLoggedSig = "",
@@ -18084,6 +18085,7 @@ function BrainService.evaluateDominoSnipe(opts)
 
     local dailyTargets = type(o.dailyTargets) == "table" and o.dailyTargets or {}
     local weeklyTargets = type(o.weeklyTargets) == "table" and o.weeklyTargets or {}
+    local superDominoEnabled = (Config.get("brain_super_domino_enabled") ~= false) or (o.bypassConfig == true)
     local now = os.clock()
     local cacheKey = statLogBucket("FS")
         .. "|" .. statLogBucket("BT")
@@ -18091,6 +18093,7 @@ function BrainService.evaluateDominoSnipe(opts)
         .. "|" .. (o.hasDumbbellMobSync == true and "1" or "0")
         .. "|" .. (o.concurrentMsJf == true and "1" or "0")
         .. "|" .. tostring(#dailyTargets) .. ":" .. tostring(#weeklyTargets)
+        .. "|" .. (superDominoEnabled and "1" or "0")
 
     if o.bypassCache ~= true
         and brainState.dominoCache.key == cacheKey
@@ -18160,7 +18163,30 @@ function BrainService.evaluateDominoSnipe(opts)
                     end
                 end
 
-                if isFinitePositive(investSec) and investSec <= 14400 then
+                local maxHorizonSec = (superDominoEnabled and jm >= 50) and 28800 or 14400
+                if isFinitePositive(investSec) and investSec <= maxHorizonSec then
+                    local minOtherQuestEtaSec = tonumber(o.minOtherQuestEtaSec) or math.huge
+                    if o.minOtherQuestEtaSec == nil then
+                        for _, list in ipairs({ dailyTargets, weeklyTargets }) do
+                            if type(list) == "table" then
+                                for _, q in ipairs(list) do
+                                    if type(q) == "table"
+                                        and q.kind == "stat"
+                                        and q.met ~= true
+                                        and q.eligible == true
+                                        and q.statCode ~= nil
+                                        and q.statCode ~= stat
+                                    then
+                                        local qEta = tonumber(q.etaSec)
+                                        if isFinitePositive(qEta) and qEta < minOtherQuestEtaSec then
+                                            minOtherQuestEtaSec = qEta
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+
                     local needDelta = math.max(0, req - cur)
                     local dominoSavedSec = 0
                     local overlapCount = 0
@@ -18210,17 +18236,34 @@ function BrainService.evaluateDominoSnipe(opts)
                     local isQuickCliff = (jm >= 2 and investSec <= 1200 and pct >= 75)
                     local isMegaCliff = (jm >= 20 and investSec <= 14400 and pct >= 20)
                     local isDominoWin = (jm >= 5 and investSec <= 10800 and dominoSavedSec >= (investSec * 1.25))
+                    local courtesyBlocked = (minOtherQuestEtaSec <= 3600)
+                    local isSuperDomino = superDominoEnabled
+                        and (not courtesyBlocked)
+                        and (jm >= 50)
+                        and (investSec <= 28800)
+                        and (dominoSavedSec >= (investSec * 3.0))
 
-                    if isQuickCliff or isMegaCliff or isDominoWin then
+                    if isQuickCliff or isMegaCliff or isDominoWin or isSuperDomino then
                         local score = ((jm + (dominoSavedSec / 1800)) * synergyMult) / math.max(investSec / 60, 1)
-                        local origCap = isMegaCliff and 14400 or (isDominoWin and 10800 or 1200)
-                        local rationale = string.format(
-                            "Snipe %s %s (x%s): %s invest",
-                            stat,
-                            label,
-                            State.formatNumber(jm),
-                            State.formatDuration(investSec)
-                        )
+                        local origCap = isSuperDomino and 28800 or (isMegaCliff and 14400 or (isDominoWin and 10800 or 1200))
+                        local rationale
+                        if isSuperDomino and (not isQuickCliff) and (not isMegaCliff) and (not isDominoWin) then
+                            rationale = string.format(
+                                "Super-Domino %s %s (x%s): %s invest",
+                                stat,
+                                label,
+                                State.formatNumber(jm),
+                                State.formatDuration(investSec)
+                            )
+                        else
+                            rationale = string.format(
+                                "Snipe %s %s (x%s): %s invest",
+                                stat,
+                                label,
+                                State.formatNumber(jm),
+                                State.formatDuration(investSec)
+                            )
+                        end
                         if dominoSavedSec >= 300 then
                             rationale = rationale .. string.format(" saves %s", State.formatDuration(dominoSavedSec))
                         end
@@ -18256,6 +18299,7 @@ function BrainService.evaluateDominoSnipe(opts)
                                 synergyMult = synergyMult,
                                 score = score,
                                 rationale = rationale,
+                                isSuperDomino = isSuperDomino == true,
                             }
                         end
                     end
@@ -18385,6 +18429,7 @@ function BrainService.recordDecision(kind, stat, rationale, meta)
         overlapCount = tonumber(m.overlapCount) or 0,
         overlapTokens = tonumber(m.overlapTokens) or 0,
         score = tonumber(m.score) or 0,
+        superDomino = (m.isSuperDomino == true or m.superDomino == true),
         updatedAt = os.time(),
     }
 
@@ -18410,6 +18455,7 @@ function BrainService.getDecisionSummary()
         overlapCount = tonumber(d.overlapCount) or 0,
         overlapTokens = tonumber(d.overlapTokens) or 0,
         score = tonumber(d.score) or 0,
+        superDomino = (d.superDomino == true),
         updatedAt = tonumber(d.updatedAt) or 0,
     }
 end
@@ -18425,6 +18471,7 @@ function BrainService.destroy()
         overlapCount = 0,
         overlapTokens = 0,
         score = 0,
+        superDomino = false,
         updatedAt = 0,
     }
     brainState.lastLoggedSig = ""
@@ -37693,7 +37740,8 @@ function TrainService.resolveTargetStat()
             else
                 local refreshedPw = getPwEta(active.stat, targetReq)
                 local origCap = tonumber(active.origCap) or 1200
-                if refreshedPw <= (origCap * 1.25) and isStatAreaUnlocked(active.stat) then
+                local superAllowed = (active.isSuperDomino ~= true) or (Config.get("brain_super_domino_enabled") ~= false)
+                if superAllowed and refreshedPw <= (origCap * 1.25) and isStatAreaUnlocked(active.stat) then
                     active.etaSec = refreshedPw
                     active.pct = (targetReq > 0) and math.clamp((cur / targetReq) * 100, 0, 100) or (tonumber(active.pct) or 0)
                     zonePushState.activeInfo = {
@@ -37708,6 +37756,7 @@ function TrainService.resolveTargetStat()
                         rationale = active.rationale,
                         dominoSavedSec = active.dominoSavedSec,
                         overlapCount = active.overlapCount,
+                        isSuperDomino = active.isSuperDomino == true,
                     }
                     recordBrain(
                         "SNIPE",
@@ -37780,6 +37829,7 @@ function TrainService.resolveTargetStat()
                 dominoSavedSec = best.dominoSavedSec,
                 overlapCount = best.overlapCount,
                 rationale = best.rationale,
+                isSuperDomino = best.isSuperDomino == true,
             }
             recordBrain(
                 "SNIPE",
