@@ -1022,7 +1022,9 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
                 ng_raw.get("guardEnabled") if "guardEnabled" in ng_raw else ng_raw.get("guard_enabled")
             ),
             "auto_bounty": bool(
-                ng_raw.get("autoBounty") if "autoBounty" in ng_raw else ng_raw.get("auto_bounty")
+                ng_raw["autoBountyEnabled"]
+                if "autoBountyEnabled" in ng_raw
+                else (ng_raw["autoBounty"] if "autoBounty" in ng_raw else ng_raw.get("auto_bounty"))
             ),
             "online_count": max(
                 0,
@@ -1043,7 +1045,9 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         ms_jf_pacing = {
             "mode": str(msjf_raw.get("mode") or "").strip()[:16],
             "smart_pacing": bool(
-                msjf_raw.get("smartPacing") if "smartPacing" in msjf_raw else msjf_raw.get("smart_pacing")
+                msjf_raw["smartPacingEnabled"]
+                if "smartPacingEnabled" in msjf_raw
+                else (msjf_raw["smartPacing"] if "smartPacing" in msjf_raw else msjf_raw.get("smart_pacing"))
             ),
         }
 

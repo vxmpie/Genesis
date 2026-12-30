@@ -837,6 +837,125 @@ class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
         self.assertIsNone(none_id)
         self.assertEqual(none_detail, "")
 
+    def test_select_golden_server_job_id_live_lua_camelcase_schema(self) -> None:
+        now_ts = 20000.0
+        live = [
+            ("luagrief-1111-2222-3333-444444444444", 1, 20, 30),
+            ("luadodge-1111-2222-3333-444444444444", 1, 20, 30),
+            ("luahop20-1111-2222-3333-444444444444", 1, 20, 30),
+            ("luashort-1111-2222-3333-444444444444", 1, 20, 30),
+            ("luaexp00-1111-2222-3333-444444444444", 1, 20, 30),
+            ("luacmb00-1111-2222-3333-444444444444", 3, 20, 65),
+            ("luatrn01-1111-2222-3333-444444444444", 4, 20, 80),
+            ("luatrn02-1111-2222-3333-444444444444", 4, 20, 40),
+        ]
+        lua_yield_mem = {
+            "luagrief-1111-2222-3333-444444444444": {
+                "expiresAt": now_ts + 1200,
+                "durationSec": 900,
+                "griefCount": 1,
+                "hopCount": 0,
+                "dodgeCount": 0,
+                "shardsPerHr": 0,
+                "killsPerHr": 0,
+                "mode": "train",
+            },
+            "luadodge-1111-2222-3333-444444444444": {
+                "expiresAt": now_ts + 1200,
+                "durationSec": 900,
+                "griefCount": 0,
+                "hopCount": 0,
+                "dodgeCount": 1,
+                "shardsPerHr": 0,
+                "killsPerHr": 0,
+                "mode": "train",
+            },
+            "luahop20-1111-2222-3333-444444444444": {
+                "expiresAt": now_ts + 1200,
+                "durationSec": 900,
+                "griefCount": 0,
+                "hopCount": 2,
+                "dodgeCount": 0,
+                "shardsPerHr": 0,
+                "killsPerHr": 0,
+                "mode": "train",
+            },
+            "luashort-1111-2222-3333-444444444444": {
+                "expiresAt": now_ts + 1200,
+                "durationSec": 0,
+                "dur_sec": 900,
+                "griefCount": 0,
+                "hopCount": 0,
+                "dodgeCount": 0,
+                "shardsPerHr": 0,
+                "killsPerHr": 0,
+                "mode": "train",
+            },
+            "luaexp00-1111-2222-3333-444444444444": {
+                "expiresAt": now_ts - 5,
+                "durationSec": 900,
+                "griefCount": 0,
+                "hopCount": 0,
+                "dodgeCount": 0,
+                "shardsPerHr": 0,
+                "killsPerHr": 0,
+                "mode": "train",
+            },
+            "luacmb00-1111-2222-3333-444444444444": {
+                "expiresAt": now_ts + 1800,
+                "durationSec": 720,
+                "griefCount": 0,
+                "hopCount": 1,
+                "dodgeCount": 1,
+                "shardsPerHr": 15000,
+                "killsPerHr": 1400,
+                "mode": "combat",
+            },
+            "luatrn01-1111-2222-3333-444444444444": {
+                "expiresAt": now_ts + 1800,
+                "durationSec": 1800,
+                "griefCount": 0,
+                "grief_count": 3,
+                "hopCount": 0,
+                "dodgeCount": 0,
+                "shardsPerHr": 0,
+                "killsPerHr": 0,
+                "mode": "train",
+            },
+            "luatrn02-1111-2222-3333-444444444444": {
+                "expiresAt": now_ts + 1800,
+                "durationSec": 600,
+                "griefCount": 0,
+                "hopCount": 0,
+                "dodgeCount": 0,
+                "shardsPerHr": 0,
+                "killsPerHr": 0,
+                "mode": "train",
+            },
+        }
+
+        cmb_id, cmb_detail = rw.select_golden_server_job_id(lua_yield_mem, live, now_ts=now_ts)
+        self.assertEqual(cmb_id, "luacmb00-1111-2222-3333-444444444444")
+        self.assertEqual(cmb_detail, "golden:3/20")
+
+        trn_id, trn_detail = rw.select_golden_server_job_id(
+            lua_yield_mem,
+            live,
+            exclude_job_id="luacmb00-1111-2222-3333-444444444444",
+            now_ts=now_ts,
+        )
+        self.assertEqual(trn_id, "luatrn01-1111-2222-3333-444444444444")
+        self.assertEqual(trn_detail, "golden:4/20")
+
+        rejected_only = {
+            k: v
+            for k, v in lua_yield_mem.items()
+            if k not in ("luacmb00-1111-2222-3333-444444444444", "luatrn01-1111-2222-3333-444444444444", "luatrn02-1111-2222-3333-444444444444")
+        }
+        rej_id, rej_detail = rw.select_golden_server_job_id(rejected_only, live, now_ts=now_ts)
+        self.assertIsNone(rej_id)
+        self.assertEqual(rej_detail, "")
+
     def test_pick_roblox_server_job_id_golden_bridge_and_zero_network_normal(self) -> None:
         import json as _json
         import time as _time

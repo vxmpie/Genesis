@@ -2179,6 +2179,78 @@ class TestDiscordV55ProactiveOps(unittest.IsolatedAsyncioTestCase):
             self.assertIn("PVP SESSION SUMMARY", json.dumps(posted_alerts[0][2], ensure_ascii=False))
             self.assertEqual(mock_adb_cmd.call_args_list[-1].args[:2], ("auto_best", {"profile": "best_afk"}))
 
+    def test_v91_live_lua_camelcase_nemesis_and_msjf_schema_parity(self) -> None:
+        live_lua_diag = {
+            "version": "v9.1.0",
+            "rankName": "Grandmaster",
+            "timestamp": "2026-12-30 19:45:00",
+            "stats": {"TP": 2e28, "BT": 1.2e28},
+            "rates": {"BT": 5e28},
+            "perf": {"fps": 60, "ramMB": 1050.0},
+            "nemesisGuard": {
+                "guardEnabled": True,
+                "autoBountyEnabled": True,
+                "onlineCount": 1,
+                "names": ["ApexGriefer"],
+                "lastAction": "evade_hop",
+            },
+            "msJfPacing": {
+                "mode": "ECO",
+                "smartPacingEnabled": True,
+            },
+            "rateHealth": {"status": "OK"},
+        }
+        with patch.object(
+            discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")
+        ), patch.object(discord_roblox, "_ensure_adb_connected"), patch.object(
+            discord_roblox, "read_adb_json_file", return_value=live_lua_diag
+        ):
+            sp = discord_roblox.get_live_spts_snapshot()
+
+        self.assertTrue(sp["nemesis_guard"]["guard_enabled"])
+        self.assertTrue(sp["nemesis_guard"]["auto_bounty"])
+        self.assertEqual(sp["nemesis_guard"]["online_count"], 1)
+        self.assertEqual(sp["nemesis_guard"]["names"], ["ApexGriefer"])
+        self.assertEqual(sp["ms_jf_pacing"]["mode"], "ECO")
+        self.assertTrue(sp["ms_jf_pacing"]["smart_pacing"])
+
+        snake_diag = copy.deepcopy(live_lua_diag)
+        snake_diag["nemesisGuard"] = {
+            "guard_enabled": True,
+            "auto_bounty": True,
+            "online_count": 0,
+            "names": [],
+            "last_action": "clear",
+        }
+        snake_diag["msJfPacing"] = {
+            "mode": "FAST",
+            "smart_pacing": True,
+        }
+        with patch.object(
+            discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")
+        ), patch.object(discord_roblox, "_ensure_adb_connected"), patch.object(
+            discord_roblox, "read_adb_json_file", return_value=snake_diag
+        ):
+            sp_snake = discord_roblox.get_live_spts_snapshot()
+
+        self.assertTrue(sp_snake["nemesis_guard"]["auto_bounty"])
+        self.assertTrue(sp_snake["ms_jf_pacing"]["smart_pacing"])
+
+        explicit_false_diag = copy.deepcopy(live_lua_diag)
+        explicit_false_diag["nemesisGuard"]["autoBountyEnabled"] = False
+        explicit_false_diag["nemesisGuard"]["autoBounty"] = True
+        explicit_false_diag["msJfPacing"]["smartPacingEnabled"] = False
+        explicit_false_diag["msJfPacing"]["smartPacing"] = True
+        with patch.object(
+            discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")
+        ), patch.object(discord_roblox, "_ensure_adb_connected"), patch.object(
+            discord_roblox, "read_adb_json_file", return_value=explicit_false_diag
+        ):
+            sp_false = discord_roblox.get_live_spts_snapshot()
+
+        self.assertFalse(sp_false["nemesis_guard"]["auto_bounty"])
+        self.assertFalse(sp_false["ms_jf_pacing"]["smart_pacing"])
+
 
 if __name__ == "__main__":
     unittest.main()

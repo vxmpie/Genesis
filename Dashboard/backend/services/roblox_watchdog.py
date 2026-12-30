@@ -889,13 +889,34 @@ def select_golden_server_job_id(
         if not isinstance(entry, dict):
             continue
 
-        expires_at = _safe_num_float(entry.get("expires_at"), 0.0)
-        grief_count = _safe_num_int(entry.get("grief_count"), 0)
-        hop_count = _safe_num_int(entry.get("hop_count"), 0)
-        dodge_count = _safe_num_int(entry.get("dodge_count"), 0)
-        dur_sec = _safe_num_int(entry.get("dur_sec"), 0)
-        shards_hr = _safe_num_float(entry.get("shards_hr"), 0.0)
-        kills_hr = _safe_num_float(entry.get("kills_hr"), 0.0)
+        expires_at = _safe_num_float(
+            entry["expiresAt"] if "expiresAt" in entry else entry.get("expires_at"),
+            0.0,
+        )
+        grief_count = _safe_num_int(
+            entry["griefCount"] if "griefCount" in entry else entry.get("grief_count"),
+            0,
+        )
+        hop_count = _safe_num_int(
+            entry["hopCount"] if "hopCount" in entry else entry.get("hop_count"),
+            0,
+        )
+        dodge_count = _safe_num_int(
+            entry["dodgeCount"] if "dodgeCount" in entry else entry.get("dodge_count"),
+            0,
+        )
+        dur_sec = _safe_num_int(
+            entry["durationSec"] if "durationSec" in entry else entry.get("dur_sec"),
+            0,
+        )
+        shards_hr = _safe_num_float(
+            entry["shardsPerHr"] if "shardsPerHr" in entry else entry.get("shards_hr"),
+            0.0,
+        )
+        kills_hr = _safe_num_float(
+            entry["killsPerHr"] if "killsPerHr" in entry else entry.get("kills_hr"),
+            0.0,
+        )
 
         if expires_at <= now_val or grief_count > 0 or dur_sec < 300 or hop_count >= 2:
             continue
