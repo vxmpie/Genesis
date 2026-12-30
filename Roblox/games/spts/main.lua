@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v9.0.0",
-    commit = "4b1ab31",
-    builtAt = "2026-12-30 18:21",
+    commit = "0ceb8b0",
+    builtAt = "2026-12-30 18:35",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "0ceb8b0", date = "2026-12-30", message = "fix(spts): reset stale 3D_OFF_15 adaptive FPS label when 3D render restores" },
+        { hash = "5e8b189", date = "2026-12-30", message = "build(spts): bundle v9.0.0 main.lua from 4b1ab31" },
         { hash = "4b1ab31", date = "2026-12-30", message = "feat(spts): ship v9.0.0 Grandmaster release, verify_v900 audit, and Discord #spts-live upgrade" },
         { hash = "a2a9963", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from cc35c7a" },
         { hash = "cc35c7a", date = "2026-12-30", message = "feat(spts): restore stationary concurrent MS/JF, add passive KI blitz, adaptive FPS, and shop harvester" },
         { hash = "0b1efcb", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from fa3fae4" },
         { hash = "fa3fae4", date = "2026-12-30", message = "feat(spts): add threat-tiered 620-stud proximity, AliveTime DEFCON, update handover, and 1-click PvP modes" },
         { hash = "388957c", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from 1afa55b" },
-        { hash = "1afa55b", date = "2026-12-30", message = "feat(spts): add Grandmaster Brain service with domino lookahead, quest-loan ROI, and decision journal" },
-        { hash = "420cb9a", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from ff018fc" },
     },
 }
 end
@@ -30284,6 +30284,13 @@ function PerfService.set3dRenderDisabled(disabled)
         RunService:Set3dRenderingEnabled(not renderDisabled)
     end)
     applyFpsCapFor3d(renderDisabled)
+    if renderDisabled == true then
+        cpuKillState.adaptiveFpsMode = "3D_OFF_15"
+        cpuKillState.adaptiveFpsTarget = 15
+    elseif Config.get("perf_adaptive_fps") ~= true then
+        cpuKillState.adaptiveFpsMode = "OFF"
+        cpuKillState.adaptiveFpsTarget = 0
+    end
     if type(toggleSyncFn) == "function" then
         pcall(toggleSyncFn, "perf_3d_disabled", renderDisabled)
     end
@@ -30899,7 +30906,10 @@ function cpuKillState.stepAdaptiveFps(now)
         return
     end
     if Config.get("perf_adaptive_fps") ~= true then
-        if cpuKillState.adaptiveFpsMode ~= "OFF" and cpuKillState.adaptiveFpsMode ~= "3D_OFF_15" then
+        if cpuKillState.adaptiveFpsMode == "3D_OFF_15" then
+            cpuKillState.adaptiveFpsMode = "OFF"
+            cpuKillState.adaptiveFpsTarget = 0
+        elseif cpuKillState.adaptiveFpsMode ~= "OFF" then
             cpuKillState.adaptiveFpsMode = "OFF"
             cpuKillState.adaptiveFpsTarget = 0
             applyFpsCapFor3d(false)
