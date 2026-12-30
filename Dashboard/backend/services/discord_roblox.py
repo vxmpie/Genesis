@@ -678,6 +678,10 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "next_rank": {},
             "hero_opp": {},
             "efficiency": {},
+            "brain_decision": {},
+            "alive_insurance": {},
+            "empirical_cadence": {},
+            "adaptive_fps_mode": "",
             "rep_tier": 0,
             "rep_bonus_pct": 0,
             "last_death_report": {},
@@ -740,6 +744,10 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "next_rank": {},
             "hero_opp": {},
             "efficiency": {},
+            "brain_decision": {},
+            "alive_insurance": {},
+            "empirical_cadence": {},
+            "adaptive_fps_mode": "",
             "rep_tier": 0,
             "rep_bonus_pct": 0,
             "last_death_report": {},
@@ -973,7 +981,56 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "actual_rate_sec": _safe_float(eff_raw.get("actualRatePerSec"), 0.0),
             "theoretical_rate_sec": _safe_float(eff_raw.get("theoreticalRatePerSec"), 0.0),
             "ratio_pct": ratio_pct,
+            "calibrated": bool(eff_raw.get("calibrated")),
+            "cadence": _optional_positive_float(eff_raw.get("cadence")),
         }
+
+    brain_raw = _as_dict(diag.get("brainDecision"))
+    brain_decision: dict = {}
+    if brain_raw:
+        brain_decision = {
+            "kind": str(brain_raw.get("kind") or "").strip()[:24],
+            "stat": str(brain_raw.get("stat") or "").strip().upper()[:8],
+            "rationale": str(brain_raw.get("rationale") or "").strip()[:88],
+            "domino_saved_sec": _safe_float(brain_raw.get("dominoSavedSec"), 0.0),
+        }
+
+    alive_raw = _as_dict(diag.get("aliveInsurance"))
+    alive_insurance: dict = {}
+    if alive_raw:
+        alive_insurance = {
+            "enabled": bool(alive_raw.get("enabled")),
+            "defcon": _safe_int(alive_raw.get("defcon"), 2),
+            "label": str(alive_raw.get("label") or "").strip()[:16],
+            "alive_pct": max(0.0, min(100.0, _safe_float(alive_raw.get("alivePct"), 0.0))),
+            "waiting_rank": str(alive_raw.get("waitingRank") or "").strip()[:40],
+        }
+
+    cadence_raw = _as_dict(diag.get("empiricalCadence"))
+    empirical_cadence: dict = {}
+    if cadence_raw:
+        for k, v in list(cadence_raw.items())[:16]:
+            key_s = str(k or "").strip()[:24]
+            if not key_s:
+                continue
+            if isinstance(v, dict):
+                empirical_cadence[key_s] = {
+                    str(sk)[:24]: (
+                        _safe_float(sv, 0.0)
+                        if isinstance(sv, (int, float)) and not isinstance(sv, bool)
+                        else (bool(sv) if isinstance(sv, bool) else str(sv or "")[:40])
+                    )
+                    for sk, sv in list(v.items())[:8]
+                }
+            elif isinstance(v, (int, float)) and not isinstance(v, bool):
+                empirical_cadence[key_s] = _safe_float(v, 0.0)
+            elif isinstance(v, bool):
+                empirical_cadence[key_s] = v
+            elif v is not None:
+                empirical_cadence[key_s] = str(v)[:40]
+
+    perf_stats_raw = _as_dict(diag.get("perfStats"))
+    adaptive_fps_mode = str(perf_stats_raw.get("adaptiveFpsMode") or "").strip()[:16]
 
     rep_bonus = _as_dict(v138.get("repBonus"))
     rep_tier = _safe_int(rep_bonus.get("tier"), 0)
@@ -1045,6 +1102,10 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         "next_rank": next_rank,
         "hero_opp": hero_opp,
         "efficiency": efficiency,
+        "brain_decision": brain_decision,
+        "alive_insurance": alive_insurance,
+        "empirical_cadence": empirical_cadence,
+        "adaptive_fps_mode": adaptive_fps_mode,
         "rep_tier": rep_tier,
         "rep_bonus_pct": rep_bonus_pct,
         "last_death_report": last_death_report,

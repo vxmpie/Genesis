@@ -3556,9 +3556,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src,
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -4202,10 +4202,10 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
         and "runtimeErrors = {}" in destroy_block
         and "runtimeErrorLastLogAt = {}" in destroy_block
-        and '"v8.9.0"' in build_src
-        and "v8.9.0" in init_src
-        and '"v8.9.0"' in watcher_src
-        and "v8.9.0" in tab_sys_src,
+        and '"v9.0.0"' in build_src
+        and "v9.0.0" in init_src
+        and '"v9.0.0"' in watcher_src
+        and "v9.0.0" in tab_sys_src,
     )
 
 
@@ -4614,10 +4614,10 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and "Watcher.getRateHealth()" in sy_ui_src
         and "wh_stall_drop_pct" in sy_ui_src
         and "wh_stall_min_sec" in sy_ui_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_ui_src,
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_ui_src,
     )
 
 
@@ -4687,10 +4687,10 @@ def test_v7_0_1_audit_hotfixes() -> None:
 
     check(
         "v7.0.5 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_ui_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_ui_src,
     )
 
 
@@ -4770,10 +4770,10 @@ def test_v7_0_2_anti_explosion_defense() -> None:
 
     check(
         "v7.0.2 #6: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_ui_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_ui_src,
     )
 
 
@@ -4844,10 +4844,10 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
 
     check(
         "v7.0.3 #5: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_ui_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_ui_src,
     )
 
 
@@ -4959,10 +4959,10 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
 
     check(
         "v7.0.4 #8: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_ui_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_ui_src,
     )
 
 
@@ -5050,10 +5050,10 @@ def test_v7_0_5_parallel_blitz_and_bbgui_fix() -> None:
 
     check(
         "v7.0.5 #4: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_ui_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_ui_src,
     )
 
 
@@ -5389,10 +5389,10 @@ def test_phase5_v1_35_predictive_and_sniper() -> None:
         and "35% Relative Yield Floor + Marginal-Yield Optimizer (>2% net cycle shards/s gain)" in cb_ui_src
         and "combatPhase5 = combatPhase5" in watcher_src
         and "perfStats = perfStats" in watcher_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_ui_src,
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_ui_src,
     )
 
 
@@ -5432,7 +5432,7 @@ def test_verify_v135_harness() -> None:
     check(
         "Verify v1.35: tab_system.lua button runs async via task.spawn",
         'local VerifyV135 = require("verify_v135")' in sy_ui_src
-        and 'Text = "Verify v8.9.0"' in sy_ui_src
+        and 'Text = "Verify v9.0.0"' in sy_ui_src
         and "task.spawn(function()" in sy_ui_src
         and "pcall(VerifyV135.run" in sy_ui_src,
     )
@@ -5500,10 +5500,10 @@ def test_v7_1_1_hotfix_regressions() -> None:
     )
     check(
         "v7.1.1: version bump across build.py, init.lua, watcher.lua, tab_system.lua",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_ui_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_ui_src,
     )
 
 
@@ -5652,7 +5652,7 @@ def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
 
     check(
         "v7.2.0 Phase 3: Verify v7.5.0 button, v720/v730/v740/v750 audit buckets & v7.5.0 version parity",
-        'Text = "Verify v8.9.0"' in tab_sys_src
+        'Text = "Verify v9.0.0"' in tab_sys_src
         and "v720 = collectV720Audit(" in verify_src
         and "v730 = collectV730Audit(" in verify_src
         and "v740 = collectV740Audit(" in verify_src
@@ -5660,11 +5660,11 @@ def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
         and "head9StealthNoFalsePositive" in verify_src
         and "piecewiseEtaValid" in verify_src
         and "clampToWorldBoundsAvailable" in verify_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
     )
 
 
@@ -5790,7 +5790,7 @@ def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
 
     check(
         "v7.5.0: Verify v7.5.0, v730/v740/v750 buckets, powerIntelSource fix & version parity",
-        'Text = "Verify v8.9.0"' in tab_sys_src
+        'Text = "Verify v9.0.0"' in tab_sys_src
         and "local function collectV730Audit(" in verify_src
         and "v730 = collectV730Audit(" in verify_src
         and "local function collectV740Audit(" in verify_src
@@ -5798,11 +5798,11 @@ def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
         and "local pwrIntelOk = (pwrSource ~= \"none\") or (lbCacheCount > 0) or (anyOtherPlayerDecoded == true)" in verify_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
     )
 
 
@@ -5882,12 +5882,12 @@ def test_v7_4_0_hyper_cycle_and_ratio_fixes() -> None:
         and "v740 = collectV740Audit(" in verify_src
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
     )
 
 
@@ -5972,7 +5972,7 @@ def test_v7_5_0_proximity_wake_dual_perch_and_hide_armor_intel() -> None:
     # 5. Verify v7.5.0 & version parity
     check(
         "v7.5.0 Release: Verify v7.5.0 button, v750 bucket & version parity",
-        'Text = "Verify v8.9.0"' in tab_sys_src
+        'Text = "Verify v9.0.0"' in tab_sys_src
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
         and "visitedZoneCount" in verify_src
@@ -5980,11 +5980,11 @@ def test_v7_5_0_proximity_wake_dual_perch_and_hide_armor_intel() -> None:
         and "dualPerchUnsupported" in verify_src
         and "leaderboardBoardCounts" in verify_src
         and "VERIFY_V820" in verify_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
     )
 
 
@@ -6069,7 +6069,7 @@ def test_v7_6_0_immortal_zone9_shield_and_tight_blitz() -> None:
     # 5. Verify v7.6.0, v760 audit bucket & version parity
     check(
         "v7.6.0 Release: Verify v7.6.0 button, v760 bucket, immortalShieldZeroDeaths & version parity",
-        'Text = "Verify v8.9.0"' in tab_sys_src
+        'Text = "Verify v9.0.0"' in tab_sys_src
         and "local function collectV760Audit(" in verify_src
         and "v760 = collectV760Audit(" in verify_src
         and "immortalShieldZeroDeaths" in verify_src
@@ -6077,11 +6077,11 @@ def test_v7_6_0_immortal_zone9_shield_and_tight_blitz() -> None:
         and "tightBlitz" in verify_src
         and "armorCalibration" in verify_src
         and "VERIFY_V820" in verify_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
     )
 
 
@@ -6129,18 +6129,18 @@ def test_v7_7_0_apex_zero_death_and_unthrottled_prewarp() -> None:
     # 3. Verify v7.8.0 button, v770 audit bucket & version parity
     check(
         "v7.7.0 Release: Verify v7.8.0 button, v770 bucket & version parity",
-        'Text = "Verify v8.9.0"' in tab_sys_src
+        'Text = "Verify v9.0.0"' in tab_sys_src
         and "local function collectV770Audit(" in verify_src
         and "v770 = collectV770Audit(" in verify_src
         and "zeroDeathShield" in verify_src
         and "hyperBlitz" in verify_src
         and "frostWraithReadiness" in verify_src
         and "VERIFY_V820" in verify_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
     )
 
 
@@ -6195,17 +6195,17 @@ def test_v7_8_0_quad_farm_godmode_and_beam_dodge() -> None:
     # 4. Verify v7.8.0 button, sniperCatalog.zones fix, v780 bucket & version parity
     check(
         "v7.8.0 Release: Verify v7.8.0, sniperCatalog.zones fix, v780 bucket & version parity",
-        'Text = "Verify v8.9.0"' in tab_sys_src
+        'Text = "Verify v9.0.0"' in tab_sys_src
         and 'sniperCatalogCount = (type(catalog) == "table" and type(catalog.zones) == "table") and #catalog.zones or 0' in verify_src
         and "v780 = collectV780Audit(" in verify_src
         and "godmodeShield = {" in verify_src
         and "quadFarm = {" in verify_src
         and "VERIFY_V820" in verify_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
     )
 
 
@@ -6261,7 +6261,7 @@ def test_v7_9_0_sovereign_apex_and_v1590_compat() -> None:
     # 4. Verify v7.9.2 button, v790 audit bucket & version parity
     check(
         "v7.9.2 Release: Verify v7.9.2 button, v790 audit bucket & version parity",
-        'Text = "Verify v8.9.0"' in tab_sys_src
+        'Text = "Verify v9.0.0"' in tab_sys_src
         and "v790 = collectV790Audit(" in verify_src
         and "sovereignShield = {" in verify_src
         and "blitzCycle = {" in verify_src
@@ -6269,11 +6269,11 @@ def test_v7_9_0_sovereign_apex_and_v1590_compat() -> None:
         and "uiDodgeCount =" in verify_src
         and "idleBtDipEnabled =" in verify_src
         and "VERIFY_V820" in verify_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
     )
 
 
@@ -6759,13 +6759,13 @@ def test_v7_9_1_hotfix_contracts() -> None:
         "v7.9.2 Release: zeroDamageMobs safeMult aligned & version parity across all entry files",
         "local safeMult = math.max(10, rh * 2.0)" in verify_src
         and "if zoneFs > 0 and liveBt > (zoneFs * safeMult) then" in verify_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
         and "VERIFY_V820" in verify_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
     )
 
 
@@ -6825,12 +6825,12 @@ def test_v7_9_2_apex_polish_and_xp_split() -> None:
     # 4. Version parity v7.9.5
     check(
         "v7.9.5 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src,
     )
 
@@ -6895,12 +6895,12 @@ def test_v7_9_3_atomic_wake_sidestep_and_softdead() -> None:
     # 5. Version parity v7.9.5
     check(
         "v7.9.5 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src,
     )
@@ -6987,12 +6987,12 @@ def test_v7_9_4_smart_roi_active_tier_and_ui_clipping() -> None:
         "v7.9.5 Release: upgradeAllowed/longTermStat audit & version parity",
         "upgradeAllowed = upgradeSvc and safeCall(upgradeSvc.getAllowedStats) or nil" in verify_src
         and "longTermStat = questSvc and safeCall(questSvc.getUnderlyingLongTermStat) or nil" in verify_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src,
     )
@@ -7039,12 +7039,12 @@ def test_v7_9_5_special_npc_truthy_zero_fix() -> None:
     # 3. Version parity v7.9.5 across all 5 release files
     check(
         "v7.9.5 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src,
     )
@@ -7123,12 +7123,12 @@ def test_v7_9_6_zero_safezone_traps_and_instant_hop() -> None:
     # 5. Version parity v7.9.6 & zeroSafeZoneTraps verify telemetry
     check(
         "v7.9.6 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src
         and "zeroSafeZoneTraps" in verify_src,
@@ -7236,12 +7236,12 @@ def test_v7_9_7_update_137_and_xmas_event() -> None:
     # 7. Version parity v7.9.7 & v137 verify bucket
     check(
         "v7.9.7 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src
         and "v137 = v137Audit" in verify_src,
@@ -7335,12 +7335,12 @@ def test_v7_9_8_delta_key_lock_fortress() -> None:
 
     check(
         "v7.9.8 Release: version parity & verify_v135 sovereignShield.deltaKey audit",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src
         and "deltaKey = safeCall(State.getDeltaKeyStatus, true)" in verify_src,
@@ -7406,12 +7406,12 @@ def test_v7_9_9_safe_dual_perch_and_upgrade_anchor() -> None:
 
     check(
         "v8.0.0 Release: version parity across build/init/watcher/tab_system/verify",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src,
     )
@@ -7973,16 +7973,16 @@ def test_v8_0_0_wave4_sovereign_ui_and_release() -> None:
         and "UpgradeService.buyEventNpcWithTimeCoins" in prog_ui_src
         and "UpgradeService.buyTimeCoinOffer" in prog_ui_src
         and "Rejoin Hook:" in sys_ui_src
-        and 'Text = "Verify v8.9.0"' in sys_ui_src,
+        and 'Text = "Verify v9.0.0"' in sys_ui_src,
     )
 
     check(
         "v8.0.0 W4 Release Parity: v8.0.0 & VERIFY_V800 across all 6 release files",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sys_ui_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sys_ui_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "v800 = v800Audit" in verify_src
         and "rejoinHookActive" in verify_src
@@ -8103,12 +8103,12 @@ def test_v8_0_1_update_138_adaptation() -> None:
         and "1,000/min" not in prog_src
         and "State.getRankTokenPerMin" in prog_src
         and "State.getReputationBonusInfo" in prog_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sys_src
-        and 'Text = "Verify v8.9.0"' in sys_src
-        and 'or "v8.9.0"' in verify_src
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sys_src
+        and 'Text = "Verify v9.0.0"' in sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "v138 = v138Audit" in verify_src,
     )
@@ -8176,12 +8176,12 @@ def test_v8_0_2_wave2_audit_fixes() -> None:
 
     check(
         "v8.0.2 Release Parity: version, Verify v8.0.2, and estimatedColdRates in v138Audit",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sys_src
-        and 'Text = "Verify v8.9.0"' in sys_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sys_src
+        and 'Text = "Verify v9.0.0"' in sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src
         and "estimatedColdRates" in verify_src,
@@ -8368,12 +8368,12 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
     )
     check(
         "v8.1.0 W3 Release Parity: v8.1.0, VERIFY_V810, and v810Audit across release files",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sys_src
-        and 'Text = "Verify v8.9.0"' in sys_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sys_src
+        and 'Text = "Verify v9.0.0"' in sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src
         and "v810 = v810Audit" in verify_src
@@ -8592,12 +8592,12 @@ def test_v8_1_1_sovereign_combat_overhaul() -> None:
     )
     check(
         "v8.1.1 Release Parity: version, VERIFY_V820, safeOnlyBlitzVerified across release files",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src
         and "blitzSniperWeave =" in verify_src
@@ -8660,12 +8660,12 @@ def test_v8_1_2_final_polish() -> None:
     )
     check(
         "v8.1.2 Release Parity: version, VERIFY_V820, Verify v8.1.3 across release files",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src,
     )
@@ -8741,12 +8741,12 @@ def test_v8_1_3_upgrade_shortq_and_z9_hazard_guard() -> None:
     )
     check(
         "v8.1.3 Release Parity: version, VERIFY_V820, Verify v8.1.3 across release files",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src,
     )
@@ -8853,12 +8853,12 @@ def test_v8_1_4_quest_eta_rank_and_dumper_guard() -> None:
 
     check(
         "v8.1.5 Release Parity: version, VERIFY_V820, Verify v8.1.5 across release files",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src
         and "VERIFY_V820" in verify_src
         and "VERIFY_V820_ERR" in verify_src,
     )
@@ -8949,12 +8949,12 @@ def test_v8_1_5_update_139_native_armor() -> None:
         and "serverLbTagSummary" in verify_src
         and "monsterBeamGuardActive = true" in verify_src
         and "VERIFY_V820" in verify_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.1.5 version parity or v139 verify bucket incomplete",
     )
 
@@ -9087,12 +9087,12 @@ def test_v8_2_0_peak_efficiency_overdrive() -> None:
         and "compactMiniHudReady = true" in verify_src
         and 'skillLvlCachePath = "GenesisHub/cache/skill_lvl_caps.json"' in verify_src
         and "VERIFY_V820" in verify_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.2.0 version parity or v820 verify bucket incomplete",
     )
 
@@ -9283,12 +9283,12 @@ def test_v8_2_1_phase1_quest_eta_and_audit_probe() -> None:
 
     check(
         "v8.2.1.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.2.1 version parity mismatch across release files",
     )
 
@@ -9422,12 +9422,12 @@ def test_v8_2_2_phase2_regressions() -> None:
 
     check(
         "v8.2.2.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.2.3 version parity mismatch across release files",
     )
 
@@ -9617,12 +9617,12 @@ def test_v8_2_3_phase3_regressions() -> None:
     # 7. Release parity v8.2.3
     check(
         "v8.2.3.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.6.1 version parity mismatch across release files",
     )
 
@@ -9725,12 +9725,12 @@ def test_v8_2_4_oscillation_dumbbell_and_self_tp() -> None:
     # 5. v8.2.4 release parity
     check(
         "v8.2.4.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.6.1 version parity mismatch across release files",
     )
 
@@ -9855,12 +9855,12 @@ def test_v8_2_5_phase4_hardening_locks_and_telemetry() -> None:
     # 7. v8.2.5 release parity
     check(
         "v8.2.5.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.6.1 version parity mismatch across release files",
     )
 
@@ -10047,12 +10047,12 @@ def test_v8_3_0_phase5a_executive_ui() -> None:
     # 6. v8.4.0 Release Parity
     check(
         "v8.3.0.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in tab_sys_src
-        and 'Text = "Verify v8.9.0"' in tab_sys_src
-        and 'or "v8.9.0"' in verify_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in tab_sys_src
+        and 'Text = "Verify v9.0.0"' in tab_sys_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.6.1 version parity mismatch across release files",
     )
 
@@ -10205,12 +10205,12 @@ def test_v8_3_1_phase5b_tabs_overhaul() -> None:
 
     check(
         "v8.4.0.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_src
-        and 'Text = "Verify v8.9.0"' in sy_src
-        and 'or "v8.9.0"' in verify_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_src
+        and 'Text = "Verify v9.0.0"' in sy_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.6.1 version parity mismatch across release files",
     )
 
@@ -10330,12 +10330,12 @@ def test_v8_4_0_phase6_obsidian_sovereign_3() -> None:
 
     check(
         "v8.4.0.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_src
-        and 'Text = "Verify v8.9.0"' in sy_src
-        and 'or "v8.9.0"' in verify_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_src
+        and 'Text = "Verify v9.0.0"' in sy_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.6.1 version parity mismatch across release files",
     )
 
@@ -10426,12 +10426,12 @@ def test_v8_4_1_phase7_contracts() -> None:
 
     check(
         "v8.4.1.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_src
-        and 'Text = "Verify v8.9.0"' in sy_src
-        and 'or "v8.9.0"' in verify_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_src
+        and 'Text = "Verify v9.0.0"' in sy_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.6.1 version parity mismatch across release files",
     )
 
@@ -10522,12 +10522,12 @@ def test_v8_5_0_phase8_contracts() -> None:
 
     check(
         "v8.5.0.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_src
-        and 'Text = "Verify v8.9.0"' in sy_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_src
+        and 'Text = "Verify v9.0.0"' in sy_src
+        and 'or "v9.0.0"' in verify_src
         and "v850SleighConfigProbe" in verify_src,
         "v8.6.1 version parity mismatch across release files",
     )
@@ -10652,12 +10652,12 @@ def test_v8_6_0_phase10_contracts() -> None:
 
     check(
         "v8.6.1.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_src
-        and 'Text = "Verify v8.9.0"' in sy_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_src
+        and 'Text = "Verify v9.0.0"' in sy_src
+        and 'or "v9.0.0"' in verify_src
         and "v860AutoBestReady" in verify_src
         and "v860LagCatchupReady" in verify_src
         and "v860RemoteCmdBridgeReady" in verify_src,
@@ -10767,12 +10767,12 @@ def test_v8_6_1_contracts() -> None:
 
     check(
         "v8.6.1.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_src
-        and 'Text = "Verify v8.9.0"' in sy_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_src
+        and 'Text = "Verify v9.0.0"' in sy_src
+        and 'or "v9.0.0"' in verify_src
         and "v861CleanTravelInstant" in verify_src
         and "v861FallbackBt" in verify_src,
         "v8.6.1 version parity mismatch across release files",
@@ -10847,12 +10847,12 @@ def test_v8_6_2_contracts() -> None:
 
     check(
         "v8.7.0.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sy_src
-        and 'Text = "Verify v8.9.0"' in sy_src
-        and 'or "v8.9.0"' in verify_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sy_src
+        and 'Text = "Verify v9.0.0"' in sy_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.7.3 version parity mismatch across release files",
     )
 
@@ -11123,12 +11123,12 @@ def test_v8_7_phase2_contracts() -> None:
 
     check(
         "v8.7.P2.VerifyAndReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sys_src
-        and 'Text = "Verify v8.9.0"' in sys_src
-        and 'or "v8.9.0"' in verify_src
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sys_src
+        and 'Text = "Verify v9.0.0"' in sys_src
+        and 'or "v9.0.0"' in verify_src
         and "v870FormatPctAdaptive" in verify_src
         and "v870ResetGateReady" in verify_src
         and "v870NextRankProgressReady" in verify_src
@@ -11166,12 +11166,12 @@ def test_v8_7_1_hotfix_contracts() -> None:
     )
     check(
         "v8.7.2.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sys_src
-        and 'Text = "Verify v8.9.0"' in sys_src
-        and 'or "v8.9.0"' in verify_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sys_src
+        and 'Text = "Verify v9.0.0"' in sys_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.7.3 version parity mismatch across release files",
     )
 
@@ -11218,12 +11218,12 @@ def test_v8_7_2_hardening_contracts() -> None:
     )
     check(
         "v8.7.2.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sys_src
-        and 'Text = "Verify v8.9.0"' in sys_src
-        and 'or "v8.9.0"' in verify_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sys_src
+        and 'Text = "Verify v9.0.0"' in sys_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.7.3 version parity mismatch across release files",
     )
 
@@ -11255,12 +11255,12 @@ def test_v8_7_3_remote_audit_contracts() -> None:
     )
     check(
         "v8.7.3.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sys_src
-        and 'Text = "Verify v8.9.0"' in sys_src
-        and 'or "v8.9.0"' in verify_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sys_src
+        and 'Text = "Verify v9.0.0"' in sys_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.7.3 version parity mismatch across release files",
     )
 
@@ -11395,12 +11395,12 @@ def test_v8_8_0_contracts() -> None:
     # Version Parity v8.8.0
     check(
         "v8.8.0.ReleaseParity",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sys_src
-        and 'Text = "Verify v8.9.0"' in sys_src
-        and 'or "v8.9.0"' in verify_src,
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sys_src
+        and 'Text = "Verify v9.0.0"' in sys_src
+        and 'or "v9.0.0"' in verify_src,
         "v8.8.0 version parity mismatch across release files",
     )
 
@@ -11553,13 +11553,13 @@ def test_v8_9_0_contracts() -> None:
     # 6. Version Parity v8.9.0 + Clean main.lua Bundle
     check(
         "v8.9.0.ReleaseParityAndBundle",
-        '"version": "v8.9.0"' in build_src
-        and 'or "v8.9.0"' in init_src
-        and 'or "v8.9.0"' in watcher_src
-        and 'or "v8.9.0"' in sys_src
-        and 'Text = "Verify v8.9.0"' in sys_src
-        and 'or "v8.9.0"' in verify_src
-        and 'version = "v8.9.0"' in main_lua
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sys_src
+        and 'Text = "Verify v9.0.0"' in sys_src
+        and 'or "v9.0.0"' in verify_src
+        and 'version = "v9.0.0"' in main_lua
         and "evaluateBtThermalDecision" in main_lua
         and "computeServerCandidateScore" in main_lua
         and "getServerYieldMemorySummary" in main_lua
@@ -12521,8 +12521,54 @@ def test_v9_0_phase5_contracts() -> None:
     )
 
 
+def test_v9_0_phase6_contracts() -> None:
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    verify_path = SPTS_SRC / "verify_v135.lua"
+    verify_src = verify_path.read_text(encoding="utf-8")
+
+    check(
+        "v9.0.P6.VersionParity",
+        '"version": "v9.0.0"' in build_src
+        and 'or "v9.0.0"' in init_src
+        and 'or "v9.0.0"' in watcher_src
+        and 'or "v9.0.0"' in sys_src
+        and 'Text = "Verify v9.0.0"' in sys_src
+        and 'or "v9.0.0"' in verify_src
+        and '"Verify v9.0.0 already running"' in verify_src
+        and '"Verify v9.0.0: %d/%d passed (%d failed)%s"' in verify_src
+        and '"Verify v9.0.0 error: "' in verify_src,
+        "v9.0.0 version parity failed across SPTS modules",
+    )
+
+    check(
+        "v9.0.P6.VerifyV900AuditAndSummaryChecks",
+        "local function collectV900Audit(svc, trainSvc, combatSvc, perfSvc, gearSvc)" in verify_src
+        and "v900 = collectV900Audit(svc, trainSvc, combatSvc, perfSvc, gearSvc)" in verify_src
+        and 'if type(report.v900) == "table" then' in verify_src
+        and '"v900EmpiricalCadenceReady"' in verify_src
+        and '"v900GrandmasterBrainReady"' in verify_src
+        and '"v900ThreatTieredProxReady"' in verify_src
+        and '"v900PvpModesReady"' in verify_src
+        and '"v900PassiveKiAndAdaptiveFpsReady"' in verify_src
+        and '"v900TrainYieldMemoryFixed"' in verify_src,
+        "verify_v135.lua missing collectV900Audit or one of the 6 v900 summaryChecks",
+    )
+
+    v_funcs = analyze_luau_function_locals(verify_path)
+    v_chunk = dict(v_funcs).get("<chunk>", 999)
+    v_max_fn, v_max_cnt = max(v_funcs, key=lambda x: x[1])
+    check(
+        "v9.0.P6.VerifyV135LocalBudget",
+        v_chunk <= 52 and v_max_cnt < 160,
+        f"chunk={v_chunk}, max={v_max_fn}:{v_max_cnt}",
+    )
+
+
 def main() -> int:
-    print("=== Genesis Hub SPTS v8.9.0 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v9.0.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -12654,6 +12700,7 @@ def main() -> int:
     test_v9_0_phase3_contracts()
     test_v9_0_phase4_contracts()
     test_v9_0_phase5_contracts()
+    test_v9_0_phase6_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

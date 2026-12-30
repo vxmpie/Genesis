@@ -822,7 +822,7 @@ class TestDiscordV52PortfolioEdition(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Active (BT): `39.2Oc/h`", json.dumps(board))
         remote_row = board["components"][1]["components"][0]
         self.assertEqual(remote_row["custom_id"], "sel:spts_remote")
-        self.assertEqual(len(remote_row["options"]), 9)
+        self.assertEqual(len(remote_row["options"]), 11)
 
         bp_fs = discord_roblox._format_next_breakpoint(
             {"nextBreakpoint": {"label": "BT Fallback", "progressPct": 10, "jumpMult": 2}},
@@ -1935,6 +1935,94 @@ class TestDiscordV55ProactiveOps(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(missing["available"])
         self.assertEqual(missing["scripts_changed"], 0)
         self.assertTrue(len(missing["summary_lines"]) >= 1)
+
+    def test_v900_spts_live_telemetry_and_pvp_remote_controls(self) -> None:
+        v900_diag = {
+            "version": "v9.0.0",
+            "rankName": "Overlord",
+            "timestamp": "2026-12-30 18:10:00",
+            "activeMode": "Train BT",
+            "currentZone": "Acid Bath",
+            "doing": "Death-Train BT",
+            "stats": {"TP": 2e28, "FS": 4e27, "BT": 1.2e28, "PP": 2e24, "Tokens": 50000, "Shards": 9000},
+            "rates": {"BT": 5e28, "FS": 1e26, "PP": 1e22, "Kills": 0, "Shards": 0, "Tokens": 8000},
+            "perf": {"fps": 60, "ramMB": 1100.0},
+            "perfStats": {"adaptiveFpsMode": "AFK_15"},
+            "efficiency": {
+                "stat": "BT",
+                "actualRatePerSec": 1.38e25,
+                "theoreticalRatePerSec": 1.40e25,
+                "ratioPct": 98.6,
+                "calibrated": True,
+                "cadence": 1.04,
+            },
+            "empiricalCadence": {
+                "BT": {"cadence": 1.04, "samples": 42, "calibrated": True},
+            },
+            "brainDecision": {
+                "kind": "DOMINO_SNIPE",
+                "stat": "BT",
+                "rationale": "Domino snipe BT x10 saves 2h 15m across 2 quests",
+                "dominoSavedSec": 8100,
+            },
+            "aliveInsurance": {
+                "enabled": True,
+                "defcon": 1,
+                "label": "DEFCON 1",
+                "alivePct": 78.5,
+                "waitingRank": "Grandmaster",
+            },
+            "rateHealth": {"status": "OK"},
+        }
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
+            discord_roblox, "_ensure_adb_connected"
+        ), patch.object(discord_roblox, "read_adb_json_file", return_value=v900_diag):
+            sp = discord_roblox.get_live_spts_snapshot()
+
+        self.assertTrue(sp["online"])
+        self.assertEqual(sp["version"], "v9.0.0")
+        self.assertEqual(sp["brain_decision"]["kind"], "DOMINO_SNIPE")
+        self.assertEqual(sp["brain_decision"]["stat"], "BT")
+        self.assertAlmostEqual(sp["brain_decision"]["domino_saved_sec"], 8100.0)
+        self.assertEqual(sp["alive_insurance"]["defcon"], 1)
+        self.assertEqual(sp["alive_insurance"]["waiting_rank"], "Grandmaster")
+        self.assertTrue(sp["efficiency"]["calibrated"])
+        self.assertAlmostEqual(sp["efficiency"]["cadence"], 1.04)
+        self.assertEqual(sp["adaptive_fps_mode"], "AFK_15")
+        self.assertIn("BT", sp["empirical_cadence"])
+
+        payload = discord_templates.build_spts_board_payload(sp, "dual")
+        dumped = json.dumps(payload, ensure_ascii=False)
+        self.assertIn("BRAIN: Domino snipe BT x10 saves 2h 15m across 2 quests", dumped)
+        self.assertIn("DEFCON 1 (PROTECT)", dumped)
+        self.assertIn("EFF 98.6% (cal)", dumped)
+        self.assertIn("FPS Gear: `AFK_15`", dumped)
+        self.assertIsNone(_DASH_RE.search(dumped))
+
+        remote_sel = None
+        for row in payload.get("components", []):
+            for comp in row.get("components", []):
+                if comp.get("custom_id") == "sel:spts_remote":
+                    remote_sel = comp
+        self.assertIsNotNone(remote_sel)
+        opts_by_val = {opt["value"]: opt for opt in remote_sel["options"]}
+        self.assertIn("auto_best:hero_hunter", opts_by_val)
+        self.assertIn("auto_best:pvp_rampage", opts_by_val)
+        self.assertTrue(opts_by_val["auto_best:hero_hunter"]["emoji"].get("name"))
+        self.assertTrue(opts_by_val["auto_best:pvp_rampage"]["emoji"].get("name"))
+
+        self.assertEqual(
+            discord_bot._parse_spts_remote_selection("auto_best:hero_hunter"),
+            ("auto_best", {"profile": "hero_hunter"}),
+        )
+        self.assertEqual(
+            discord_bot._parse_spts_remote_selection("auto_best:pvp_rampage"),
+            ("auto_best", {"profile": "pvp_rampage"}),
+        )
+
+        bp_md = discord_templates.build_server_blueprint_markdown({}, [])
+        self.assertIn("Hero Hunter (PvP)", bp_md)
+        self.assertIn("PvP Rampage (All)", bp_md)
 
 
 if __name__ == "__main__":

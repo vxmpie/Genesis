@@ -726,7 +726,7 @@ def build_spts_board_payload(
     eff_ratio = eff.get("ratio_pct")
     eff_suffix = ""
     if isinstance(eff_ratio, (int, float)) and not isinstance(eff_ratio, bool) and math.isfinite(eff_ratio) and eff_ratio > 0:
-        eff_suffix = f"  |  EFF {eff_ratio:.1f}%"
+        eff_suffix = f"  |  EFF {eff_ratio:.1f}% (cal)" if eff.get("calibrated") else f"  |  EFF {eff_ratio:.1f}%"
 
     flight_lines = [
         f"LINK : {status_ansi}  |  VER: {s.get('version', 'offline')}  |  WD: {wd_color}{wd_status}\x1b[0m",
@@ -735,6 +735,10 @@ def build_spts_board_payload(
         f"PERF : {s.get('fps', 0)} FPS  |  RAM {s.get('ram_mb', 0)} MB  |  REM {s.get('remotes_min', 0)}/m{eff_suffix}",
         f"QUEST: {bar}",
     ]
+    brain = s.get("brain_decision") if isinstance(s.get("brain_decision"), dict) else {}
+    brain_rationale = str(brain.get("rationale") or "").strip()
+    if brain_rationale and str(brain.get("kind") or "").strip().upper() != "IDLE":
+        flight_lines.append(f"BRAIN: {brain_rationale[:64]}")
 
     key_exp = int(key.get("expires_at") or 0)
     if key.get("tracked") and key_exp > 0:
@@ -785,6 +789,14 @@ def build_spts_board_payload(
             hero_badge = "OFF"
         badges_lines.append(f"Hero Opp: `{hero_badge}`")
     badges_lines.append(f"Delta Key: {key_line}")
+    alive_ins = s.get("alive_insurance") if isinstance(s.get("alive_insurance"), dict) else {}
+    if alive_ins.get("defcon") == 1:
+        badges_lines.append("Alive Shield: `DEFCON 1 (PROTECT)`")
+    elif alive_ins:
+        badges_lines.append("Alive Shield: `DEFCON 2`")
+    afps = str(s.get("adaptive_fps_mode") or "").strip()
+    if afps and afps.upper() != "OFF":
+        badges_lines.append(f"FPS Gear: `{afps[:16]}`")
 
     milestones = s.get("milestones") if isinstance(s.get("milestones"), dict) else {}
     cal_now = float(now_ts if now_ts is not None else time.time())
@@ -854,6 +866,8 @@ def build_spts_board_payload(
         {"label": "Max Shards Blitz", "value": "auto_best:max_shards", "description": "Switch to maximum shard blitz farm preset", "emoji": _emoji("fire")},
         {"label": "Quest Priority Auto", "value": "set_mode:quest_auto", "description": "Auto-route training by Daily/Main/Weekly/Special quest priority", "emoji": _emoji("bolt")},
         {"label": "Ultra-Stealth AFK", "value": "auto_best:ultra_stealth", "description": "Low-profile remote rate stealth mode", "emoji": _emoji("shield")},
+        {"label": "Hero Hunter (PvP)", "value": "auto_best:hero_hunter", "description": "Hunt villains (+Rep), disable prox/crowd hop, High-Pop hop", "emoji": _emoji("swords")},
+        {"label": "PvP Rampage (All)", "value": "auto_best:pvp_rampage", "description": "Safe anti-reflect hunt ALL players, disable prox/crowd hop", "emoji": _emoji("siren")},
         {"label": "Train PP (Catch-Up)", "value": "set_mode:train_pp", "description": "Switch active training mode to Psychic Power", "emoji": _emoji("start")},
         {"label": "Train BT (Death-Train)", "value": "set_mode:train_bt", "description": "Switch active training mode to Body Toughness", "emoji": _emoji("swords")},
         {"label": "Toggle Pause / Resume", "value": "toggle_pause", "description": "Pause or resume SPTS autopilot loop", "emoji": _emoji("clock")},
@@ -1363,6 +1377,8 @@ def build_server_blueprint_markdown(state: dict | None = None, slash_commands: l
             "| Max Shards Blitz | `auto_best` | `profile=max_shards` |",
             "| Quest Priority Auto | `set_mode` | `mode=quest_auto` |",
             "| Ultra-Stealth AFK | `auto_best` | `profile=ultra_stealth` |",
+            "| Hero Hunter (PvP) | `auto_best` | `profile=hero_hunter` |",
+            "| PvP Rampage (All) | `auto_best` | `profile=pvp_rampage` |",
             "| Train PP (Catch-Up) | `set_mode` | `mode=train_pp` |",
             "| Train BT (Death-Train) | `set_mode` | `mode=train_bt` |",
             "| Toggle Pause / Resume | `toggle_pause` | `{}` |",
