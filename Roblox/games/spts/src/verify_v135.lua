@@ -470,8 +470,13 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.8.0"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.9.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
+    if type(report.v890) == "table" then
+        record("v890ThermalGovernorReady", report.v890.thermalGovernorReady == true, report.v890.thermalTelemetry)
+        record("v890ServerYieldMemoryReady", report.v890.serverYieldMemoryReady == true, report.v890.serverYieldMemory)
+        record("v890ServerScorePrefersProvenClean", report.v890.serverScorePrefersProvenClean == true, report.v890.scoreSamples)
+    end
     if type(report.v880) == "table" then
         record("v880CliffSimulatorReady", report.v880.cliffSimulatorReady == true, report.v880.cliffSample)
         record("v880PreResetSprintReady", report.v880.preResetSprintReady == true, report.v880.sprintStatus)
@@ -1769,7 +1774,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.8.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.9.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1872,9 +1877,67 @@ local function collectV880Audit(svc, upgradeSvc, questSvc)
     }
 end
 
+local function collectV890Audit(trainSvc)
+    local evalThermal = trainSvc and trainSvc.evaluateBtThermalDecision
+    local thermalSamples = nil
+    local thermalDecisionOk = false
+    if type(evalThermal) == "function" then
+        local dHold, sHold = evalThermal(100, 100, 1)
+        local dWarn, sWarn = evalThermal(95, 100, 0)
+        local dDem2, sDem2 = evalThermal(95, 100, 1)
+        local dDemFast, sDemFast = evalThermal(80, 100, 0)
+        local dNoBase, sNoBase = evalThermal(100, 0, 0)
+        thermalSamples = {
+            hold = { dHold, sHold },
+            warn = { dWarn, sWarn },
+            demoteStreak = { dDem2, sDem2 },
+            demoteSevere = { dDemFast, sDemFast },
+            noBaseline = { dNoBase, sNoBase },
+        }
+        thermalDecisionOk = (dHold == "HOLD" and sHold == 0)
+            and (dWarn == "WARN" and sWarn == 1)
+            and (dDem2 == "DEMOTE" and sDem2 == 0)
+            and (dDemFast == "DEMOTE" and sDemFast == 0)
+            and (dNoBase == "NO_BASELINE" and sNoBase == 0)
+    end
+    local btLadder = (trainSvc and type(trainSvc.getBtLadderTelemetry) == "function")
+        and safeCall(trainSvc.getBtLadderTelemetry)
+        or nil
+    local yieldSummary = (trainSvc and type(trainSvc.getServerYieldMemorySummary) == "function")
+        and safeCall(trainSvc.getServerYieldMemorySummary)
+        or nil
+    local scoreFn = trainSvc and trainSvc.computeServerCandidateScore
+    local scorePrefersClean = false
+    local scoreSamples = nil
+    if type(scoreFn) == "function" then
+        local nowTs = os.time()
+        local mockMap = {
+            clean_srv = { expiresAt = nowTs + 3600, durationSec = 900, shardsPerHr = 5000, killsPerHr = 2000, griefCount = 0, hopCount = 0 },
+            grief_srv = { expiresAt = nowTs + 3600, durationSec = 600, shardsPerHr = 1000, killsPerHr = 500, griefCount = 1, hopCount = 0 },
+        }
+        local sClean = scoreFn({ id = "clean_srv", playing = 5, ping = 80 }, mockMap, nowTs)
+        local sUnverified = scoreFn({ id = "fresh_srv", playing = 5, ping = 80 }, mockMap, nowTs)
+        local sGrief = scoreFn({ id = "grief_srv", playing = 5, ping = 80 }, mockMap, nowTs)
+        scoreSamples = { clean = sClean, unverified = sUnverified, grief = sGrief }
+        scorePrefersClean = isFiniteNumber(sClean) and isFiniteNumber(sUnverified) and isFiniteNumber(sGrief)
+            and (sClean < sUnverified) and (sUnverified < sGrief)
+    end
+    return {
+        thermalGovernorEnabled = Config.get("tr_bt_thermal_governor") ~= false,
+        thermalGovernorReady = (type(evalThermal) == "function" and thermalDecisionOk == true and type(btLadder) == "table" and type(btLadder.thermal) == "table"),
+        thermalSamples = thermalSamples,
+        thermalTelemetry = type(btLadder) == "table" and btLadder.thermal or nil,
+        serverYieldMemoryEnabled = Config.get("surv_hop_yield_memory") ~= false,
+        serverYieldMemoryReady = (type(scoreFn) == "function" and type(yieldSummary) == "table"),
+        serverYieldMemory = yieldSummary,
+        serverScorePrefersProvenClean = scorePrefersClean,
+        scoreSamples = scoreSamples,
+    }
+end
+
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.8.0 already running", nil
+        return false, "Verify v8.9.0 already running", nil
     end
     verifyState.running = true
 
@@ -1894,7 +1957,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.8.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.9.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -2170,6 +2233,7 @@ function VerifyV135.run(services)
             v860 = v860Audit,
             v870 = collectV870Audit(svc, questSvc),
             v880 = collectV880Audit(svc, upgradeSvc, questSvc),
+            v890 = collectV890Audit(trainSvc),
             v137 = v137Audit,
             v138 = v138Audit,
             v139 = v139Audit,
@@ -2196,7 +2260,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.8.0: %d/%d passed (%d failed)%s",
+            "Verify v8.9.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -2208,7 +2272,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.8.0 error: " .. tostring(okOut)
+        local errMsg = "Verify v8.9.0 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end

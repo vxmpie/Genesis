@@ -60,6 +60,16 @@ local badServerState = {
     path = "GenesisHub/recent_bad_servers.json",
     loaded = false,
     entries = {},
+    yieldMem = {
+        path = "GenesisHub/cache/server_yield_memory.json",
+        loaded = false,
+        entries = {},
+        sessionStartAt = 0,
+        sessionStartShards = 0,
+        sessionStartKills = 0,
+        sessionStartGrief = 0,
+        lastFlushAt = 0,
+    },
 }
 local privateServerState = {
     path = "GenesisHub/private_server.json",
@@ -216,7 +226,36 @@ local btDutyState = {
     sameChainOscActive = false,
     sameChainOscCount = 0,
     sameChainStepKey = nil,
+    thermal = {
+        windowStartAt = 0,
+        windowStartBT = 0,
+        stepKey = nil,
+        lastNetRate = 0,
+        lastDecision = "IDLE",
+        lowStreak = 0,
+        demoted = {},
+    },
 }
+
+function TrainService.evaluateBtThermalDecision(curNetRate, prevNetRate, lowStreak)
+    local cur = tonumber(curNetRate) or 0
+    local prev = tonumber(prevNetRate) or 0
+    local streak = tonumber(lowStreak) or 0
+    if prev > 0 and cur >= 0 then
+        if cur < (prev * 0.85) then
+            return "DEMOTE", 0
+        end
+        if cur < (prev * 0.98) then
+            local nextStreak = streak + 1
+            if nextStreak >= 2 then
+                return "DEMOTE", 0
+            end
+            return "WARN", nextStreak
+        end
+        return "HOLD", 0
+    end
+    return "NO_BASELINE", 0
+end
 
 local function formatBtStepLabel(step)
     if not step or not step.area then
@@ -245,6 +284,11 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
         btDutyState.baselineSampleKey = nil
         btDutyState.baselineSampleUntil = 0
         clearBtDutyActiveWindow()
+        btDutyState.thermal.windowStartAt = 0
+        btDutyState.thermal.windowStartBT = 0
+        btDutyState.thermal.stepKey = nil
+        btDutyState.thermal.lowStreak = 0
+        btDutyState.thermal.lastDecision = "IDLE"
         btDutyState.currentStepLabel = "None"
         State.activeBtStepLabel = "None"
         btDutyState.nextStepLabel = "None"
@@ -268,7 +312,13 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
         if curBtMulti > 0 and btDutyState.lastBtMulti > 0 and curBtMulti > btDutyState.lastBtMulti then
             btDutyState.gatedSteps = {}
             btDutyState.stepRates = {}
+            btDutyState.thermal.demoted = {}
+            btDutyState.thermal.lastDecision = "IDLE"
         end
+        btDutyState.thermal.windowStartAt = 0
+        btDutyState.thermal.windowStartBT = 0
+        btDutyState.thermal.stepKey = nil
+        btDutyState.thermal.lowStreak = 0
         btDutyState.baselineSampleKey = nil
         btDutyState.baselineSampleUntil = 0
         clearBtDutyActiveWindow()
@@ -284,6 +334,11 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
         btDutyState.baselineSampleKey = nil
         btDutyState.baselineSampleUntil = 0
         clearBtDutyActiveWindow()
+        btDutyState.thermal.windowStartAt = 0
+        btDutyState.thermal.windowStartBT = 0
+        btDutyState.thermal.stepKey = nil
+        btDutyState.thermal.lowStreak = 0
+        btDutyState.thermal.lastDecision = "IDLE"
         btDutyState.currentStepLabel = formatBtStepLabel(baseStep)
         State.activeBtStepLabel = btDutyState.currentStepLabel
         btDutyState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
@@ -312,7 +367,15 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
         baseGated = nil
     end
 
-    if (not baseGated) and btDutyState.baselineSampleKey and nowClock < (btDutyState.baselineSampleUntil or 0) and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
+    local thermalEnabled = (Config.get("tr_bt_thermal_governor") ~= false)
+    local th = btDutyState.thermal
+    local thDemoted = thermalEnabled and th.demoted[baseKey] or nil
+    if thDemoted and (nowClock >= (tonumber(thDemoted.untilAt) or 0) or bt >= ((tonumber(thDemoted.btAtDemote) or 0) * 1.10)) then
+        th.demoted[baseKey] = nil
+        thDemoted = nil
+    end
+
+    if (not baseGated) and (not thDemoted) and btDutyState.baselineSampleKey and nowClock < (btDutyState.baselineSampleUntil or 0) and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
         local prevStep = ladder[bestStepIdx - 1]
         local prevKey = string.format("%d:%d", prevStep.chainIdx, prevStep.areaIdx)
         if btDutyState.baselineSampleKey == prevKey then
@@ -343,7 +406,7 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
         btDutyState.baselineSampleUntil = 0
     end
 
-    if (not baseGated) and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
+    if (not baseGated) and (not thDemoted) and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
         if btDutyState.activeStepKey ~= baseKey or btDutyState.activeWindowStartAt <= 0 then
             btDutyState.activeStepKey = baseKey
             btDutyState.activeWindowStartAt = nowClock
@@ -396,9 +459,74 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
                 end
             end
         end
+
+        if (not baseGated) and thermalEnabled then
+            if th.stepKey ~= baseKey or th.windowStartAt <= 0 then
+                th.stepKey = baseKey
+                th.windowStartAt = nowClock
+                th.windowStartBT = bt
+                th.lowStreak = 0
+            else
+                local thElapsed = nowClock - th.windowStartAt
+                if thElapsed >= 90.0 then
+                    local netRate90 = (bt - th.windowStartBT) / math.max(1.0, thElapsed)
+                    th.lastNetRate = netRate90
+                    btDutyState.stepRates[baseKey] = math.max(0, netRate90)
+                    local prevStep = ladder[bestStepIdx - 1]
+                    local prevKey = string.format("%d:%d", prevStep.chainIdx, prevStep.areaIdx)
+                    local prevNetRate = tonumber(btDutyState.stepRates[prevKey]) or 0
+                    if prevNetRate <= 0 and (btDutyState.sameChainOscActive == true or btDutyState.retreatCount >= 1) and btDutyState.baselineSampleKey ~= prevKey then
+                        btDutyState.baselineSampleKey = prevKey
+                        btDutyState.baselineSampleUntil = nowClock + 15.0
+                        btDutyState.activeStepKey = prevKey
+                        btDutyState.activeWindowStartAt = nowClock
+                        btDutyState.activeWindowStartBT = bt
+                        btDutyState.state = "BASELINE-SAMPLE"
+                        th.lastDecision = "BASELINE-SAMPLE"
+                        th.windowStartAt = 0
+                        th.windowStartBT = 0
+                        th.stepKey = nil
+                        local prevLabel = formatBtStepLabel(prevStep)
+                        btDutyState.currentStepLabel = prevLabel
+                        State.activeBtStepLabel = prevLabel
+                        btDutyState.nextStepLabel = formatBtStepLabel(baseStep)
+                        btDutyState.selfHealStepLabel = prevLabel
+                        setNextStepNeed(bestStepIdx - 1)
+                        Watcher.recordAction("BT_THERMAL", string.format("Cold prevNetRate for %s; sampling baseline for 15s", prevLabel))
+                        return bestStepIdx - 1
+                    else
+                        local decision, nextStreak = TrainService.evaluateBtThermalDecision(netRate90, prevNetRate, th.lowStreak)
+                        th.lowStreak = nextStreak
+                        if decision == "DEMOTE" then
+                            th.demoted[baseKey] = { untilAt = nowClock + 1800, btAtDemote = bt }
+                            thDemoted = th.demoted[baseKey]
+                            th.lastDecision = "THERMAL-STEPDOWN"
+                            th.windowStartAt = 0
+                            th.windowStartBT = 0
+                            th.stepKey = nil
+                            clearBtDutyActiveWindow()
+                            Watcher.recordAction(
+                                "BT_THERMAL",
+                                string.format(
+                                    "Thermal demote %s (90s net=%s/s vs prev=%s/s), stepping -1 to %s for 30m",
+                                    formatBtStepLabel(baseStep),
+                                    State.formatNumber(netRate90),
+                                    State.formatNumber(prevNetRate),
+                                    formatBtStepLabel(prevStep)
+                                )
+                            )
+                        else
+                            th.lastDecision = decision
+                            th.windowStartAt = nowClock
+                            th.windowStartBT = bt
+                        end
+                    end
+                end
+            end
+        end
     end
 
-    if baseGated and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
+    if (baseGated or thDemoted) and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
         local downIdx = bestStepIdx - 1
         local downStep = ladder[downIdx]
         local downKey = string.format("%d:%d", downStep.chainIdx, downStep.areaIdx)
@@ -412,7 +540,7 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
                 btDutyState.stepRates[downKey] = dDown / (nowClock - btDutyState.activeWindowStartAt)
             end
         end
-        btDutyState.state = "DUTY-STEPDOWN"
+        btDutyState.state = baseGated and "DUTY-STEPDOWN" or "THERMAL-STEPDOWN"
         btDutyState.currentStepLabel = formatBtStepLabel(downStep)
         State.activeBtStepLabel = btDutyState.currentStepLabel
         btDutyState.nextStepLabel = formatBtStepLabel(baseStep)
@@ -1292,6 +1420,12 @@ function TrainService.getBtLadderTelemetry()
         modeStateStr,
         ratio
     )
+    local demotedCount = 0
+    if type(btDutyState.thermal) == "table" and type(btDutyState.thermal.demoted) == "table" then
+        for _ in pairs(btDutyState.thermal.demoted) do
+            demotedCount = demotedCount + 1
+        end
+    end
     return {
         btMode = btMode,
         currentStep = btDutyState.currentStepLabel or "None",
@@ -1303,6 +1437,12 @@ function TrainService.getBtLadderTelemetry()
         sameChainOscCount = tonumber(btDutyState.sameChainOscCount) or 0,
         activeNetRatePerSec = activeNetRate,
         hpBtRatio = ratio,
+        thermal = {
+            decision = tostring((btDutyState.thermal and btDutyState.thermal.lastDecision) or "IDLE"),
+            lastNetRate = tonumber(btDutyState.thermal and btDutyState.thermal.lastNetRate) or 0,
+            lowStreak = tonumber(btDutyState.thermal and btDutyState.thermal.lowStreak) or 0,
+            demotedCount = demotedCount,
+        },
         text = text,
     }
 end
@@ -3258,6 +3398,204 @@ local function getBadServerExpiryMap()
     return map
 end
 
+function badServerState.ensureYieldMemLoaded()
+    local ym = badServerState.yieldMem
+    if ym.loaded then
+        return ym.entries
+    end
+    ym.loaded = true
+    ym.entries = {}
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local okEx, exists = pcall(isfile, ym.path)
+            if okEx and exists then
+                local okRd, raw = pcall(readfile, ym.path)
+                if okRd and type(raw) == "string" and #raw > 0 then
+                    local okDec, decoded = pcall(function()
+                        return HttpService:JSONDecode(raw)
+                    end)
+                    if okDec and type(decoded) == "table" then
+                        local nowSec = os.time()
+                        for k, item in pairs(decoded) do
+                            if type(item) == "table" then
+                                local sid = tostring(item.jobId or k or "")
+                                local exp = tonumber(item.expiresAt) or 0
+                                if #sid > 0 and exp > nowSec then
+                                    item.jobId = sid
+                                    ym.entries[sid] = item
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end)
+    end
+    return ym.entries
+end
+
+function badServerState.saveYieldMem()
+    local ym = badServerState.yieldMem
+    local nowSec = os.time()
+    local list = {}
+    for sid, item in pairs(ym.entries) do
+        if type(item) == "table" and (tonumber(item.expiresAt) or 0) > nowSec then
+            item.jobId = tostring(item.jobId or sid)
+            table.insert(list, item)
+        end
+    end
+    if #list > 40 then
+        table.sort(list, function(a, b)
+            return (tonumber(a.expiresAt) or 0) > (tonumber(b.expiresAt) or 0)
+        end)
+        while #list > 40 do
+            table.remove(list)
+        end
+    end
+    local kept = {}
+    for _, item in ipairs(list) do
+        kept[item.jobId] = item
+    end
+    ym.entries = kept
+    if type(writefile) == "function" then
+        pcall(function()
+            if type(makefolder) == "function" then
+                if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+                    pcall(makefolder, "GenesisHub")
+                end
+                if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
+                    pcall(makefolder, "GenesisHub/cache")
+                end
+            end
+            local okEnc, json = pcall(function()
+                return HttpService:JSONEncode(kept)
+            end)
+            if okEnc and type(json) == "string" then
+                local tmpPath = ym.path .. ".tmp"
+                local okTmp = pcall(writefile, tmpPath, json)
+                pcall(writefile, ym.path, json)
+                if okTmp and type(delfile) == "function" then
+                    pcall(delfile, tmpPath)
+                end
+            end
+        end)
+    end
+end
+
+function badServerState.flushCurrentServerYield(opts)
+    local ym = badServerState.yieldMem
+    local nowClock = os.clock()
+    local isDeparture = type(opts) == "table" and opts.isHopDeparture == true
+    if ym.sessionStartAt <= 0 then
+        ym.sessionStartAt = nowClock
+        ym.sessionStartShards = tonumber(State.getStat("Shards")) or 0
+        ym.sessionStartKills = tonumber(State.mobKills) or 0
+        ym.sessionStartGrief = tonumber(State.griefDeaths) or 0
+        if not isDeparture then
+            return false
+        end
+    end
+    local durationSec = math.max(0, nowClock - ym.sessionStartAt)
+    if not isDeparture then
+        if durationSec < 120 then
+            return false
+        end
+        if ym.lastFlushAt > 0 and (nowClock - ym.lastFlushAt) < 120 then
+            return false
+        end
+    end
+    local jobId = tostring(game.JobId or "")
+    if #jobId == 0 then
+        return false
+    end
+    badServerState.ensureYieldMemLoaded()
+    local curShards = tonumber(State.getStat("Shards")) or 0
+    local curKills = tonumber(State.mobKills) or 0
+    local curGrief = tonumber(State.griefDeaths) or 0
+    local dShards = math.max(0, curShards - (tonumber(ym.sessionStartShards) or 0))
+    local dKills = math.max(0, curKills - (tonumber(ym.sessionStartKills) or 0))
+    local dGrief = math.max(0, curGrief - (tonumber(ym.sessionStartGrief) or 0))
+    local hours = math.max(1 / 3600, durationSec / 3600)
+    local shardsPerHr = math.floor((dShards / hours) * 10) / 10
+    local killsPerHr = math.floor((dKills / hours) * 10) / 10
+    local prev = ym.entries[jobId]
+    local prevHops = (type(prev) == "table" and tonumber(prev.hopCount)) or 0
+    local prevGrief = (type(prev) == "table" and tonumber(prev.griefCount)) or 0
+    local nowSec = os.time()
+    ym.entries[jobId] = {
+        jobId = jobId,
+        shardsPerHr = shardsPerHr,
+        killsPerHr = killsPerHr,
+        durationSec = math.floor(durationSec),
+        griefCount = math.max(prevGrief, dGrief),
+        hopCount = isDeparture and (prevHops + 1) or prevHops,
+        expiresAt = nowSec + 86400,
+    }
+    ym.lastFlushAt = nowClock
+    badServerState.saveYieldMem()
+    return true
+end
+
+function TrainService.computeServerCandidateScore(srv, yieldMemMap, nowSec)
+    local playing = tonumber(srv and srv.playing) or 0
+    local rawPing = tonumber(srv and srv.ping) or 600
+    local score = (playing * 100) + (math.min(rawPing, 600) * 0.5) + (rawPing > 250 and 400 or 0)
+    local nowTs = tonumber(nowSec) or os.time()
+    if Config.get("surv_hop_yield_memory") ~= false
+        and type(yieldMemMap) == "table"
+        and type(srv) == "table"
+        and srv.id ~= nil
+    then
+        local m = yieldMemMap[srv.id]
+        if type(m) == "table" and (tonumber(m.expiresAt) or 0) > nowTs then
+            local griefCount = tonumber(m.griefCount) or 0
+            local hopCount = tonumber(m.hopCount) or 0
+            local durSec = tonumber(m.durationSec) or 0
+            local shardsHr = tonumber(m.shardsPerHr) or 0
+            local killsHr = tonumber(m.killsPerHr) or 0
+            if griefCount > 0 then
+                score = score + 500
+            elseif hopCount >= 2 or (durSec >= 300 and shardsHr <= 0 and killsHr <= 0) then
+                score = score + 350
+            elseif durSec >= 300 and (shardsHr > 0 or killsHr >= 1000) then
+                score = score - math.min(220, math.floor(durSec / 60) * 10)
+            end
+        end
+    end
+    return score
+end
+
+function TrainService.getServerYieldMemorySummary()
+    local entries = badServerState.ensureYieldMemLoaded()
+    local nowSec = os.time()
+    local trackedCount = 0
+    local goodCount = 0
+    local penalizedCount = 0
+    for _, m in pairs(entries) do
+        if type(m) == "table" and (tonumber(m.expiresAt) or 0) > nowSec then
+            trackedCount = trackedCount + 1
+            local griefCount = tonumber(m.griefCount) or 0
+            local hopCount = tonumber(m.hopCount) or 0
+            local durSec = tonumber(m.durationSec) or 0
+            local shardsHr = tonumber(m.shardsPerHr) or 0
+            local killsHr = tonumber(m.killsPerHr) or 0
+            if griefCount > 0 or hopCount >= 2 or (durSec >= 300 and shardsHr <= 0 and killsHr <= 0) then
+                penalizedCount = penalizedCount + 1
+            elseif durSec >= 300 and (shardsHr > 0 or killsHr >= 1000) then
+                goodCount = goodCount + 1
+            end
+        end
+    end
+    local ym = badServerState.yieldMem
+    local curDur = (ym.sessionStartAt > 0) and math.floor(math.max(0, os.clock() - ym.sessionStartAt)) or 0
+    return {
+        trackedCount = trackedCount,
+        goodCount = goodCount,
+        penalizedCount = penalizedCount,
+        currentDurationSec = curDur,
+    }
+end
+
 local function readSavedPrivateServer()
     if type(isfile) ~= "function" or type(readfile) ~= "function" then
         return nil
@@ -3546,14 +3884,11 @@ function TrainService.triggerServerHop(reason, opts)
                 candidates = excludedBad
             end
 
-            local function serverScore(s)
-                local p = math.min(tonumber(s.ping) or 600, 600)
-                local pen = (p > 250) and 400 or 0
-                return (s.playing * 100) + (p * 0.5) + pen
-            end
+            local yieldMemMap = badServerState.ensureYieldMemLoaded()
+            local nowHopSec = os.time()
             table.sort(candidates, function(a, b)
-                local sa = serverScore(a)
-                local sb = serverScore(b)
+                local sa = TrainService.computeServerCandidateScore(a, yieldMemMap, nowHopSec)
+                local sb = TrainService.computeServerCandidateScore(b, yieldMemMap, nowHopSec)
                 if sa ~= sb then
                     return sa < sb
                 end
@@ -3616,6 +3951,7 @@ function TrainService.triggerServerHop(reason, opts)
                 hopShieldUntil = os.clock() + 6.0
                 State.isHopShieldActive = true
                 _G.GenesisIntentionalTeleportAt = os.clock()
+                badServerState.flushCurrentServerYield({ isHopDeparture = true })
                 State.recordHop()
                 pcall(function()
                     TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
@@ -4699,6 +5035,7 @@ function TrainService.stepSurvival()
     stepSptsTimerReset()
     verifyPendingLegWeight()
     TrainService.syncF2pGiftGuard()
+    badServerState.flushCurrentServerYield()
     if checkAdminGuard() then
         return true
     end
@@ -5242,6 +5579,15 @@ function TrainService.cleanupIfIdle()
     btDutyState.sameChainOscActive = false
     btDutyState.sameChainOscCount = 0
     btDutyState.sameChainStepKey = nil
+    btDutyState.thermal = {
+        windowStartAt = 0,
+        windowStartBT = 0,
+        stepKey = nil,
+        lastNetRate = 0,
+        lastDecision = "IDLE",
+        lowStreak = 0,
+        demoted = {},
+    }
     zonePushState.activeInfo = nil
     State.setActiveTrainStats(nil, nil)
 end
@@ -5386,6 +5732,20 @@ function TrainService.destroy()
     btDutyState.sameChainOscActive = false
     btDutyState.sameChainOscCount = 0
     btDutyState.sameChainStepKey = nil
+    btDutyState.thermal = {
+        windowStartAt = 0,
+        windowStartBT = 0,
+        stepKey = nil,
+        lastNetRate = 0,
+        lastDecision = "IDLE",
+        lowStreak = 0,
+        demoted = {},
+    }
+    badServerState.yieldMem.sessionStartAt = 0
+    badServerState.yieldMem.sessionStartShards = 0
+    badServerState.yieldMem.sessionStartKills = 0
+    badServerState.yieldMem.sessionStartGrief = 0
+    badServerState.yieldMem.lastFlushAt = 0
     tsState.unknownHopTimestamps = {}
     tsState.unknownHopCircuitUntil = 0
     proxDodgeUntil = 0
