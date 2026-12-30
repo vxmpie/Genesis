@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v9.0.0",
-    commit = "0ceb8b0",
-    builtAt = "2026-12-30 18:35",
+    commit = "60bb440",
+    builtAt = "2026-12-30 18:55",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "60bb440", date = "2026-12-30", message = "feat(spts): add v910 config schema auto-migration and smart MS/JF eco-pacing" },
+        { hash = "ffd82de", date = "2026-12-30", message = "build(spts): bundle v9.0.0 main.lua from 0ceb8b0" },
         { hash = "0ceb8b0", date = "2026-12-30", message = "fix(spts): reset stale 3D_OFF_15 adaptive FPS label when 3D render restores" },
         { hash = "5e8b189", date = "2026-12-30", message = "build(spts): bundle v9.0.0 main.lua from 4b1ab31" },
         { hash = "4b1ab31", date = "2026-12-30", message = "feat(spts): ship v9.0.0 Grandmaster release, verify_v900 audit, and Discord #spts-live upgrade" },
         { hash = "a2a9963", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from cc35c7a" },
         { hash = "cc35c7a", date = "2026-12-30", message = "feat(spts): restore stationary concurrent MS/JF, add passive KI blitz, adaptive FPS, and shop harvester" },
         { hash = "0b1efcb", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from fa3fae4" },
-        { hash = "fa3fae4", date = "2026-12-30", message = "feat(spts): add threat-tiered 620-stud proximity, AliveTime DEFCON, update handover, and 1-click PvP modes" },
-        { hash = "388957c", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from 1afa55b" },
     },
 }
 end
@@ -12966,6 +12966,7 @@ local DEFAULTS = {
     tr_dual_bt_pp_fly = false,
     tr_concurrent_ms_jf = false,
     tr_concurrent_ms_jf_allow_stationary = true,
+    tr_ms_jf_smart_pacing = true,
     tr_ms_jf_method = "Remote",
     tr_ms_jf_use_afk_pad = true,
     tr_target_fs = "1B",
@@ -13017,6 +13018,8 @@ local DEFAULTS = {
     surv_prox_hop_grace_sec = 30,
     surv_threat_tiered_prox = true,
     surv_alive_insurance = true,
+    surv_nemesis_guard = true,
+    surv_nemesis_auto_bounty = false,
     surv_ui_dodge = true,
     surv_ui_endurance_pct = 50,
     surv_ui_return_delay = 1.8,
@@ -13132,6 +13135,7 @@ local DEFAULTS = {
     q_periodic_ev_routing = true,
     q_pre_reset_sprint = true,
     brain_domino_enabled = true,
+    brain_super_domino_enabled = true,
     q_daily_max_eta_min = 120,
     q_weekly_max_eta_min = 720,
     q_auto_periodic_mob = false,
@@ -13188,6 +13192,7 @@ local DEFAULTS = {
     _v811_instant_tp_restored = true,
     _v861_clean_travel_migrated = true,
     _v862_restore_xp_popups_migrated = true,
+    config_schema_version = 910,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -13388,6 +13393,30 @@ function Config.load()
         values.perf_silence_game_popups = false
         values.perf_hide_xp_popups = false
         values._v862_restore_xp_popups_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    local loadedSchemaVer = tonumber(decoded.config_schema_version) or 0
+    if loadedSchemaVer < 910 then
+        if values.perf_extreme_afk == true and decoded.perf_adaptive_fps == nil then
+            values.perf_adaptive_fps = true
+        end
+        if decoded.tr_concurrent_ms_jf_allow_stationary == nil then
+            values.tr_concurrent_ms_jf_allow_stationary = true
+        end
+        if decoded.cb_ki_passive_blitz == nil then
+            values.cb_ki_passive_blitz = true
+        end
+        if decoded.tr_ms_jf_smart_pacing == nil then
+            values.tr_ms_jf_smart_pacing = true
+        end
+        if decoded.brain_super_domino_enabled == nil then
+            values.brain_super_domino_enabled = true
+        end
+        if decoded.surv_nemesis_guard == nil then
+            values.surv_nemesis_guard = true
+        end
+        values.config_schema_version = 910
         dirty = true
         lastChangeAt = os.clock()
     end
@@ -17682,6 +17711,7 @@ local function buildOptimalBasePatch(isPrivate)
         tr_dumbbell_fallback_spot = "Best Safe BT Zone (BT+FS)",
         tr_concurrent_ms_jf = true,
         tr_concurrent_ms_jf_allow_stationary = true,
+        tr_ms_jf_smart_pacing = true,
         tr_ms_jf_method = "Remote",
         tr_auto_push_next_zone = false,
         tr_auto_snipe_breakpoint = true,
@@ -17726,6 +17756,7 @@ local function buildOptimalBasePatch(isPrivate)
         q_periodic_reset_gate = true,
         q_periodic_ev_routing = true,
         q_auto_periodic_mob = true,
+        brain_super_domino_enabled = true,
         rep_enabled = false,
         rep_hero_opportunist = true,
         rep_hero_opp_wait_alive_rank = true,
@@ -17774,6 +17805,7 @@ local function buildOptimalBasePatch(isPrivate)
         surv_prox_hop_grace_sec = 30,
         surv_threat_tiered_prox = true,
         surv_alive_insurance = true,
+        surv_nemesis_guard = true,
         surv_low_pop_hop = true,
         surv_hop_max_players = 6,
         surv_crowd_hop_enabled = true,
@@ -35544,6 +35576,10 @@ local concurrentMsJfState = {
     modeKey = "",
     nextMsAt = 0,
     nextJfAt = 0,
+    lastQuestNeedCheckAt = 0,
+    msNeedsFast = true,
+    jfNeedsFast = true,
+    pacingMode = "FAST",
 }
 local badServerState = {
     path = "GenesisHub/recent_bad_servers.json",
@@ -41251,6 +41287,84 @@ function TrainService.isConcurrentMsJfBlocked()
     return false
 end
 
+function concurrentMsJfState.refreshNeedFlags(now, force)
+    if force ~= true and (concurrentMsJfState.lastQuestNeedCheckAt or 0) > 0 and (now - concurrentMsJfState.lastQuestNeedCheckAt) < 5.0 then
+        return
+    end
+    concurrentMsJfState.lastQuestNeedCheckAt = now
+    local msFast = false
+    local jfFast = false
+    local maxReqMs = 100000000
+    local maxReqJf = 100000000
+    local okW, weights = pcall(Registry.getLegWeights)
+    if okW and type(weights) == "table" then
+        for _, w in pairs(weights) do
+            if type(w) == "table" then
+                maxReqMs = math.max(maxReqMs, tonumber(w.reqMS) or tonumber(w.reqStat) or 0)
+                maxReqJf = math.max(maxReqJf, tonumber(w.reqJF) or tonumber(w.reqStat) or 0)
+            end
+        end
+    end
+    if (tonumber(State.getStat("MS")) or 0) < maxReqMs then
+        msFast = true
+    end
+    if (tonumber(State.getStat("JF")) or 0) < maxReqJf then
+        jfFast = true
+    end
+    if (not msFast) or (not jfFast) then
+        local getters = {
+            QuestService.getDailyQuestTargets,
+            QuestService.getWeeklyQuestTargets,
+            QuestService.getMainQuestTargets,
+        }
+        for _, fn in ipairs(getters) do
+            if type(fn) == "function" then
+                local okL, list = pcall(fn)
+                if okL and type(list) == "table" then
+                    for _, t in ipairs(list) do
+                        if type(t) == "table" and t.met ~= true then
+                            if t.statCode == "MS" then
+                                msFast = true
+                            end
+                            if t.statCode == "JF" then
+                                jfFast = true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    concurrentMsJfState.msNeedsFast = msFast
+    concurrentMsJfState.jfNeedsFast = jfFast
+    if Config.get("tr_ms_jf_smart_pacing") == false then
+        concurrentMsJfState.pacingMode = "FAST_FORCED"
+    elseif msFast or jfFast then
+        concurrentMsJfState.pacingMode = "FAST"
+    else
+        concurrentMsJfState.pacingMode = "ECO"
+    end
+end
+
+function TrainService.getConcurrentMsJfPacingInfo()
+    return {
+        mode = tostring(concurrentMsJfState.pacingMode or "FAST"),
+        msNeedsFast = concurrentMsJfState.msNeedsFast == true,
+        jfNeedsFast = concurrentMsJfState.jfNeedsFast == true,
+        smartPacingEnabled = Config.get("tr_ms_jf_smart_pacing") ~= false,
+    }
+end
+
+function TrainService.computeConcurrentMsJfInterval(statCode, needsFast)
+    local smartEnabled = (Config.get("tr_ms_jf_smart_pacing") ~= false)
+    local useFast = (not smartEnabled) or (needsFast == true)
+    if useFast then
+        return 2.08 + (math.random() * 0.37), 0.35 + (math.random() * 0.45)
+    else
+        return 6.50 + (math.random() * 2.00), 2.80 + (math.random() * 0.90)
+    end
+end
+
 function TrainService.stepConcurrentMsJf()
     if Config.get("tr_concurrent_ms_jf") ~= true then
         return
@@ -41305,15 +41419,16 @@ function TrainService.stepConcurrentMsJf()
     if not doMs and not doJf then
         return
     end
+    concurrentMsJfState.refreshNeedFlags(now, false)
     if doMs then
-        local msInterval = 2.08 + (math.random() * 0.37)
+        local msInterval, staggerDelay = TrainService.computeConcurrentMsJfInterval("MS", concurrentMsJfState.msNeedsFast)
         concurrentMsJfState.nextMsAt = now + msInterval
         if (concurrentMsJfState.nextJfAt or 0) <= now then
-            concurrentMsJfState.nextJfAt = now + 0.35 + (math.random() * 0.45)
+            concurrentMsJfState.nextJfAt = now + staggerDelay
             doJf = false
         end
     elseif doJf then
-        local jfInterval = 2.08 + (math.random() * 0.37)
+        local jfInterval = select(1, TrainService.computeConcurrentMsJfInterval("JF", concurrentMsJfState.jfNeedsFast))
         concurrentMsJfState.nextJfAt = now + jfInterval
     end
     lastConcurrentMsJfAt = now
@@ -41502,6 +41617,10 @@ function TrainService.destroy()
     tsState.lastWeightFireAt = 0
     tsState.rejoinBlockSuppressedCount = 0
     lastConcurrentMsJfAt = 0
+    concurrentMsJfState.lastQuestNeedCheckAt = 0
+    concurrentMsJfState.msNeedsFast = true
+    concurrentMsJfState.jfNeedsFast = true
+    concurrentMsJfState.pacingMode = "FAST"
     rejoinBlockerInstalled = false
     cachedResetTimerConn = nil
     lastAuraCheckAt = 0
