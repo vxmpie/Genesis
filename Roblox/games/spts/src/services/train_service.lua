@@ -130,9 +130,23 @@ local tsState = {
     lastGuardSquadCheckAt = 0,
     lastGuardSquadFireAt = 0,
     breakpointSnipe = nil,
+    brainSvc = nil,
     unknownHopTimestamps = {},
     unknownHopCircuitUntil = 0,
 }
+
+tsState.getBrainService = function()
+    if tsState.brainSvc ~= nil then
+        return tsState.brainSvc or nil
+    end
+    local okB, bs = pcall(require, "services/brain_service")
+    if okB and type(bs) == "table" then
+        tsState.brainSvc = bs
+        return bs
+    end
+    tsState.brainSvc = false
+    return nil
+end
 local isHopping = false
 local hopShieldUntil = 0
 local lastRespawnAt = 0
@@ -2026,6 +2040,12 @@ function TrainService.getActiveZonePushEta()
 end
 
 function TrainService.resolveTargetStat()
+    local function recordBrain(kind, stat, rationale, meta)
+        local brain = tsState.getBrainService()
+        if brain and type(brain.recordDecision) == "function" then
+            pcall(brain.recordDecision, kind, stat, rationale, meta)
+        end
+    end
     local mode = tostring(Config.get("tr_mode") or "Single Stat")
     local preTarget = nil
     if mode == "Quest Priority Auto" or mode == "Main Quest Auto" then
@@ -2036,16 +2056,38 @@ function TrainService.resolveTargetStat()
                 zonePushState.activeInfo = nil
                 tsState.breakpointSnipe = nil
                 if preTarget.statCode then
+                    recordBrain(
+                        "PRIORITY",
+                        preTarget.statCode,
+                        string.format("%s Quest: %s (%s)", qType, tostring(preTarget.name or preTarget.questKey or preTarget.statCode), preTarget.statCode),
+                        { label = preTarget.name or qType }
+                    )
                     return preTarget.statCode, "priority_" .. string.lower(qType)
                 elseif preTarget.kind == "extra" then
+                    local evVal = tonumber(preTarget.evTokensPerHr) or 0
+                    local mobRat = evVal > 0
+                        and string.format("%s Mob Quest: %s (%s Tok/hr)", qType, tostring(preTarget.name or preTarget.questKey or "MK"), State.formatNumber(evVal))
+                        or string.format("%s Mob Quest: %s", qType, tostring(preTarget.name or preTarget.questKey or "MK"))
+                    recordBrain("MOB_EV", "Mobs", mobRat, { label = preTarget.name or preTarget.questKey or "MK" })
                     return nil, "quest_mob"
                 end
             elseif preTarget.preResetSprint == true then
                 zonePushState.activeInfo = nil
                 tsState.breakpointSnipe = nil
                 if preTarget.statCode then
+                    recordBrain(
+                        "SPRINT",
+                        preTarget.statCode,
+                        string.format("Pre-Reset Sprint: %s (%s left)", tostring(preTarget.name or preTarget.statCode), State.formatDuration(tonumber(preTarget.resetSec) or 0)),
+                        { label = preTarget.name or preTarget.questKey or "Sprint" }
+                    )
                     return preTarget.statCode, "priority_sprint"
                 elseif preTarget.kind == "extra" then
+                    local evVal = tonumber(preTarget.evTokensPerHr) or 0
+                    local spRat = evVal > 0
+                        and string.format("Pre-Reset Mob Sprint: %s (%s Tok/hr)", tostring(preTarget.name or preTarget.questKey or "MK"), State.formatNumber(evVal))
+                        or string.format("Pre-Reset Mob Sprint: %s", tostring(preTarget.name or preTarget.questKey or "MK"))
+                    recordBrain("SPRINT", "Mobs", spRat, { label = preTarget.name or preTarget.questKey or "SprintMK" })
                     return nil, "quest_mob"
                 end
             elseif qType == "Daily"
@@ -2055,6 +2097,12 @@ function TrainService.resolveTargetStat()
             then
                 zonePushState.activeInfo = nil
                 tsState.breakpointSnipe = nil
+                recordBrain(
+                    "SPRINT",
+                    preTarget.statCode,
+                    string.format("Urgent Daily: %s (%s left)", tostring(preTarget.name or preTarget.statCode), State.formatDuration(tonumber(preTarget.resetSec) or 0)),
+                    { label = preTarget.name or preTarget.questKey or "UrgentDaily" }
+                )
                 return preTarget.statCode, "priority_daily"
             end
         end
@@ -2131,15 +2179,37 @@ function TrainService.resolveTargetStat()
                         current = cur,
                         req = targetReq,
                         etaSec = refreshedPw,
+                        rationale = active.rationale,
+                        dominoSavedSec = active.dominoSavedSec,
+                        overlapCount = active.overlapCount,
                     }
+                    recordBrain(
+                        "SNIPE",
+                        active.stat,
+                        active.rationale or string.format("Hold Snipe %s %s (x%s)", tostring(active.stat), tostring(active.label), State.formatNumber(active.jumpMult or 1)),
+                        active
+                    )
                     return active.stat
                 end
                 tsState.breakpointSnipe = nil
             end
         end
         local best = nil
-        local bestScore = -1
-        if type(Registry.getNextTrainingBreakpoint) == "function" then
+        local brain = (Config.get("brain_domino_enabled") ~= false) and tsState.getBrainService() or nil
+        if brain and type(brain.evaluateDominoSnipe) == "function" then
+            local okDom, domBest = pcall(brain.evaluateDominoSnipe, {
+                getPwEta = getPwEta,
+                isAreaUnlocked = isStatAreaUnlocked,
+                dailyTargets = QuestService.getDailyQuestTargets(),
+                weeklyTargets = QuestService.getWeeklyQuestTargets(),
+                hasDumbbellMobSync = (Config.get("tr_dumbbell_farm_mobs") == true and TrainService.hasUnlockedDumbbell() == true),
+                concurrentMsJf = (Config.get("tr_concurrent_ms_jf") == true),
+            })
+            if okDom and type(domBest) == "table" and domBest.stat then
+                best = domBest
+            end
+        elseif type(Registry.getNextTrainingBreakpoint) == "function" then
+            local bestScore = -1
             for _, stat in ipairs({ "FS", "BT", "PP" }) do
                 local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
                 if okBp and type(bp) == "table" and bp.unlocked ~= false then
@@ -2181,7 +2251,16 @@ function TrainService.resolveTargetStat()
                 current = tonumber(State.getStat(best.stat)) or 0,
                 req = best.targetReq,
                 etaSec = best.etaSec,
+                dominoSavedSec = best.dominoSavedSec,
+                overlapCount = best.overlapCount,
+                rationale = best.rationale,
             }
+            recordBrain(
+                "SNIPE",
+                best.stat,
+                best.rationale or string.format("Snipe %s %s (x%s): %s invest", tostring(best.stat), tostring(best.label), State.formatNumber(best.jumpMult or 1), State.formatDuration(best.etaSec or 0)),
+                best
+            )
             return best.stat
         end
         return nil
@@ -2273,15 +2352,27 @@ function TrainService.resolveTargetStat()
         local target = preTarget or QuestService.getNextPrioritizedTarget()
         if target then
             if target.statCode then
+                local evVal = tonumber(target.evTokensPerHr) or 0
+                local qRat = evVal > 0
+                    and string.format("%s (%s): %s Tok/hr", tostring(target.name or target.questType or "Quest"), target.statCode, State.formatNumber(evVal))
+                    or string.format("%s (%s)", tostring(target.name or target.questType or "Quest"), target.statCode)
+                recordBrain("QUEST_EV", target.statCode, qRat, { label = target.name or target.questKey or target.statCode })
                 return target.statCode, "priority_" .. string.lower(tostring(target.questType or "quest"))
             elseif target.kind == "extra" then
+                local evVal = tonumber(target.evTokensPerHr) or 0
+                local mobRat = evVal > 0
+                    and string.format("%s Mob Quest: %s (%s Tok/hr)", tostring(target.questType or "Quest"), tostring(target.name or target.questKey or "MK"), State.formatNumber(evVal))
+                    or string.format("%s Mob Quest: %s", tostring(target.questType or "Quest"), tostring(target.name or target.questKey or "MK"))
+                recordBrain("MOB_EV", "Mobs", mobRat, { label = target.name or target.questKey or "MK" })
                 return nil, "quest_mob"
             end
         end
         if State.getStat("MainQuestNo") == 0 and Config.get("q_auto_main") == true and not State.isDataDesynced() then
             return nil, "quest_ready"
         end
-        return tostring(Config.get("tr_fallback_stat") or "BT"), "quest_ready"
+        local fbStat = tostring(Config.get("tr_fallback_stat") or "BT")
+        recordBrain("FALLBACK", fbStat, "Quest goals met -> Fallback " .. fbStat, { label = "Fallback:" .. fbStat })
+        return fbStat, "quest_ready"
     elseif mode == "Target Queue" then
         local queue = {
             { stat = "FS", key = "tr_target_fs" },
@@ -5814,6 +5905,7 @@ function TrainService.destroy()
     badServerState.yieldMem.lastFlushAt = 0
     tsState.unknownHopTimestamps = {}
     tsState.unknownHopCircuitUntil = 0
+    tsState.brainSvc = nil
     proxDodgeUntil = 0
     State.isProxDodgeActive = false
     proxWaitStartedAt = 0

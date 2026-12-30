@@ -1214,6 +1214,16 @@ function Watcher.dumpNow()
         end)(),
         efficiency = computeEfficiencyTelemetry(),
         empiricalCadence = (type(Registry.getEmpiricalCadenceSnapshot) == "function") and Registry.getEmpiricalCadenceSnapshot() or nil,
+        brainDecision = (function()
+            local okBs, bs = pcall(require, "services/brain_service")
+            if okBs and type(bs) == "table" and type(bs.getDecisionSummary) == "function" then
+                local okBd, bd = pcall(bs.getDecisionSummary)
+                if okBd then
+                    return bd
+                end
+            end
+            return nil
+        end)(),
     }
     local okEnc, json = pcall(function()
         return HttpService:JSONEncode(payload)

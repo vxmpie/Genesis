@@ -199,6 +199,7 @@ local DEFAULTS = {
     q_periodic_reset_gate = true,
     q_periodic_ev_routing = true,
     q_pre_reset_sprint = true,
+    brain_domino_enabled = true,
     q_daily_max_eta_min = 120,
     q_weekly_max_eta_min = 720,
     q_auto_periodic_mob = false,

@@ -604,6 +604,17 @@ local function resolveHeroState(sharedSnap)
         dkLine,
         traceTxt
     )
+    local okB, bs = pcall(require, "services/brain_service")
+    if okB and type(bs) == "table" and type(bs.getDecisionSummary) == "function" then
+        local okBd, bd = pcall(bs.getDecisionSummary)
+        if okBd and type(bd) == "table" and type(bd.rationale) == "string" and #bd.rationale > 0 and bd.kind ~= "IDLE" then
+            local rat = bd.rationale
+            if #rat > 84 then
+                rat = string.sub(rat, 1, 81) .. "..."
+            end
+            metrics = metrics .. string.format('\n<font color="#38BDF8">Brain: %s</font>', Theme.escapeRichText(rat))
+        end
+    end
     local heroTitle = mode
     if string.find(doing, "Blitz", 1, true) then
         heroTitle = "Shard Blitz"

@@ -11844,6 +11844,293 @@ def test_v9_0_phase2_contracts() -> None:
     )
 
 
+def test_v9_0_phase3_contracts() -> None:
+    """v9.0 Phase 3: Grandmaster Macro Brain (services/brain_service.lua)."""
+    brain_path = SPTS_SRC / "services" / "brain_service.lua"
+    train_path = SPTS_SRC / "services" / "train_service.lua"
+    up_path = SPTS_SRC / "services" / "upgrade_service.lua"
+    watcher_path = SPTS_SRC / "watcher.lua"
+    cmd_path = SPTS_SRC / "ui" / "tab_command.lua"
+    init_path = SPTS_SRC / "init.lua"
+    cfg_path = SPTS_SRC / "config.lua"
+    main_path = SPTS_DIR / "main.lua"
+
+    check("v9.0.P3.BrainServiceFileExists", brain_path.is_file(), str(brain_path))
+    if not brain_path.is_file():
+        return
+
+    brain_src = brain_path.read_text(encoding="utf-8")
+    train_src = train_path.read_text(encoding="utf-8")
+    up_src = up_path.read_text(encoding="utf-8")
+    watcher_src = watcher_path.read_text(encoding="utf-8")
+    cmd_src = cmd_path.read_text(encoding="utf-8")
+    init_src = init_path.read_text(encoding="utf-8")
+    cfg_src = cfg_path.read_text(encoding="utf-8")
+    main_lua = main_path.read_text(encoding="utf-8") if main_path.is_file() else ""
+
+    # 1. Zero circular top-level require dependencies and bundled into main.lua
+    req_mods = re.findall(r'require\(\s*"([^"]+)"\s*\)', brain_src)
+    allowed_reqs = {"config", "registry", "state", "watcher"}
+    forbidden_reqs = {"services/train_service", "services/quest_service", "services/upgrade_service", "services/combat_service"}
+    check(
+        "v9.0.P3.ZeroCircularDepsAndBundled",
+        set(req_mods) == allowed_reqs
+        and len(set(req_mods) & forbidden_reqs) == 0
+        and '__modules["services/brain_service"]' in main_lua
+        and "function BrainService.evaluateDominoSnipe(" in brain_src
+        and "function BrainService.evaluateQuestLoanUpgrade(" in brain_src
+        and "function BrainService.recordDecision(" in brain_src
+        and "function BrainService.getDecisionSummary()" in brain_src
+        and "function BrainService.destroy()" in brain_src
+        and "brain_domino_enabled = true," in cfg_src,
+        f"reqs={sorted(set(req_mods))}",
+    )
+
+    # 2. Domino Breakpoint Lookahead + Synergy + Overlap (contract + behavioral simulation)
+    def sim_domino(
+        candidates: list[dict],
+        daily_targets: list[dict],
+        weekly_targets: list[dict],
+        has_db_sync: bool = False,
+        concurrent_ms_jf: bool = False,
+    ) -> dict | None:
+        best = None
+        for bp in candidates:
+            stat = bp["stat"]
+            req = float(bp["req"])
+            cur = float(bp["current"])
+            jm = float(bp["jumpMult"])
+            pct = float(bp["progressPct"])
+            invest = float(bp["investSec"])
+            cur_rate = float(bp["curRate"])
+            if req <= cur or jm < 2 or invest <= 0 or invest > 14400:
+                continue
+            need_delta = max(0.0, req - cur)
+            domino_saved = 0.0
+            overlap_count = 0
+            overlap_tokens = 0.0
+            for q in daily_targets + weekly_targets:
+                if q.get("kind") == "stat" and q.get("statCode") == stat and not q.get("met") and float(q.get("remaining", 0)) > 0:
+                    rem = float(q["remaining"])
+                    r_sec = float(q.get("resetSec", float("inf")))
+                    if cur_rate > 0:
+                        q_before = rem / cur_rate
+                        q_after = rem / (cur_rate * jm)
+                        if (invest + q_after) <= (r_sec * 0.92):
+                            domino_saved = min(48 * 3600.0, domino_saved + min(24 * 3600.0, max(0.0, q_before - q_after)))
+                    if rem <= (need_delta * 1.15) and invest <= (r_sec * 0.92):
+                        overlap_count += 1
+                        overlap_tokens += float(q.get("rewardTokens", 0))
+            synergy = 1.0
+            if stat == "FS" and has_db_sync:
+                synergy *= 1.25
+            if stat == "PP" and concurrent_ms_jf and jm < 10:
+                synergy *= 0.85
+            if overlap_count > 0:
+                synergy += min(0.40, overlap_count * 0.15)
+            is_quick = (jm >= 2 and invest <= 1200 and pct >= 75)
+            is_mega = (jm >= 20 and invest <= 14400 and pct >= 20)
+            is_domino = (jm >= 5 and invest <= 10800 and domino_saved >= (invest * 1.25))
+            if is_quick or is_mega or is_domino:
+                score = ((jm + (domino_saved / 1800.0)) * synergy) / max(invest / 60.0, 1.0)
+                cand = {
+                    "stat": stat,
+                    "dominoSavedSec": domino_saved,
+                    "overlapCount": overlap_count,
+                    "overlapTokens": overlap_tokens,
+                    "synergyMult": synergy,
+                    "score": score,
+                }
+                if best is None or cand["score"] > best["score"]:
+                    best = cand
+        return best
+
+    # Domino Win: jm=8, invest=2h (7200s), pct=15%, unfinished weekly quest saves ~5h
+    # rem / curRate = 20571.43s, rem / (curRate * 8) = 2571.43s -> saved = 18000s = 5h
+    dom_res = sim_domino(
+        [{"stat": "BT", "req": 100000, "current": 15000, "jumpMult": 8, "progressPct": 15, "investSec": 7200, "curRate": 10.0}],
+        [{"kind": "stat", "statCode": "BT", "met": False, "remaining": 90000, "resetSec": 43200, "rewardTokens": 500}],
+        [{"kind": "stat", "statCode": "BT", "met": False, "remaining": 205714.2857, "resetSec": 259200, "rewardTokens": 3000}],
+    )
+    # Exceeding 4h cap (14401s) must be rejected even with huge jumpMult
+    over_cap = sim_domino(
+        [{"stat": "BT", "req": 100000, "current": 50000, "jumpMult": 50, "progressPct": 50, "investSec": 14401, "curRate": 10.0}],
+        [],
+        [{"kind": "stat", "statCode": "BT", "met": False, "remaining": 500000, "resetSec": 259200, "rewardTokens": 5000}],
+    )
+    # Synergy check: FS Dumbbell-Blitz 1.25x vs PP concurrentMsJf low-jump 0.85x
+    fs_syn = sim_domino(
+        [{"stat": "FS", "req": 10000, "current": 8000, "jumpMult": 5, "progressPct": 80, "investSec": 600, "curRate": 10.0}],
+        [], [], has_db_sync=True, concurrent_ms_jf=False,
+    )
+    pp_pen = sim_domino(
+        [{"stat": "PP", "req": 10000, "current": 8000, "jumpMult": 5, "progressPct": 80, "investSec": 600, "curRate": 10.0}],
+        [], [], has_db_sync=False, concurrent_ms_jf=True,
+    )
+    dom_fn = brain_src.split("function BrainService.evaluateDominoSnipe(", 1)[1].split("function BrainService.evaluateQuestLoanUpgrade(", 1)[0]
+    check(
+        "v9.0.P3.DominoLookaheadSynergyAndOverlap",
+        "investSec <= 14400" in dom_fn
+        and "isDominoWin = (jm >= 5 and investSec <= 10800 and dominoSavedSec >= (investSec * 1.25))" in dom_fn
+        and "synergyMult = synergyMult * 1.25" in dom_fn
+        and "synergyMult = synergyMult * 0.85" in dom_fn
+        and "math.min(0.40, overlapCount * 0.15)" in dom_fn
+        and "rem <= (needDelta * 1.15)" in dom_fn
+        and "(investSec + qAfter) <= (rSec * 0.92)" in dom_fn
+        and dom_res is not None
+        and dom_res["stat"] == "BT"
+        and dom_res["dominoSavedSec"] >= 18000
+        and dom_res["overlapCount"] == 1
+        and dom_res["overlapTokens"] == 500
+        and over_cap is None
+        and fs_syn is not None and abs(fs_syn["synergyMult"] - 1.25) < 1e-6
+        and pp_pen is not None and abs(pp_pen["synergyMult"] - 0.85) < 1e-6
+        and fs_syn["score"] > pp_pen["score"],
+        f"dom={dom_res}, over_cap={over_cap}",
+    )
+
+    # 3. Quest-Funded Token Loan Evaluator (contract + behavioral simulation)
+    def sim_loan(
+        anchor: str,
+        active_price: float,
+        cands: list[str],
+        tokens: float,
+        reserve: float,
+        rate: float,
+        weekly: list[dict],
+        prices: dict[str, tuple[float, float, float]],
+    ) -> dict | None:
+        if active_price <= 0 or active_price <= (tokens - reserve):
+            return None
+        best = None
+        for code in cands:
+            if code == anchor or code not in ("FS", "BT", "PP"):
+                continue
+            sec_price, cur_m, next_m = prices.get(code, (0.0, 1.0, 1.0))
+            if sec_price <= 0 or (tokens - sec_price) < reserve or sec_price > (active_price * 0.35):
+                continue
+            factor = (next_m / cur_m) if (cur_m > 0 and next_m > cur_m) else 2.0
+            if factor <= 1.01:
+                continue
+            for q in weekly:
+                if q.get("kind") == "stat" and q.get("statCode") == code and not q.get("met") and q.get("eligible"):
+                    rew = float(q.get("rewardTokens", 0))
+                    q_eta = float(q.get("etaSec", float("inf")))
+                    r_sec = float(q.get("resetSec", float("inf")))
+                    if rew >= (sec_price * 1.5) and 0 < q_eta <= 14400:
+                        new_eta = q_eta / factor
+                        saved = q_eta - new_eta
+                        if saved >= 300 and new_eta <= (r_sec * 0.92) and ((saved * rate) + rew) >= (sec_price * 1.4):
+                            score = (rew - sec_price) / max(new_eta / 60.0, 1.0)
+                            if best is None or score > best["score"]:
+                                best = {"decision": "QUEST_LOAN_BUY", "detourStat": code, "score": score}
+        return best
+
+    loan_ok = sim_loan(
+        "PP", 100000, ["PP", "FS"], 30000, 0, 5.0,
+        [{"kind": "stat", "statCode": "FS", "met": False, "eligible": True, "rewardTokens": 45000, "etaSec": 3600, "resetSec": 86400}],
+        {"FS": (25000, 100, 200)},
+    )
+    loan_anchor_aff = sim_loan(
+        "PP", 100000, ["PP", "FS"], 120000, 0, 5.0,
+        [{"kind": "stat", "statCode": "FS", "met": False, "eligible": True, "rewardTokens": 45000, "etaSec": 3600, "resetSec": 86400}],
+        {"FS": (25000, 100, 200)},
+    )
+    loan_low_rew = sim_loan(
+        "PP", 100000, ["PP", "FS"], 30000, 0, 5.0,
+        [{"kind": "stat", "statCode": "FS", "met": False, "eligible": True, "rewardTokens": 30000, "etaSec": 3600, "resetSec": 86400}],
+        {"FS": (25000, 100, 200)},
+    )
+    loan_fn = brain_src.split("function BrainService.evaluateQuestLoanUpgrade(", 1)[1].split("function BrainService.recordDecision(", 1)[0]
+    cliff_fn = up_src.split("function UpgradeService.evaluateMultiBuyCliff(", 1)[1].split("-- --- Inspection ---", 1)[0]
+    check(
+        "v9.0.P3.QuestFundedTokenLoanEvaluator",
+        "secPrice <= (aPrice * 0.35)" in loan_fn
+        and "rewardTokens >= (secPrice * 1.5)" in loan_fn
+        and "qSavedSec >= 300" in loan_fn
+        and "((qSavedSec * rate) + rewardTokens) >= (secPrice * 1.4)" in loan_fn
+        and 'decision = "QUEST_LOAN_BUY"' in loan_fn
+        and "brain.evaluateQuestLoanUpgrade(" in cliff_fn
+        and 'loan.decision == "QUEST_LOAN_BUY"' in cliff_fn
+        and loan_ok is not None and loan_ok["decision"] == "QUEST_LOAN_BUY" and loan_ok["detourStat"] == "FS"
+        and loan_anchor_aff is None
+        and loan_low_rew is None,
+        f"loan_ok={loan_ok}",
+    )
+
+    # 4. Explainability Journal deduplication, Watcher export, init destroy, Command Hero Brain line
+    rec_fn = brain_src.split("function BrainService.recordDecision(", 1)[1].split("function BrainService.getDecisionSummary()", 1)[0]
+    dump_fn = watcher_src.split("function Watcher.dumpNow()", 1)[1].split("local function sampleTrendHistory()", 1)[0]
+    unload_fn = init_src.split("local function unload()", 1)[1].split("_G.GenesisUnload = unload", 1)[0]
+    hero_fn = cmd_src.split("local function resolveHeroState(sharedSnap)", 1)[1].split("TabCommand.resolveHeroState = resolveHeroState", 1)[0]
+
+    logs: list[str] = []
+    last_sig = ""
+    last_at = 0.0
+
+    def sim_record(kind: str, stat: str, rationale: str, label: str, now_t: float) -> None:
+        nonlocal last_sig, last_at
+        sig = f"{kind}|{stat}|{label or rationale}"
+        if sig != "" and (sig != last_sig or (now_t - last_at) >= 600.0):
+            last_sig = sig
+            last_at = now_t
+            logs.append(rationale[:140])
+
+    sim_record("SNIPE", "BT", "Snipe BT Zone (x8): 2h invest", "BT Zone", 100.0)
+    sim_record("SNIPE", "BT", "Snipe BT Zone (x8): 2h invest", "BT Zone", 250.0)
+    sim_record("SNIPE", "BT", "Snipe BT Zone (x8): 2h invest", "BT Zone", 701.0)
+    sim_record("SPRINT", "FS", "Pre-Reset Sprint: Daily FS", "Daily FS", 705.0)
+
+    check(
+        "v9.0.P3.JournalDedupWatcherHeroAndInit",
+        'Watcher.recordAction("BRAIN", string.sub(tostring(rationale or kind), 1, 140))' in rec_fn
+        and ">= 600.0" in rec_fn
+        and "brainState.lastLoggedSig" in rec_fn
+        and "brainDecision =" in dump_fn
+        and "bs.getDecisionSummary" in dump_fn
+        and 'require("services/brain_service")' in unload_fn
+        and "bs.destroy()" in unload_fn
+        and "Brain: %s" in hero_fn
+        and "#rat > 84" in hero_fn
+        and "tsState.getBrainService = function()" in train_src
+        and "brain.evaluateDominoSnipe" in train_src
+        and "tsState.brainSvc = nil" in train_src
+        and len(logs) == 3,
+        f"dedup_logs={len(logs)}",
+    )
+
+    # 5. Zero new top-level locals in modified files and strict Luau budget compliance
+    budget_targets = [
+        ("train_service.lua", train_path, 141, 141),
+        ("upgrade_service.lua", up_path, 21, 25),
+        ("watcher.lua", watcher_path, 67, 60),
+        ("tab_command.lua", cmd_path, 55, 42),
+        ("init.lua", init_path, 23, 25),
+    ]
+    budget_failures = []
+    budget_summary = []
+    for label, p, max_chunk, max_top_lines in budget_targets:
+        funcs = analyze_luau_function_locals(p)
+        chunk_cnt = dict(funcs).get("<chunk>", 999)
+        top_lines = sum(1 for ln in p.read_text(encoding="utf-8").splitlines() if ln.startswith("local "))
+        mx_fn, mx_cnt = max(funcs, key=lambda x: x[1])
+        budget_summary.append(f"{label}(chunk={chunk_cnt},top={top_lines},max={mx_fn}:{mx_cnt})")
+        if chunk_cnt > max_chunk or top_lines > max_top_lines or mx_cnt >= 160:
+            budget_failures.append(f"{label}:chunk={chunk_cnt}/{max_chunk},top={top_lines}/{max_top_lines},max={mx_fn}:{mx_cnt}")
+
+    brain_funcs = analyze_luau_function_locals(brain_path)
+    brain_mx_fn, brain_mx_cnt = max(brain_funcs, key=lambda x: x[1])
+    if brain_mx_cnt >= 160:
+        budget_failures.append(f"brain_service.lua:max={brain_mx_fn}:{brain_mx_cnt}")
+    budget_summary.append(f"brain_service.lua(max={brain_mx_fn}:{brain_mx_cnt})")
+
+    check(
+        "v9.0.P3.ZeroNewTopLevelLocalsAndBudgets",
+        len(budget_failures) == 0,
+        "; ".join(budget_failures) if budget_failures else ", ".join(budget_summary),
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v8.9.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -11974,6 +12261,7 @@ def main() -> int:
     test_v8_9_0_contracts()
     test_v9_0_phase1_contracts()
     test_v9_0_phase2_contracts()
+    test_v9_0_phase3_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

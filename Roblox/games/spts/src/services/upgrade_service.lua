@@ -231,6 +231,35 @@ function UpgradeService.evaluateMultiBuyCliff(activeStat, candidates, tokens, re
             ),
         }
     end
+    if Config.get("brain_domino_enabled") ~= false then
+        local okB, brain = pcall(require, "services/brain_service")
+        if okB and type(brain) == "table" and type(brain.evaluateQuestLoanUpgrade) == "function" then
+            local weeklyTargets = {}
+            if lazyQuestSvc and type(lazyQuestSvc.getWeeklyQuestTargets) == "function" then
+                local okWt, wt = pcall(lazyQuestSvc.getWeeklyQuestTargets)
+                if okWt and type(wt) == "table" then
+                    weeklyTargets = wt
+                end
+            end
+            local loan = brain.evaluateQuestLoanUpgrade(
+                anchorStat,
+                activePrice,
+                pool,
+                tok,
+                res,
+                rate,
+                weeklyTargets,
+                UpgradeService.getUpgradeInfo
+            )
+            if type(loan) == "table" and loan.decision == "QUEST_LOAN_BUY" and VALID_STAT_SET[loan.detourStat] then
+                return {
+                    decision = "DETOUR_BUY",
+                    detourStat = loan.detourStat,
+                    reason = loan.reason,
+                }
+            end
+        end
+    end
     return {
         decision = "HOLD_ACTIVE",
         detourStat = nil,

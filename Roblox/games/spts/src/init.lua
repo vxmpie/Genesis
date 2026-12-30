@@ -41,6 +41,12 @@ local function unload()
     KillLogService.destroy()
     RadarService.destroy()
     PerfService.destroy()
+    pcall(function()
+        local bs = require("services/brain_service")
+        if type(bs) == "table" and type(bs.destroy) == "function" then
+            bs.destroy()
+        end
+    end)
     Watcher.destroy()
     Movement.cleanup()
     UI.destroy()
