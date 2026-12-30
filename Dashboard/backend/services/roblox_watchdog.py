@@ -25,6 +25,7 @@ DELTA_LICENSE_PATHS: tuple[str, ...] = (
 )
 DELTA_KEY_STATE_REMOTE_PATH = "/storage/emulated/0/Delta/Workspace/GenesisHub/diagnostics/delta_key_state.json"
 SPTS_DIAG_REMOTE_PATH = "/storage/emulated/0/Delta/Workspace/GenesisHub/diagnostics/spts_diag.json"
+SPTS_YIELD_MEM_REMOTE_PATH = "/storage/emulated/0/Delta/Workspace/GenesisHub/cache/server_yield_memory.json"
 
 VALID_SERVER_MODES: tuple[str, ...] = ("normal", "low_pop", "high_pop", "low_ping")
 _JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
@@ -849,13 +850,97 @@ def build_roblox_launch_deeplink(place_id: int, job_id: str | None = None) -> st
     return f"roblox://placeId={place_id}"
 
 
+def _safe_num_float(val: object, default: float = 0.0) -> float:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        num = float(val)  # type: ignore[arg-type]
+        return default if num != num else num
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_num_int(val: object, default: int = 0) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        return int(float(val))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def select_golden_server_job_id(
+    yield_mem: dict | None,
+    live_candidates: list[tuple[str, int, int, int | None]],
+    exclude_job_id: str = "",
+    now_ts: float | None = None,
+) -> tuple[str | None, str]:
+    if not isinstance(yield_mem, dict) or not yield_mem or not live_candidates:
+        return (None, "")
+
+    now_val = float(now_ts if now_ts is not None else time.time())
+    exclude_clean = str(exclude_job_id or "").strip()
+    matches: list[tuple[int, int, int, str, int, int]] = []
+
+    for job_id, playing, max_players, ping_val in live_candidates:
+        if exclude_clean and job_id == exclude_clean:
+            continue
+        entry = yield_mem.get(job_id)
+        if not isinstance(entry, dict):
+            continue
+
+        expires_at = _safe_num_float(entry.get("expires_at"), 0.0)
+        grief_count = _safe_num_int(entry.get("grief_count"), 0)
+        hop_count = _safe_num_int(entry.get("hop_count"), 0)
+        dodge_count = _safe_num_int(entry.get("dodge_count"), 0)
+        dur_sec = _safe_num_int(entry.get("dur_sec"), 0)
+        shards_hr = _safe_num_float(entry.get("shards_hr"), 0.0)
+        kills_hr = _safe_num_float(entry.get("kills_hr"), 0.0)
+
+        if expires_at <= now_val or grief_count > 0 or dur_sec < 300 or hop_count >= 2:
+            continue
+
+        m_mode = str(entry.get("mode") or "").strip().lower()
+        if m_mode not in ("train", "combat"):
+            m_mode = "combat" if (shards_hr > 0 or kills_hr > 0) else "train"
+
+        if m_mode == "train":
+            if dodge_count != 0:
+                continue
+        else:
+            if not (shards_hr > 0 or kills_hr >= 1000):
+                continue
+
+        matches.append(
+            (
+                playing,
+                -dur_sec,
+                ping_val if ping_val is not None else 9999,
+                job_id,
+                playing,
+                max_players,
+            )
+        )
+
+    if not matches:
+        return (None, "")
+
+    matches.sort()
+    _, _, _, best_job_id, best_playing, best_max_players = matches[0]
+    return (best_job_id, f"golden:{best_playing}/{best_max_players}")
+
+
 def pick_roblox_server_job_id(
     place_id: int,
     mode: str,
     exclude_job_id: str = "",
+    yield_mem: dict | None = None,
 ) -> tuple[str | None, str]:
     normalized = normalize_server_mode(mode)
-    if normalized == "normal" or not place_id or place_id <= 0:
+    has_yield_mem = isinstance(yield_mem, dict) and len(yield_mem) > 0
+    if not place_id or place_id <= 0:
+        return (None, "normal")
+    if normalized == "normal" and not has_yield_mem:
         return (None, "normal")
 
     sort_order = "Desc" if normalized == "high_pop" else "Asc"
@@ -870,13 +955,13 @@ def pick_roblox_server_job_id(
         with urllib.request.urlopen(req, timeout=4.0) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
-        return (None, f"{normalized}_fallback_normal")
+        return (None, "normal" if normalized == "normal" else f"{normalized}_fallback_normal")
     except Exception:
-        return (None, f"{normalized}_fallback_normal")
+        return (None, "normal" if normalized == "normal" else f"{normalized}_fallback_normal")
 
     raw_items = payload.get("data", []) if isinstance(payload, dict) else []
     if not isinstance(raw_items, list):
-        return (None, f"{normalized}_fallback_normal")
+        return (None, "normal" if normalized == "normal" else f"{normalized}_fallback_normal")
 
     candidates: list[tuple[str, int, int, int | None]] = []
     for item in raw_items:
@@ -905,7 +990,19 @@ def pick_roblox_server_job_id(
         candidates.append((job_id, playing, max_players, ping_val))
 
     if not candidates:
-        return (None, f"{normalized}_fallback_normal")
+        return (None, "normal" if normalized == "normal" else f"{normalized}_fallback_normal")
+
+    if has_yield_mem and normalized in ("normal", "low_pop"):
+        golden_id, golden_detail = select_golden_server_job_id(
+            yield_mem,
+            candidates,
+            exclude_job_id=exclude_clean,
+        )
+        if golden_id:
+            return (golden_id, golden_detail)
+
+    if normalized == "normal":
+        return (None, "normal")
 
     if normalized == "low_pop":
         candidates.sort(key=lambda c: (c[1], c[3] if c[3] is not None else 9999))

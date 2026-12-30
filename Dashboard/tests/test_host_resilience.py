@@ -186,6 +186,145 @@ class TestRamLeakAutoValve(unittest.TestCase):
         event_obj = mock_enqueue.call_args.args[0]
         self.assertEqual(event_obj.channel_route, "roblox_alerts")
 
+    def test_evaluate_ram_soft_trim_sustain_cooldown_and_preserves_high_since(self) -> None:
+        cfg = {
+            **self.base_cfg,
+            "ram_valve_soft_trim_enabled": True,
+            "ram_valve_soft_trim_mb": 2200,
+            "ram_valve_soft_trim_sustain_sec": 600,
+            "ram_valve_soft_trim_cooldown_sec": 3600,
+        }
+        state: dict = {"high_since": 999.0}
+
+        ok, reason, state = host_resilience.evaluate_ram_soft_trim(2100.0, state, cfg, now=1000.0)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "below_threshold")
+        self.assertEqual(state["high_since"], 999.0)
+
+        ok, reason, state = host_resilience.evaluate_ram_soft_trim(2300.0, state, cfg, now=1000.0)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "sustaining")
+        self.assertEqual(state["soft_trim_since"], 1000.0)
+        self.assertEqual(state["high_since"], 999.0)
+
+        ok, reason, state = host_resilience.evaluate_ram_soft_trim(2350.0, state, cfg, now=1599.0)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "sustaining")
+
+        ok, reason, state = host_resilience.evaluate_ram_soft_trim(2350.0, state, cfg, now=1600.0)
+        self.assertTrue(ok)
+        self.assertEqual(reason, "soft_trim")
+        self.assertEqual(state["soft_trim_count"], 1)
+        self.assertEqual(state["last_soft_trim_at"], 1600.0)
+        self.assertIsNone(state["soft_trim_since"])
+        self.assertEqual(state["high_since"], 999.0)
+
+        ok, reason, state = host_resilience.evaluate_ram_soft_trim(2350.0, state, cfg, now=2000.0)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "sustaining")
+
+        ok, reason, state = host_resilience.evaluate_ram_soft_trim(2350.0, state, cfg, now=2600.0)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "cooldown_active")
+
+        ok, reason, state = host_resilience.evaluate_ram_soft_trim(2350.0, state, cfg, now=1600.0 + 3600.0)
+        self.assertTrue(ok)
+        self.assertEqual(reason, "soft_trim")
+        self.assertEqual(state["soft_trim_count"], 2)
+
+        ok_off, reason_off, st_off = host_resilience.evaluate_ram_soft_trim(
+            2400.0, {"soft_trim_since": 100.0, "high_since": 999.0}, {**cfg, "ram_valve_soft_trim_enabled": False}, now=6000.0
+        )
+        self.assertFalse(ok_off)
+        self.assertEqual(reason_off, "disabled")
+        self.assertIsNone(st_off["soft_trim_since"])
+        self.assertEqual(st_off["high_since"], 999.0)
+
+    def test_evaluate_ram_valve_defcon1_guard(self) -> None:
+        sustained_state = {"high_since": 100.0}
+        diag_defcon1 = {
+            **self.safe_diag,
+            "aliveInsurance": {"enabled": True, "defcon": 1, "label": "DEFCON 1"},
+        }
+        ok, reason, next_state = host_resilience.evaluate_ram_valve(
+            2900.0, diag_defcon1, self.safe_key, sustained_state, self.base_cfg, now=500.0
+        )
+        self.assertFalse(ok)
+        self.assertEqual(reason, "unsafe_alive_defcon1")
+        self.assertEqual(next_state["last_status"], "blocked:alive_defcon1")
+
+        diag_defcon2 = {
+            **self.safe_diag,
+            "aliveInsurance": {"enabled": True, "defcon": 2, "label": "DEFCON 2"},
+        }
+        ok2, reason2, _ = host_resilience.evaluate_ram_valve(
+            2900.0, diag_defcon2, self.safe_key, sustained_state, self.base_cfg, now=500.0
+        )
+        self.assertTrue(ok2)
+        self.assertEqual(reason2, "triggered")
+
+        cfg_no_guard = {**self.base_cfg, "ram_valve_block_defcon1": False}
+        ok3, reason3, _ = host_resilience.evaluate_ram_valve(
+            2900.0, diag_defcon1, self.safe_key, sustained_state, cfg_no_guard, now=500.0
+        )
+        self.assertTrue(ok3)
+        self.assertEqual(reason3, "triggered")
+
+    def test_step_ram_valve_check_soft_trim_and_defcon1_alert_dedupe(self) -> None:
+        orig_states = copy.deepcopy(host_resilience._ram_valve_states)
+        host_resilience._ram_valve_states.clear()
+        try:
+            fake_health = {"devices": [{"index": 1, "adb_port": 16384, "ram_mb": 2750.0}]}
+            diag_defcon1 = {
+                **self.safe_diag,
+                "aliveInsurance": {"enabled": True, "defcon": 1},
+            }
+            host_resilience._ram_valve_states["1"] = {
+                "soft_trim_since": 100.0,
+                "high_since": 200.0,
+            }
+            with patch.object(host_resilience, "_get_resilience_cfg", return_value={
+                **self.base_cfg,
+                "ram_valve_soft_trim_enabled": True,
+                "ram_valve_soft_trim_mb": 2200,
+                "ram_valve_soft_trim_sustain_sec": 600,
+                "ram_valve_block_defcon1": True,
+            }), patch.object(
+                host_resilience, "check_mumu_health", return_value=fake_health
+            ), patch.object(
+                host_resilience, "find_mumu_adb", return_value=Path("adb.exe")
+            ), patch.object(
+                host_resilience,
+                "read_adb_json_file",
+                side_effect=[diag_defcon1, None, diag_defcon1, None],
+            ), patch.object(
+                host_resilience,
+                "governor_instance_action",
+                return_value={"success": True, "action": "trim_ram"},
+            ) as mock_gov, patch.object(
+                host_resilience, "execute_ram_valve_restart"
+            ) as mock_restart, patch.object(
+                host_resilience, "add_event"
+            ), patch.object(
+                host_resilience, "_enqueue_notification", return_value=True
+            ) as mock_notify:
+                actions1 = host_resilience.step_ram_valve_check(now=800.0)
+                actions2 = host_resilience.step_ram_valve_check(now=1200.0)
+
+            self.assertEqual(len(actions1), 1)
+            self.assertEqual(actions1[0]["action"], "soft_trim")
+            self.assertTrue(actions1[0]["ok"])
+            self.assertEqual(actions2, [])
+            mock_gov.assert_called_once_with(1, "trim_ram")
+            mock_restart.assert_not_called()
+            mock_notify.assert_called_once()
+            ev = mock_notify.call_args.args[0]
+            self.assertEqual(ev.channel_route, "roblox_alerts")
+            self.assertEqual(ev.dedupe_key, "ram_valve_defcon1:1")
+        finally:
+            host_resilience._ram_valve_states.clear()
+            host_resilience._ram_valve_states.update(orig_states)
+
 
 class TestNightPowerCapProfile(unittest.TestCase):
     def setUp(self) -> None:

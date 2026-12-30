@@ -19,6 +19,7 @@ from backend.services.roblox_watchdog import (
     DELTA_KEY_STATE_REMOTE_PATH,
     DELTA_LICENSE_PATHS,
     SPTS_DIAG_REMOTE_PATH,
+    SPTS_YIELD_MEM_REMOTE_PATH,
     VALID_SERVER_MODES,
     build_roblox_launch_deeplink,
     capture_device_screenshot_png,
@@ -586,11 +587,24 @@ def set_instance_server_mode(instance_idx: int, mode: str) -> dict:
 def _resolve_launch_deeplink_for_instance(
     instance_idx: int | str,
     place_id: int,
+    adb: Path | None = None,
+    serial: str = "",
 ) -> tuple[str, str, str]:
     mode = get_instance_server_mode(instance_idx)
-    if mode == "normal":
+    yield_mem: dict | None = None
+    if adb is not None and serial and mode in ("normal", "low_pop"):
+        try:
+            raw_ym = read_adb_json_file(adb, serial, SPTS_YIELD_MEM_REMOTE_PATH)
+            if isinstance(raw_ym, dict) and raw_ym:
+                yield_mem = raw_ym
+        except Exception:
+            yield_mem = None
+    if mode == "normal" and not yield_mem:
         return (build_roblox_launch_deeplink(place_id), "normal", "normal")
-    job_id, detail = pick_roblox_server_job_id(place_id, mode)
+    if yield_mem is not None:
+        job_id, detail = pick_roblox_server_job_id(place_id, mode, yield_mem=yield_mem)
+    else:
+        job_id, detail = pick_roblox_server_job_id(place_id, mode)
     deep_link = build_roblox_launch_deeplink(place_id, job_id)
     return (deep_link, mode, detail)
 
@@ -1677,7 +1691,7 @@ def governor_instance_action(instance_idx: int, action: str) -> dict:
         if place_id <= 0:
             return {"success": False, "error": "No target Place ID configured for this instance"}
         deep_link, server_mode, server_detail = _resolve_launch_deeplink_for_instance(
-            instance_idx, place_id
+            instance_idx, place_id, adb=adb_path, serial=device_id
         )
         _run_cmd([str(adb_path), "-s", device_id, "shell", "am", "force-stop", "com.roblox.client"])
         time.sleep(0.5)
@@ -1685,7 +1699,7 @@ def governor_instance_action(instance_idx: int, action: str) -> dict:
         if r_launch.returncode != 0:
             err = (r_launch.stderr or r_launch.stdout or "").strip() or f"ADB restart failed for {device_id}"
             return {"success": False, "error": err}
-        mode_suffix = f" [{server_detail}]" if server_mode != "normal" else ""
+        mode_suffix = f" [{server_detail}]" if (server_mode != "normal" or server_detail.startswith("golden:")) else ""
         add_event(
             "system",
             f"Governor: Restarted Roblox on Instance #{instance_idx} (Place {place_id}){mode_suffix}",
@@ -1830,7 +1844,7 @@ def recover_roblox_instance(
 
     try:
         deep_link, server_mode, server_detail = _resolve_launch_deeplink_for_instance(
-            instance_idx, place_id
+            instance_idx, place_id, adb=adb, serial=serial
         )
         subprocess.run(
             [str(adb), "-s", serial, "shell", "am", "force-stop", "com.roblox.client"],
@@ -1875,7 +1889,8 @@ def recover_roblox_instance(
         )
         _mumu_consecutive_idle[serial] = 0
         reason_text = f"{reason} (Error Code: {error_code})" if error_code else reason
-        mode_suffix = f" [server: {server_detail}]" if server_mode != "normal" else ""
+        has_server_detail = server_mode != "normal" or server_detail.startswith("golden:")
+        mode_suffix = f" [server: {server_detail}]" if has_server_detail else ""
 
         increment_watchdog_recovery()
         add_event(
@@ -1887,7 +1902,7 @@ def recover_roblox_instance(
             {"name": "Target Game", "value": f"{game_name} ({place_id})", "inline": True},
             {"name": "Reason", "value": reason_text, "inline": True},
         ]
-        if server_mode != "normal":
+        if has_server_detail:
             notify_fields.append(
                 {"name": "Server Mode", "value": server_detail, "inline": True}
             )

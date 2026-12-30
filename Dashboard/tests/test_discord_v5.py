@@ -2024,6 +2024,161 @@ class TestDiscordV55ProactiveOps(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Hero Hunter (PvP)", bp_md)
         self.assertIn("PvP Rampage (All)", bp_md)
 
+    async def test_v91_telemetry_pvp_summary_card_and_bot_session_lifecycle(self) -> None:
+        v91_diag = {
+            "version": "v9.1.0",
+            "rankName": "Grandmaster",
+            "timestamp": "2026-12-30 19:20:00",
+            "activeMode": "Train BT",
+            "currentZone": "Acid Bath",
+            "doing": "Death-Train BT",
+            "stats": {
+                "TP": 2e28,
+                "FS": 4e27,
+                "BT": 1.2e28,
+                "PP": 2e24,
+                "Tokens": 50000,
+                "Shards": 9000,
+                "VillainKilled": 14,
+                "HeroKilled": 3,
+                "InnocentKilled": 1,
+            },
+            "counterKills": 5,
+            "deaths": 2,
+            "rates": {"BT": 5e28},
+            "perf": {"fps": 60, "ramMB": 1100.0},
+            "brainDecision": {
+                "kind": "DOMINO_SNIPE",
+                "stat": "BT",
+                "rationale": "Chain BT x10 -> FS x10 saves 4h 30m",
+                "dominoSavedSec": 16200,
+                "superDomino": True,
+            },
+            "nemesisGuard": {
+                "guardEnabled": True,
+                "autoBounty": True,
+                "onlineCount": 2,
+                "names": ["GrieferA", "GrieferB"],
+                "lastAction": "evade_hop",
+            },
+            "msJfPacing": {
+                "mode": "SMART_2X",
+                "smartPacing": True,
+            },
+            "v138Live": {"repBonus": {"tier": 2, "bonusPct": 20}},
+            "rateHealth": {"status": "OK"},
+        }
+        with patch.object(
+            discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")
+        ), patch.object(discord_roblox, "_ensure_adb_connected"), patch.object(
+            discord_roblox, "read_adb_json_file", return_value=v91_diag
+        ):
+            sp = discord_roblox.get_live_spts_snapshot()
+
+        self.assertTrue(sp["brain_decision"]["super_domino"])
+        self.assertEqual(sp["nemesis_guard"]["online_count"], 2)
+        self.assertTrue(sp["nemesis_guard"]["guard_enabled"])
+        self.assertEqual(sp["nemesis_guard"]["names"], ["GrieferA", "GrieferB"])
+        self.assertEqual(sp["ms_jf_pacing"]["mode"], "SMART_2X")
+        self.assertTrue(sp["ms_jf_pacing"]["smart_pacing"])
+        self.assertEqual(sp["counter_kills"], 5)
+        self.assertEqual(sp["villain_killed"], 14)
+        self.assertEqual(sp["hero_killed"], 3)
+        self.assertEqual(sp["innocent_killed"], 1)
+
+        board_payload = discord_templates.build_spts_board_payload(sp, "dual")
+        board_text = json.dumps(board_payload, ensure_ascii=False)
+        self.assertIn("BRAIN: [SUPER] Chain BT x10 -> FS x10 saves 4h 30m", board_text)
+        self.assertIn("Nemesis: `ALERT (2 online)`", board_text)
+        self.assertIn("MS/JF Pace: `SMART_2X`", board_text)
+        self.assertIsNone(_DASH_RE.search(board_text))
+
+        sp_clear = copy.deepcopy(sp)
+        sp_clear["nemesis_guard"]["online_count"] = 0
+        board_clear_text = json.dumps(discord_templates.build_spts_board_payload(sp_clear, "dual"), ensure_ascii=False)
+        self.assertIn("Nemesis: `GUARD ON`", board_clear_text)
+
+        after_snap = {
+            **sp,
+            "villain_killed": 20,
+            "hero_killed": 5,
+            "innocent_killed": 1,
+            "counter_kills": 8,
+            "deaths": 3,
+            "rep_tier": 4,
+            "rep_bonus_pct": 40,
+        }
+        pvp_card = discord_templates.build_pvp_session_summary_payload(
+            sp, after_snap, profile="hero_hunter", duration_sec=420.0, lang="dual"
+        )
+        card_json = json.dumps(pvp_card, ensure_ascii=False)
+        self.assertEqual(pvp_card["embeds"][0]["color"], 0xF59E0B)
+        self.assertIn("Total PvP Kills: `11`", card_json)
+        self.assertIn("Villains: `6`", card_json)
+        self.assertIn("Heroes: `2`", card_json)
+        self.assertIn("Counter: `3`", card_json)
+        self.assertIn("Deaths: `1`", card_json)
+        self.assertIn("T2 -> T4", card_json)
+        self.assertIn("+20% -> +40%", card_json)
+        self.assertIsNone(_DASH_RE.search(card_json))
+        btns = pvp_card["components"][0]["components"]
+        self.assertEqual([b["custom_id"] for b in btns], ["cmd:spts_quick_best_afk", "cmd:spts_refresh"])
+
+        rampage_card = discord_templates.build_pvp_session_summary_payload(
+            after_snap, sp, profile="pvp_rampage", duration_sec=45.0, lang="en"
+        )
+        self.assertEqual(rampage_card["embeds"][0]["color"], 0xEF4444)
+        self.assertIn("Total PvP Kills: `0`", json.dumps(rampage_card, ensure_ascii=False))
+
+        # Bot interaction lifecycle: start Hero Hunter -> click cmd:spts_quick_best_afk -> posts summary card
+        state = {"guild_id": "g1", "channel_ids": {"roblox_alerts": "ch_alerts"}, "selected_spts_instance": 1}
+        posted_alerts: list[tuple[str, str, dict | None]] = []
+
+        async def fake_api(method: str, path: str, _token=None, payload=None, **_kw):
+            if method == "POST" and path == "/channels/ch_alerts/messages":
+                posted_alerts.append((method, path, payload))
+            return 200, {"id": "ok"}, ""
+
+        svc = discord_bot.DiscordBotService(config_provider=lambda: {"alerts": {"discord_bot_token": "FAKE_TOK"}})
+        snaps = iter([sp, after_snap])
+
+        with patch.object(discord_bot, "load_station_state", side_effect=lambda: dict(state)), patch.object(
+            discord_bot, "_discord_api", side_effect=fake_api
+        ), patch.object(
+            discord_bot, "send_spts_remote_command_adb", return_value={"ok": True, "acked": True, "id": "c1", "serial": "127.0.0.1:16384", "detail": "ok"}
+        ) as mock_adb_cmd, patch.object(
+            discord_bot, "get_live_spts_snapshot", side_effect=lambda _idx=None: next(snaps)
+        ), patch.object(discord_bot, "refresh_spts_board", new_callable=AsyncMock):
+            await svc._handle_interaction(
+                {
+                    "id": "i_pvp1",
+                    "token": "t_pvp1",
+                    "application_id": "a1",
+                    "type": 3,
+                    "channel_id": "c_spts",
+                    "data": {"component_type": 3, "custom_id": "sel:spts_remote", "values": ["auto_best:hero_hunter"]},
+                },
+                "FAKE_TOK",
+            )
+            self.assertIn("1", svc._active_pvp_sessions)
+            self.assertEqual(svc._active_pvp_sessions["1"]["profile"], "hero_hunter")
+
+            await svc._handle_interaction(
+                {
+                    "id": "i_pvp2",
+                    "token": "t_pvp2",
+                    "application_id": "a1",
+                    "type": 3,
+                    "channel_id": "ch_alerts",
+                    "data": {"component_type": 2, "custom_id": "cmd:spts_quick_best_afk"},
+                },
+                "FAKE_TOK",
+            )
+            self.assertNotIn("1", svc._active_pvp_sessions)
+            self.assertEqual(len(posted_alerts), 1)
+            self.assertIn("PVP SESSION SUMMARY", json.dumps(posted_alerts[0][2], ensure_ascii=False))
+            self.assertEqual(mock_adb_cmd.call_args_list[-1].args[:2], ("auto_best", {"profile": "best_afk"}))
+
 
 if __name__ == "__main__":
     unittest.main()

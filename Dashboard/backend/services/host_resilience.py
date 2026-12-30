@@ -23,6 +23,7 @@ from backend.services.mumu_monitor import (
     find_mumu_adb,
     get_adb_port_for_instance,
     get_instance_place_id,
+    governor_instance_action,
     recover_roblox_instance,
 )
 from backend.services.roblox_watchdog import (
@@ -108,6 +109,53 @@ def _enqueue_notification(event: NotificationEvent) -> bool:
 
 
 # --- #14 MuMu RAM Leak Auto-Valve ---
+def evaluate_ram_soft_trim(
+    ram_mb: float,
+    state: dict,
+    cfg: dict,
+    now: float,
+) -> tuple[bool, str, dict]:
+    next_state = dict(state) if isinstance(state, dict) else {}
+    now_ts = float(now)
+    ram_val = float(ram_mb)
+
+    enabled = bool(cfg.get("ram_valve_soft_trim_enabled", True))
+    trim_mb = float(cfg.get("ram_valve_soft_trim_mb", 2200))
+    sustain_sec = float(cfg.get("ram_valve_soft_trim_sustain_sec", 600))
+    cooldown_sec = float(cfg.get("ram_valve_soft_trim_cooldown_sec", 3600))
+
+    if not enabled:
+        next_state["soft_trim_since"] = None
+        next_state["soft_trim_status"] = "disabled"
+        return False, "disabled", next_state
+
+    if ram_val < trim_mb:
+        next_state["soft_trim_since"] = None
+        next_state["soft_trim_status"] = "ok"
+        return False, "below_threshold", next_state
+
+    soft_trim_since = next_state.get("soft_trim_since")
+    if soft_trim_since is None:
+        soft_trim_since = now_ts
+        next_state["soft_trim_since"] = soft_trim_since
+
+    sustained = now_ts - float(soft_trim_since)
+    if sustained < sustain_sec:
+        next_state["soft_trim_status"] = f"sustaining:{int(sustained)}s/{int(sustain_sec)}s"
+        return False, "sustaining", next_state
+
+    last_soft_trim_at = float(next_state.get("last_soft_trim_at") or 0.0)
+    if last_soft_trim_at > 0.0 and (now_ts - last_soft_trim_at) < cooldown_sec:
+        next_state["soft_trim_status"] = "blocked:cooldown"
+        return False, "cooldown_active", next_state
+
+    next_state["soft_trim_since"] = None
+    next_state["last_soft_trim_at"] = now_ts
+    next_state["soft_trim_count"] = int(next_state.get("soft_trim_count") or 0) + 1
+    next_state["soft_trim_status"] = "trimmed"
+    return True, "soft_trim", next_state
+
+
 def evaluate_ram_valve(
     ram_mb: float,
     diag: dict,
@@ -189,6 +237,16 @@ def evaluate_ram_valve(
     if bool(d.get("evading")):
         next_state["last_status"] = "blocked:evading"
         return False, "unsafe_evading", next_state
+
+    alive_ins = d.get("aliveInsurance") if isinstance(d.get("aliveInsurance"), dict) else {}
+    try:
+        raw_defcon = alive_ins.get("defcon")
+        defcon_val = int(raw_defcon) if raw_defcon is not None and not isinstance(raw_defcon, bool) else 2
+    except (TypeError, ValueError):
+        defcon_val = 2
+    if bool(cfg.get("ram_valve_block_defcon1", True)) and defcon_val == 1:
+        next_state["last_status"] = "blocked:alive_defcon1"
+        return False, "unsafe_alive_defcon1", next_state
 
     active_mode = str(d.get("activeMode") or "").strip()
     if active_mode in _UNSAFE_ACTIVE_MODES:
@@ -287,16 +345,66 @@ def step_ram_valve_check(now: float | None = None) -> list[dict[str, Any]]:
 
         with _resilience_lock:
             prev_state = _ram_valve_states.get(slot_key, {})
-            should_restart, reason, next_state = evaluate_ram_valve(
+            should_trim, trim_reason, trim_state = evaluate_ram_soft_trim(
                 ram_mb=ram_mb,
-                diag=diag,
-                key_snap=key_snap,
                 state=prev_state,
                 cfg=cfg,
                 now=now_ts,
             )
+            should_restart, reason, next_state = evaluate_ram_valve(
+                ram_mb=ram_mb,
+                diag=diag,
+                key_snap=key_snap,
+                state=trim_state,
+                cfg=cfg,
+                now=now_ts,
+            )
             next_state["serial"] = serial
+            should_alert_defcon1 = False
+            if reason == "unsafe_alive_defcon1":
+                last_alert_at = float(next_state.get("last_defcon1_alert_at") or 0.0)
+                if last_alert_at <= 0.0 or (now_ts - last_alert_at) >= 3600.0:
+                    next_state["last_defcon1_alert_at"] = now_ts
+                    should_alert_defcon1 = True
             _ram_valve_states[slot_key] = next_state
+
+        if should_trim and not should_restart:
+            trim_res = governor_instance_action(slot_idx, "trim_ram")
+            trim_ok = bool(trim_res.get("success")) if isinstance(trim_res, dict) else False
+            add_event(
+                "watchdog",
+                f"RAM Soft-Trim: Trimmed Instance {slot_idx} ({serial}) at {ram_mb:.0f} MB (ok={trim_ok})",
+            )
+            actions.append(
+                {
+                    "slot_idx": slot_idx,
+                    "reason": trim_reason,
+                    "action": "soft_trim",
+                    "ok": trim_ok,
+                    "ram_mb": round(ram_mb, 1),
+                }
+            )
+
+        if should_alert_defcon1:
+            _enqueue_notification(
+                NotificationEvent(
+                    event_type="ram_critical",
+                    severity="warning",
+                    title=f"RAM High - Restart Blocked by DEFCON 1 (Slot {slot_idx})",
+                    description=(
+                        f"MuMu slot {slot_idx} (`{serial}`) reached {ram_mb:.0f} MB, but Z-Class / rank AliveTime "
+                        "protection (DEFCON 1) blocked hard restart to prevent wiping AliveTime. "
+                        "Stage-1 Soft-Trim is used instead."
+                    ),
+                    dedupe_key=f"ram_valve_defcon1:{slot_idx}",
+                    fields=[
+                        {"name": "Slot / Serial", "value": f"#{slot_idx} ({serial})", "inline": True},
+                        {"name": "RAM Peak", "value": f"{ram_mb:.0f} MB", "inline": True},
+                        {"name": "Protection", "value": "DEFCON 1 (Soft-Trim Only)", "inline": True},
+                    ],
+                    channel_route="roblox_alerts",
+                )
+            )
 
         if should_restart:
             result = execute_ram_valve_restart(slot_idx, serial, ram_mb)
@@ -459,6 +567,10 @@ def get_resilience_status() -> dict[str, Any]:
             "ram_valve_sustain_sec": int(cfg.get("ram_valve_sustain_sec", 300)),
             "ram_valve_cooldown_sec": int(cfg.get("ram_valve_cooldown_sec", 14400)),
             "ram_valve_min_key_sec": int(cfg.get("ram_valve_min_key_sec", 7200)),
+            "ram_valve_soft_trim_enabled": bool(cfg.get("ram_valve_soft_trim_enabled", True)),
+            "ram_valve_soft_trim_mb": int(cfg.get("ram_valve_soft_trim_mb", 2200)),
+            "ram_valve_soft_trim_sustain_sec": int(cfg.get("ram_valve_soft_trim_sustain_sec", 600)),
+            "ram_valve_block_defcon1": bool(cfg.get("ram_valve_block_defcon1", True)),
             "night_profile_enabled": bool(cfg.get("night_profile_enabled", False)),
             "night_start_hour": int(cfg.get("night_start_hour", 1)),
             "night_end_hour": int(cfg.get("night_end_hour", 7)),
@@ -494,6 +606,14 @@ def update_resilience_config(patch: dict[str, Any]) -> dict[str, Any]:
             target["ram_valve_cooldown_sec"] = max(300, min(86400, int(patch["ram_valve_cooldown_sec"])))
         if "ram_valve_min_key_sec" in patch:
             target["ram_valve_min_key_sec"] = max(300, min(86400, int(patch["ram_valve_min_key_sec"])))
+        if "ram_valve_soft_trim_enabled" in patch:
+            target["ram_valve_soft_trim_enabled"] = bool(patch["ram_valve_soft_trim_enabled"])
+        if "ram_valve_soft_trim_mb" in patch:
+            target["ram_valve_soft_trim_mb"] = max(1000, min(16384, int(patch["ram_valve_soft_trim_mb"])))
+        if "ram_valve_soft_trim_sustain_sec" in patch:
+            target["ram_valve_soft_trim_sustain_sec"] = max(30, min(3600, int(patch["ram_valve_soft_trim_sustain_sec"])))
+        if "ram_valve_block_defcon1" in patch:
+            target["ram_valve_block_defcon1"] = bool(patch["ram_valve_block_defcon1"])
         if "night_profile_enabled" in patch:
             target["night_profile_enabled"] = bool(patch["night_profile_enabled"])
             night_changed = True

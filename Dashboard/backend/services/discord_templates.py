@@ -738,7 +738,8 @@ def build_spts_board_payload(
     brain = s.get("brain_decision") if isinstance(s.get("brain_decision"), dict) else {}
     brain_rationale = str(brain.get("rationale") or "").strip()
     if brain_rationale and str(brain.get("kind") or "").strip().upper() != "IDLE":
-        flight_lines.append(f"BRAIN: {brain_rationale[:64]}")
+        brain_prefix = "[SUPER] " if bool(brain.get("super_domino")) else ""
+        flight_lines.append(f"BRAIN: {(brain_prefix + brain_rationale)[:64]}")
 
     key_exp = int(key.get("expires_at") or 0)
     if key.get("tracked") and key_exp > 0:
@@ -797,6 +798,19 @@ def build_spts_board_payload(
     afps = str(s.get("adaptive_fps_mode") or "").strip()
     if afps and afps.upper() != "OFF":
         badges_lines.append(f"FPS Gear: `{afps[:16]}`")
+    nemesis_guard = s.get("nemesis_guard") if isinstance(s.get("nemesis_guard"), dict) else {}
+    if nemesis_guard:
+        try:
+            ng_online = int(nemesis_guard.get("online_count") or 0)
+        except (TypeError, ValueError):
+            ng_online = 0
+        if ng_online > 0:
+            badges_lines.append(f"Nemesis: `ALERT ({ng_online} online)`")
+        else:
+            badges_lines.append(f"Nemesis: `{'GUARD ON' if nemesis_guard.get('guard_enabled') else 'OFF'}`")
+    ms_jf_pacing = s.get("ms_jf_pacing") if isinstance(s.get("ms_jf_pacing"), dict) else {}
+    if ms_jf_pacing and str(ms_jf_pacing.get("mode") or "").strip():
+        badges_lines.append(f"MS/JF Pace: `{str(ms_jf_pacing['mode']).strip()[:16]}`")
 
     milestones = s.get("milestones") if isinstance(s.get("milestones"), dict) else {}
     cal_now = float(now_ts if now_ts is not None else time.time())
@@ -919,6 +933,108 @@ def build_spts_board_payload(
                 }
             ],
         },
+    ]
+    return {"embeds": [embed], "components": components}
+
+
+def build_pvp_session_summary_payload(
+    before_snap: dict | None,
+    after_snap: dict | None,
+    profile: str = "hero_hunter",
+    duration_sec: float = 0.0,
+    lang: str | None = "dual",
+) -> dict:
+    mode = normalize_lang(lang)
+    b = before_snap if isinstance(before_snap, dict) else {}
+    a = after_snap if isinstance(after_snap, dict) else {}
+
+    def _safe_i(src: dict, key: str) -> int:
+        val = src.get(key)
+        if val is None or isinstance(val, bool):
+            return 0
+        try:
+            return int(float(val))
+        except (TypeError, ValueError):
+            return 0
+
+    d_villains = max(0, _safe_i(a, "villain_killed") - _safe_i(b, "villain_killed"))
+    d_heroes = max(0, _safe_i(a, "hero_killed") - _safe_i(b, "hero_killed"))
+    d_innocents = max(0, _safe_i(a, "innocent_killed") - _safe_i(b, "innocent_killed"))
+    d_counter = max(0, _safe_i(a, "counter_kills") - _safe_i(b, "counter_kills"))
+    total_pvp_kills = d_villains + d_heroes + d_innocents + d_counter
+    d_deaths = max(0, _safe_i(a, "deaths") - _safe_i(b, "deaths"))
+
+    before_tier = _safe_i(b, "rep_tier")
+    after_tier = _safe_i(a, "rep_tier")
+    before_bonus_pct = _safe_i(b, "rep_bonus_pct")
+    after_bonus_pct = _safe_i(a, "rep_bonus_pct")
+
+    prof_clean = str(profile or "hero_hunter").strip().lower()
+    is_rampage = prof_clean == "pvp_rampage"
+    profile_label = "PvP Rampage (All)" if is_rampage else "Hero Hunter (PvP)"
+    color = 0xEF4444 if is_rampage else 0xF59E0B
+
+    try:
+        dur_int = max(0, int(round(float(duration_sec or 0.0))))
+    except (TypeError, ValueError):
+        dur_int = 0
+    dur_label = f"{dur_int}s" if dur_int < 60 else format_remaining_short(dur_int)
+
+    embed = {
+        "title": f"{UI_ICONS['swords']} {tr(mode, 'PVP SESSION SUMMARY', 'สรุปผลการออกล่า PvP')}",
+        "description": tr(
+            mode,
+            f"Session ended for `{profile_label}`. Use the button below to jump straight back to Best AFK.",
+            f"จบโหมด `{profile_label}` แล้ว กดปุ่มด้านล่างเพื่อกลับไปโหมด Best AFK ทันที",
+        ),
+        "color": color,
+        "fields": [
+            {
+                "name": tr(mode, "Session Mode & Duration", "โหมดและระยะเวลา"),
+                "value": f"Mode: `{profile_label}`\nDuration: `{dur_label}`",
+                "inline": True,
+            },
+            {
+                "name": tr(mode, "Kills & Deaths", "คิลและจำนวนตาย"),
+                "value": (
+                    f"Total PvP Kills: `{total_pvp_kills}` | Deaths: `{d_deaths}`\n"
+                    f"Villains: `{d_villains}` | Heroes: `{d_heroes}` | Innocents: `{d_innocents}` | Counter: `{d_counter}`"
+                ),
+                "inline": True,
+            },
+            {
+                "name": tr(mode, "Rep Tier & Token Bonus Delta", "การเปลี่ยนแปลง Rep Tier และโบนัส Token"),
+                "value": (
+                    f"Rep Tier: `T{before_tier} -> T{after_tier}` | "
+                    f"Token Bonus: `+{before_bonus_pct}% -> +{after_bonus_pct}%`"
+                ),
+                "inline": False,
+            },
+        ],
+        "footer": {"text": f"{GUILD_HUB_NAME} | SPTS PvP Session Card | Lang: {mode.upper()}"},
+        "timestamp": _utc_iso_now(),
+    }
+
+    components = [
+        {
+            "type": 1,
+            "components": [
+                {
+                    "type": 2,
+                    "style": 3,
+                    "label": tr(mode, "Back to Best AFK", "กลับไป Best AFK"),
+                    "custom_id": "cmd:spts_quick_best_afk",
+                    "emoji": _emoji("star"),
+                },
+                {
+                    "type": 2,
+                    "style": 2,
+                    "label": tr(mode, "SPTS Live", "ดูบอร์ด SPTS"),
+                    "custom_id": "cmd:spts_refresh",
+                    "emoji": _emoji("refresh"),
+                },
+            ],
+        }
     ]
     return {"embeds": [embed], "components": components}
 

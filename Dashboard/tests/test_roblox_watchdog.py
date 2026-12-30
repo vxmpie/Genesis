@@ -305,6 +305,8 @@ class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
             return MagicMock(returncode=0, stdout="")
 
         with patch.object(mm, "find_mumu_adb", return_value=adb), patch.object(
+            mm, "read_adb_json_file", return_value=None
+        ), patch.object(
             mm.subprocess, "run", side_effect=fake_run
         ), patch.object(mm.time, "sleep"), patch.object(mm, "add_event"), patch.object(
             mm, "increment_watchdog_recovery"
@@ -380,6 +382,8 @@ class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
         adb = Path("adb.exe")
 
         with patch.object(mm, "find_mumu_adb", return_value=adb), patch.object(
+            mm, "read_adb_json_file", return_value=None
+        ), patch.object(
             mm.subprocess, "run", return_value=MagicMock(returncode=0, stdout="")
         ), patch.object(mm.time, "sleep"), patch.object(mm, "add_event"), patch.object(
             mm, "increment_watchdog_recovery"
@@ -725,6 +729,8 @@ class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
         expected_link = f"roblox://experiences/start?placeId=2753915549&gameInstanceId={job_id}"
 
         with patch.object(mm, "find_mumu_adb", return_value=adb), patch.object(
+            mm, "read_adb_json_file", return_value=None
+        ), patch.object(
             mm, "pick_roblox_server_job_id", return_value=(job_id, "low_pop:3/20")
         ), patch.object(mm.subprocess, "run", side_effect=fake_run), patch.object(
             mm.time, "sleep"
@@ -788,6 +794,120 @@ class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
         rw.update_watchdog_state(serial, state="process_dead", last_checked=1040.0)
         fields_stopped = mm._build_device_game_fields(2, "1_Marple")
         self.assertEqual(fields_stopped["presence_status"], "Stopped")
+
+    def test_select_golden_server_job_id_filters_and_ranks(self) -> None:
+        now_ts = 10000.0
+        live = [
+            ("expired0-1111-2222-3333-444444444444", 2, 20, 40),
+            ("griefed0-1111-2222-3333-444444444444", 2, 20, 40),
+            ("dodged00-1111-2222-3333-444444444444", 2, 20, 40),
+            ("short000-1111-2222-3333-444444444444", 2, 20, 40),
+            ("hopped00-1111-2222-3333-444444444444", 2, 20, 40),
+            ("gold_a00-1111-2222-3333-444444444444", 4, 20, 90),
+            ("gold_b00-1111-2222-3333-444444444444", 4, 20, 50),
+            ("combat00-1111-2222-3333-444444444444", 3, 20, 70),
+        ]
+        yield_mem = {
+            "expired0-1111-2222-3333-444444444444": {"expires_at": now_ts - 10, "grief_count": 0, "dodge_count": 0, "dur_sec": 600, "mode": "train"},
+            "griefed0-1111-2222-3333-444444444444": {"expires_at": now_ts + 600, "grief_count": 1, "dodge_count": 0, "dur_sec": 600, "mode": "train"},
+            "dodged00-1111-2222-3333-444444444444": {"expires_at": now_ts + 600, "grief_count": 0, "dodge_count": 1, "dur_sec": 600, "mode": "train"},
+            "short000-1111-2222-3333-444444444444": {"expires_at": now_ts + 600, "grief_count": 0, "dodge_count": 0, "dur_sec": 299, "mode": "train"},
+            "hopped00-1111-2222-3333-444444444444": {"expires_at": now_ts + 600, "grief_count": 0, "dodge_count": 0, "hop_count": 2, "dur_sec": 600, "mode": "train"},
+            "offline0-1111-2222-3333-444444444444": {"expires_at": now_ts + 600, "grief_count": 0, "dodge_count": 0, "dur_sec": 9999, "mode": "train"},
+            "gold_a00-1111-2222-3333-444444444444": {"expires_at": now_ts + 600, "grief_count": 0, "dodge_count": 0, "dur_sec": 1200, "mode": "train"},
+            "gold_b00-1111-2222-3333-444444444444": {"expires_at": now_ts + 600, "grief_count": 0, "dodge_count": 0, "dur_sec": 500, "mode": "train"},
+            "combat00-1111-2222-3333-444444444444": {"expires_at": now_ts + 600, "grief_count": 0, "dodge_count": 1, "dur_sec": 450, "shards_hr": 500},
+        }
+
+        best_id, best_detail = rw.select_golden_server_job_id(yield_mem, live, now_ts=now_ts)
+        self.assertEqual(best_id, "combat00-1111-2222-3333-444444444444")
+        self.assertEqual(best_detail, "golden:3/20")
+
+        train_id, train_detail = rw.select_golden_server_job_id(
+            yield_mem, live, exclude_job_id="combat00-1111-2222-3333-444444444444", now_ts=now_ts
+        )
+        self.assertEqual(train_id, "gold_a00-1111-2222-3333-444444444444")
+        self.assertEqual(train_detail, "golden:4/20")
+
+        none_id, none_detail = rw.select_golden_server_job_id(
+            {"offline0-1111-2222-3333-444444444444": yield_mem["offline0-1111-2222-3333-444444444444"]},
+            live,
+            now_ts=now_ts,
+        )
+        self.assertIsNone(none_id)
+        self.assertEqual(none_detail, "")
+
+    def test_pick_roblox_server_job_id_golden_bridge_and_zero_network_normal(self) -> None:
+        import json as _json
+        import time as _time
+
+        class _FakeResp:
+            def __init__(self, body: dict) -> None:
+                self._raw = _json.dumps(body).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: object) -> bool:
+                return False
+
+        with patch.object(rw.urllib.request, "urlopen") as mock_open:
+            job_id, detail = rw.pick_roblox_server_job_id(2753915549, "normal")
+            self.assertIsNone(job_id)
+            self.assertEqual(detail, "normal")
+            mock_open.assert_not_called()
+
+        servers = {
+            "data": [
+                {"id": "lowpop00-1111-2222-3333-444444444444", "playing": 2, "maxPlayers": 20, "ping": 50},
+                {"id": "golden00-1111-2222-3333-444444444444", "playing": 5, "maxPlayers": 20, "ping": 60},
+            ]
+        }
+        ym = {
+            "golden00-1111-2222-3333-444444444444": {
+                "expires_at": _time.time() + 3600,
+                "grief_count": 0,
+                "dodge_count": 0,
+                "hop_count": 0,
+                "dur_sec": 900,
+                "mode": "train",
+            }
+        }
+        with patch.object(rw.urllib.request, "urlopen", return_value=_FakeResp(servers)):
+            g_id, g_detail = rw.pick_roblox_server_job_id(2753915549, "normal", yield_mem=ym)
+            self.assertEqual(g_id, "golden00-1111-2222-3333-444444444444")
+            self.assertEqual(g_detail, "golden:5/20")
+
+            gl_id, gl_detail = rw.pick_roblox_server_job_id(2753915549, "low_pop", yield_mem=ym)
+            self.assertEqual(gl_id, "golden00-1111-2222-3333-444444444444")
+            self.assertEqual(gl_detail, "golden:5/20")
+
+            stale_ym = {
+                "missing0-1111-2222-3333-444444444444": {
+                    "expires_at": _time.time() + 3600,
+                    "grief_count": 0,
+                    "dodge_count": 0,
+                    "dur_sec": 900,
+                    "mode": "train",
+                }
+            }
+            fb_id, fb_detail = rw.pick_roblox_server_job_id(2753915549, "normal", yield_mem=stale_ym)
+            self.assertIsNone(fb_id)
+            self.assertEqual(fb_detail, "normal")
+
+        with patch.object(mm, "read_adb_json_file", return_value=ym), patch.object(
+            mm, "pick_roblox_server_job_id", return_value=("golden00-1111-2222-3333-444444444444", "golden:5/20")
+        ) as mock_pick:
+            link, mode, detail = mm._resolve_launch_deeplink_for_instance(
+                1, 2753915549, adb=Path("adb.exe"), serial="127.0.0.1:16384"
+            )
+            self.assertEqual(mode, "normal")
+            self.assertEqual(detail, "golden:5/20")
+            self.assertIn("gameInstanceId=golden00-1111-2222-3333-444444444444", link)
+            self.assertEqual(mock_pick.call_args.kwargs.get("yield_mem"), ym)
 
 
 # --- ADB Elevation Guard (WinError 740) Tests ---

@@ -682,6 +682,12 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "alive_insurance": {},
             "empirical_cadence": {},
             "adaptive_fps_mode": "",
+            "nemesis_guard": {},
+            "ms_jf_pacing": {},
+            "counter_kills": 0,
+            "villain_killed": 0,
+            "hero_killed": 0,
+            "innocent_killed": 0,
             "rep_tier": 0,
             "rep_bonus_pct": 0,
             "last_death_report": {},
@@ -748,6 +754,12 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "alive_insurance": {},
             "empirical_cadence": {},
             "adaptive_fps_mode": "",
+            "nemesis_guard": {},
+            "ms_jf_pacing": {},
+            "counter_kills": 0,
+            "villain_killed": 0,
+            "hero_killed": 0,
+            "innocent_killed": 0,
             "rep_tier": 0,
             "rep_bonus_pct": 0,
             "last_death_report": {},
@@ -993,6 +1005,46 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "stat": str(brain_raw.get("stat") or "").strip().upper()[:8],
             "rationale": str(brain_raw.get("rationale") or "").strip()[:88],
             "domino_saved_sec": _safe_float(brain_raw.get("dominoSavedSec"), 0.0),
+            "super_domino": bool(brain_raw.get("superDomino")),
+        }
+
+    ng_raw = _as_dict(diag.get("nemesisGuard"))
+    nemesis_guard: dict = {}
+    if ng_raw:
+        raw_names = ng_raw.get("names")
+        clean_names = [
+            str(n).strip()[:32]
+            for n in (raw_names if isinstance(raw_names, list) else [])
+            if str(n or "").strip()
+        ][:5]
+        nemesis_guard = {
+            "guard_enabled": bool(
+                ng_raw.get("guardEnabled") if "guardEnabled" in ng_raw else ng_raw.get("guard_enabled")
+            ),
+            "auto_bounty": bool(
+                ng_raw.get("autoBounty") if "autoBounty" in ng_raw else ng_raw.get("auto_bounty")
+            ),
+            "online_count": max(
+                0,
+                _safe_int(
+                    ng_raw.get("onlineCount") if "onlineCount" in ng_raw else ng_raw.get("online_count"),
+                    0,
+                ),
+            ),
+            "names": clean_names,
+            "last_action": str(
+                (ng_raw.get("lastAction") if "lastAction" in ng_raw else ng_raw.get("last_action")) or ""
+            ).strip()[:32],
+        }
+
+    msjf_raw = _as_dict(diag.get("msJfPacing"))
+    ms_jf_pacing: dict = {}
+    if msjf_raw:
+        ms_jf_pacing = {
+            "mode": str(msjf_raw.get("mode") or "").strip()[:16],
+            "smart_pacing": bool(
+                msjf_raw.get("smartPacing") if "smartPacing" in msjf_raw else msjf_raw.get("smart_pacing")
+            ),
         }
 
     alive_raw = _as_dict(diag.get("aliveInsurance"))
@@ -1106,6 +1158,18 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         "alive_insurance": alive_insurance,
         "empirical_cadence": empirical_cadence,
         "adaptive_fps_mode": adaptive_fps_mode,
+        "nemesis_guard": nemesis_guard,
+        "ms_jf_pacing": ms_jf_pacing,
+        "counter_kills": _safe_int(diag.get("counterKills"), 0),
+        "villain_killed": _safe_int(
+            stats.get("VillainKilled") if "VillainKilled" in stats else stats.get("villainKilled"), 0
+        ),
+        "hero_killed": _safe_int(
+            stats.get("HeroKilled") if "HeroKilled" in stats else stats.get("heroKilled"), 0
+        ),
+        "innocent_killed": _safe_int(
+            stats.get("InnocentKilled") if "InnocentKilled" in stats else stats.get("innocentKilled"), 0
+        ),
         "rep_tier": rep_tier,
         "rep_bonus_pct": rep_bonus_pct,
         "last_death_report": last_death_report,

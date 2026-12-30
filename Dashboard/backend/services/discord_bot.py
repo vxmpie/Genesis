@@ -76,6 +76,7 @@ from backend.services.discord_templates import (
     build_delta_key_hub_payload,
     build_pc_alerts_header_payload,
     build_pc_console_payload,
+    build_pvp_session_summary_payload,
     build_roblox_alerts_header_payload,
     build_server_blueprint_markdown,
     build_spts_board_payload,
@@ -2480,6 +2481,70 @@ async def _build_boss_report_response(
     return payload, [("files[0]", fname, png_bytes, "image/png")]
 
 
+async def _maybe_emit_pvp_session_summary(
+    pvp_sessions: dict[str, dict],
+    slot_key: str,
+    target_slot: int | None,
+    lang: str,
+    bot_token: str = "",
+) -> bool:
+    if slot_key not in pvp_sessions:
+        return False
+    session = pvp_sessions.pop(slot_key, None)
+    if not isinstance(session, dict):
+        return False
+    try:
+        after_snap = await asyncio.to_thread(get_live_spts_snapshot, target_slot)
+        dur_sec = max(0.0, time.time() - float(session.get("started_at") or time.time()))
+        summary_payload = build_pvp_session_summary_payload(
+            session.get("before_snap"),
+            after_snap,
+            profile=str(session.get("profile") or "hero_hunter"),
+            duration_sec=dur_sec,
+            lang=lang,
+        )
+        token = str(bot_token or "").strip() or discord_bot_service._get_bot_token()
+        state = load_station_state()
+        roblox_alerts_cid = _get_channel_id(state, "roblox_alerts")
+        if token and roblox_alerts_cid:
+            await _discord_api(
+                "POST",
+                f"/channels/{roblox_alerts_cid}/messages",
+                token,
+                payload=summary_payload,
+            )
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _format_spts_remote_ack_payload(r_action: str, res: dict) -> dict:
+    ok = bool(res.get("ok"))
+    acked = bool(res.get("acked"))
+    if ok and acked:
+        title_icon, color, status_txt = UI_ICONS["green"], 0x10B981, "ACKED"
+    elif acked and not ok:
+        title_icon, color, status_txt = UI_ICONS["red"], 0xEF4444, "REJECTED"
+    elif ok:
+        title_icon, color, status_txt = UI_ICONS["yellow"], 0xF59E0B, "SENT (PENDING ACK)"
+    else:
+        title_icon, color, status_txt = UI_ICONS["red"], 0xEF4444, "FAILED"
+    return {
+        "embeds": [
+            {
+                "title": f"{title_icon} SPTS Remote: {r_action} ({status_txt})",
+                "description": (
+                    f"ID: `{res.get('id') or 'none'}` | Serial: `{res.get('serial') or 'none'}`\n"
+                    f"Detail: {res.get('detail', '')}"
+                ),
+                "color": color,
+                "timestamp": _utc_iso_now(),
+            }
+        ]
+    }
+
+
 async def _execute_command_action(
     action: str,
     options: dict[str, object] | None = None,
@@ -2959,34 +3024,53 @@ async def _execute_command_action(
         raw_val = str(opts.get("value") or "")
         r_action, r_args = _parse_spts_remote_selection(raw_val)
         sel_inst = int(opts["instance"]) if opts.get("instance") is not None else _get_selected_spts_instance()
+        slot_key = str(sel_inst) if sel_inst is not None else "auto"
+        raw_sessions = opts.get("_pvp_sessions")
+        pvp_sessions = raw_sessions if isinstance(raw_sessions, dict) else discord_bot_service._active_pvp_sessions
+        bot_token = str(opts.get("_bot_token") or "")
         if sel_inst is not None:
             res = await asyncio.to_thread(send_spts_remote_command_adb, r_action, r_args, sel_inst)
         else:
             res = await asyncio.to_thread(send_spts_remote_command_adb, r_action, r_args)
-        asyncio.create_task(refresh_spts_board())
         ok = bool(res.get("ok"))
-        acked = bool(res.get("acked"))
-        if ok and acked:
-            title_icon, color, status_txt = UI_ICONS["green"], 0x10B981, "ACKED"
-        elif acked and not ok:
-            title_icon, color, status_txt = UI_ICONS["red"], 0xEF4444, "REJECTED"
-        elif ok:
-            title_icon, color, status_txt = UI_ICONS["yellow"], 0xF59E0B, "SENT (PENDING ACK)"
+        if ok and raw_val in ("auto_best:hero_hunter", "auto_best:pvp_rampage"):
+            try:
+                before_snap = await asyncio.to_thread(get_live_spts_snapshot, sel_inst)
+            except Exception:
+                before_snap = {}
+            pvp_sessions[slot_key] = {
+                "profile": str(r_args.get("profile") or raw_val.split(":", 1)[1]),
+                "started_at": time.time(),
+                "before_snap": before_snap,
+            }
+        elif raw_val in ("auto_best:best_afk", "auto_best:ultra_stealth", "auto_best:max_shards"):
+            if slot_key in pvp_sessions:
+                await _maybe_emit_pvp_session_summary(
+                    pvp_sessions, slot_key, sel_inst, lang, bot_token=bot_token
+                )
+        asyncio.create_task(refresh_spts_board())
+        return _format_spts_remote_ack_payload(r_action, res), None
+
+    if action == "spts_quick_best_afk":
+        sel_inst = int(opts["instance"]) if opts.get("instance") is not None else _get_selected_spts_instance()
+        slot_key = str(sel_inst) if sel_inst is not None else "auto"
+        raw_sessions = opts.get("_pvp_sessions")
+        pvp_sessions = raw_sessions if isinstance(raw_sessions, dict) else discord_bot_service._active_pvp_sessions
+        bot_token = str(opts.get("_bot_token") or "")
+        if sel_inst is not None:
+            res = await asyncio.to_thread(
+                send_spts_remote_command_adb, "auto_best", {"profile": "best_afk"}, sel_inst
+            )
         else:
-            title_icon, color, status_txt = UI_ICONS["red"], 0xEF4444, "FAILED"
-        return {
-            "embeds": [
-                {
-                    "title": f"{title_icon} SPTS Remote: {r_action} ({status_txt})",
-                    "description": (
-                        f"ID: `{res.get('id') or 'none'}` | Serial: `{res.get('serial') or 'none'}`\n"
-                        f"Detail: {res.get('detail', '')}"
-                    ),
-                    "color": color,
-                    "timestamp": _utc_iso_now(),
-                }
-            ]
-        }, None
+            res = await asyncio.to_thread(
+                send_spts_remote_command_adb, "auto_best", {"profile": "best_afk"}
+            )
+        if slot_key in pvp_sessions:
+            await _maybe_emit_pvp_session_summary(
+                pvp_sessions, slot_key, sel_inst, lang, bot_token=bot_token
+            )
+        asyncio.create_task(refresh_spts_board())
+        return _format_spts_remote_ack_payload("auto_best", res), None
 
     if action == "lang":
         requested = str(opts.get("mode") or "").strip().lower()
@@ -4023,6 +4107,7 @@ class DiscordBotService:
         self._popup_ttl_sec = float(popup_ttl_sec)
         self._active_popups: dict[str, str] = {}
         self._popup_timers: dict[str, asyncio.Task] = {}
+        self._active_pvp_sessions: dict[str, dict] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._gateway_task: asyncio.Task | None = None
         self._hud_task: asyncio.Task | None = None
@@ -4430,6 +4515,8 @@ class DiscordBotService:
             cb_payload["data"] = {"flags": EPHEMERAL_FLAG}
         await _discord_api("POST", f"/interactions/{int_id}/{int_token}/callback", None, payload=cb_payload)
 
+        opts["_pvp_sessions"] = self._active_pvp_sessions
+        opts["_bot_token"] = bot_token
         try:
             resp_payload, files = await _execute_command_action(
                 action,
