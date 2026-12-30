@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.9.0",
-    commit = "cc35c7a",
-    builtAt = "2026-12-30 18:11",
+    version = "v9.0.0",
+    commit = "4b1ab31",
+    builtAt = "2026-12-30 18:21",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "4b1ab31", date = "2026-12-30", message = "feat(spts): ship v9.0.0 Grandmaster release, verify_v900 audit, and Discord #spts-live upgrade" },
+        { hash = "a2a9963", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from cc35c7a" },
         { hash = "cc35c7a", date = "2026-12-30", message = "feat(spts): restore stationary concurrent MS/JF, add passive KI blitz, adaptive FPS, and shop harvester" },
         { hash = "0b1efcb", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from fa3fae4" },
         { hash = "fa3fae4", date = "2026-12-30", message = "feat(spts): add threat-tiered 620-stud proximity, AliveTime DEFCON, update handover, and 1-click PvP modes" },
         { hash = "388957c", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from 1afa55b" },
         { hash = "1afa55b", date = "2026-12-30", message = "feat(spts): add Grandmaster Brain service with domino lookahead, quest-loan ROI, and decision journal" },
         { hash = "420cb9a", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from ff018fc" },
-        { hash = "ff018fc", date = "2026-12-30", message = "feat(spts): add self-learning empirical cadence calibrator for exact ETA and efficiency" },
-        { hash = "2a24986", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from 5a05794" },
     },
 }
 end
@@ -13594,7 +13594,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS " .. tostring((okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.9.0") .. " initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS " .. tostring((okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.0.0") .. " initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -51696,7 +51696,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.9.0"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v9.0.0"
 end
 
 function TabSystem.formatHealthRichText()
@@ -51984,10 +51984,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     hub:addPairedButtons(box, {
-        Text = "Verify v8.9.0",
-        Tooltip = "Run automated non-destructive v8.9.0 verification probe (~8s)",
+        Text = "Verify v9.0.0",
+        Tooltip = "Run automated non-destructive v9.0.0 verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.9.0", "Running automated v8.9.0 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v9.0.0", "Running automated v9.0.0 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -52010,10 +52010,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.9.0", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v9.0.0", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.9.0", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v9.0.0", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     }, {
@@ -57222,8 +57222,16 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.9.0"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.0.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
+    if type(report.v900) == "table" then
+        record("v900EmpiricalCadenceReady", report.v900.empiricalCadenceReady == true, report.v900.empiricalCadence)
+        record("v900GrandmasterBrainReady", report.v900.grandmasterBrainReady == true, report.v900.brainDecision)
+        record("v900ThreatTieredProxReady", report.v900.threatTieredProxReady == true, report.v900.aliveInsurance)
+        record("v900PvpModesReady", report.v900.pvpModesReady == true, report.v900.pvpModesReady)
+        record("v900PassiveKiAndAdaptiveFpsReady", report.v900.passiveKiAndAdaptiveFpsReady == true, report.v900.passiveKiAndAdaptiveFpsReady)
+        record("v900TrainYieldMemoryFixed", report.v900.trainYieldMemoryFixed == true, report.v900.trainYieldMemoryFixed)
+    end
     if type(report.v890) == "table" then
         record("v890ThermalGovernorReady", report.v890.thermalGovernorReady == true, report.v890.thermalTelemetry)
         record("v890ServerYieldMemoryReady", report.v890.serverYieldMemoryReady == true, report.v890.serverYieldMemory)
@@ -58526,7 +58534,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.9.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.0.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -58687,9 +58695,92 @@ local function collectV890Audit(trainSvc)
     }
 end
 
+local function collectV900Audit(svc, trainSvc, combatSvc, perfSvc, gearSvc)
+    local gSvc = gearSvc or resolveService(svc, "GearService", "services/gear_service")
+    local empiricalReady = type(Registry.computeTheoreticalBaseRate) == "function"
+        and type(Registry.getEmpiricalCadence) == "function"
+        and type(Registry.recordEmpiricalCadence) == "function"
+        and type(Registry.getEmpiricalCadenceSnapshot) == "function"
+    local empiricalSnap = safeCall(Registry.getEmpiricalCadenceSnapshot)
+
+    local okBrain, brainSvc = pcall(require, "services/brain_service")
+    local brainReady = okBrain and type(brainSvc) == "table"
+        and type(brainSvc.evaluateDominoSnipe) == "function"
+        and type(brainSvc.evaluateQuestLoanUpgrade) == "function"
+        and type(brainSvc.getDecisionSummary) == "function"
+    local brainDecision = (brainReady and safeCall(brainSvc.getDecisionSummary)) or nil
+
+    local threatTieredReady = trainSvc ~= nil
+        and type(trainSvc.classifyPlayerThreat) == "function"
+        and type(trainSvc.getAliveInsuranceStatus) == "function"
+    local aliveInsurance = (trainSvc and safeCall(trainSvc.getAliveInsuranceStatus)) or nil
+
+    local pvpModesReady = false
+    local okAb, abMod = pcall(require, "services/auto_best")
+    if okAb and type(abMod) == "table" and type(abMod.computeBestPatch) == "function" then
+        local okHh, hhPatch = pcall(abMod.computeBestPatch, "hero_hunter")
+        local okPr, prPatch = pcall(abMod.computeBestPatch, "pvp_rampage")
+        local okBa, baPatch = pcall(abMod.computeBestPatch, "best_afk")
+        pvpModesReady = okHh and type(hhPatch) == "table"
+            and hhPatch.rep_enabled == true
+            and hhPatch.surv_prox_farm_enabled == false
+            and hhPatch.surv_crowd_hop_enabled == false
+            and okPr and type(prPatch) == "table"
+            and prPatch.rep_enabled == true
+            and prPatch.surv_prox_farm_enabled == false
+            and prPatch.surv_crowd_hop_enabled == false
+            and okBa and type(baPatch) == "table"
+            and baPatch.rep_enabled == false
+            and baPatch.tr_concurrent_ms_jf_allow_stationary == true
+    end
+
+    local perfStats = perfSvc and safeCall(perfSvc.getStats) or nil
+    local sniperStats = combatSvc and safeCall(combatSvc.getSniperStats) or nil
+    local passiveKiAndAdaptiveFpsReady = type(perfStats) == "table"
+        and perfStats.adaptiveFpsMode ~= nil
+        and type(sniperStats) == "table"
+        and sniperStats.kiPassiveTicks ~= nil
+        and gSvc ~= nil
+        and type(gSvc.getUnownedShopCollectionItems) == "function"
+
+    local trainYieldMemoryFixed = false
+    if combatSvc ~= nil and type(combatSvc.hasAnySafeMobZone) == "function"
+        and trainSvc ~= nil and type(trainSvc.computeServerCandidateScore) == "function"
+    then
+        local nowTs = os.time()
+        local mockMap = {
+            train_clean = {
+                expiresAt = nowTs + 3600,
+                mode = "train",
+                durationSec = 900,
+                shardsPerHr = 0,
+                killsPerHr = 0,
+                griefCount = 0,
+                dodgeCount = 0,
+                hopCount = 0,
+            },
+        }
+        local sTrainClean = trainSvc.computeServerCandidateScore({ id = "train_clean", playing = 5, ping = 80 }, mockMap, nowTs)
+        local sFresh = trainSvc.computeServerCandidateScore({ id = "fresh_srv", playing = 5, ping = 80 }, mockMap, nowTs)
+        trainYieldMemoryFixed = isFiniteNumber(sTrainClean) and isFiniteNumber(sFresh) and (sTrainClean < sFresh)
+    end
+
+    return {
+        empiricalCadenceReady = empiricalReady,
+        empiricalCadence = empiricalSnap,
+        grandmasterBrainReady = brainReady,
+        brainDecision = brainDecision,
+        threatTieredProxReady = threatTieredReady,
+        aliveInsurance = aliveInsurance,
+        pvpModesReady = pvpModesReady,
+        passiveKiAndAdaptiveFpsReady = passiveKiAndAdaptiveFpsReady,
+        trainYieldMemoryFixed = trainYieldMemoryFixed,
+    }
+end
+
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.9.0 already running", nil
+        return false, "Verify v9.0.0 already running", nil
     end
     verifyState.running = true
 
@@ -58702,6 +58793,7 @@ function VerifyV135.run(services)
         local radarSvc = resolveService(svc, "RadarService", "services/radar_service")
         local upgradeSvc = resolveService(svc, "UpgradeService", "services/upgrade_service")
         local questSvc = resolveService(svc, "QuestService", "services/quest_service")
+        local gearSvc = resolveService(svc, "GearService", "services/gear_service")
 
         local uptimeSec = math.floor(math.max(0, os.clock() - (State.startedAt or os.clock())) * 10) / 10
         local elapsedMin = math.max(1 / 60, uptimeSec / 60)
@@ -58709,7 +58801,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.9.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.0.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -58986,6 +59078,7 @@ function VerifyV135.run(services)
             v870 = collectV870Audit(svc, questSvc),
             v880 = collectV880Audit(svc, upgradeSvc, questSvc),
             v890 = collectV890Audit(trainSvc),
+            v900 = collectV900Audit(svc, trainSvc, combatSvc, perfSvc, gearSvc),
             v137 = v137Audit,
             v138 = v138Audit,
             v139 = v139Audit,
@@ -59012,7 +59105,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.9.0: %d/%d passed (%d failed)%s",
+            "Verify v9.0.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -59024,7 +59117,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.9.0 error: " .. tostring(okOut)
+        local errMsg = "Verify v9.0.0 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
@@ -60154,7 +60247,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.9.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.0.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -60853,7 +60946,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.9.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.0.0",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
