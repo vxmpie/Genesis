@@ -90,6 +90,7 @@ local tsState = {
     lastThreatHopAt = 0,
     lastIntroSkipAt = 0,
     lastRestartClaimAt = 0,
+    lastUpdateNoticeAt = 0,
     lastHopAt = 0,
     hopScanCooldownUntil = 0,
     crowdOverSince = 0,
@@ -2790,6 +2791,7 @@ local function trainBT()
     end
 
     currentDeathTrainActive = isDeath
+    local aliveDefcon = (TrainService.getAliveInsuranceStatus().defcon == 1) and 1 or 2
 
     if bestArea then
         State.isBtDamaging = (tonumber(bestArea.damage) or 0) > 0
@@ -2802,6 +2804,10 @@ local function trainBT()
                 local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
                 local minHyst = (btMode == "Death-Train") and 10 or 5
                 local returnPct = math.max(retreatPct + minHyst, tonumber(Config.get("tr_bt_hp_return_pct")) or 85)
+                if aliveDefcon == 1 then
+                    retreatPct = math.max(retreatPct, 45)
+                    returnPct = math.max(returnPct, 90)
+                end
                 if not btRetreatActive and hpPct <= retreatPct then
                     btRetreatActive = true
                     State.isBtRetreating = true
@@ -2854,7 +2860,13 @@ local function trainBT()
             TrainService.unequipDumbbellIfNeeded(false)
             local hpPct = State.getHpPercent()
             local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
+            if aliveDefcon == 1 then
+                retreatPct = math.max(retreatPct, 45)
+            end
             local deepPct = math.min(retreatPct - 1, tonumber(Config.get("tr_bt_hp_deep_retreat_pct")) or 25)
+            if aliveDefcon == 1 then
+                deepPct = math.min(retreatPct - 1, math.max(deepPct, 30))
+            end
             local emergPct = math.min(deepPct - 1, tonumber(Config.get("tr_bt_hp_emergency_pct")) or 15)
             local floorIdx = activeTargetIdx
             local hpBtRatio = State.getEffectiveMaxHp() / math.max(bt, 1)
@@ -3287,10 +3299,12 @@ local function appendHopHistory(entry)
     end)
 end
 
-local function fetchPublicServersPage(cursor)
+local function fetchPublicServersPage(cursor, sortOrder)
+    local orderStr = (sortOrder == "Desc") and "Desc" or "Asc"
     local url = string.format(
-        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
+        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&limit=100%s",
         game.PlaceId,
+        orderStr,
         cursor and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
     )
     local req = (syn and syn.request) or (http and http.request) or http_request or request
@@ -3987,7 +4001,8 @@ function TrainService.triggerServerHop(reason, opts)
     task.spawn(function()
         local initiatedTeleport = false
         pcall(function()
-            local preferLowPop = Config.get("surv_low_pop_hop") == true
+            local preferHighPop = (opts.preferHighPop == true)
+            local preferLowPop = (not preferHighPop) and (Config.get("surv_low_pop_hop") == true)
             local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
             local fallbackMode = opts.fallbackMode or Config.get("surv_crowd_hop_fallback") or "Smart (Lower Only)"
             local currentPlayerCount = #Players:GetPlayers()
@@ -3997,7 +4012,7 @@ function TrainService.triggerServerHop(reason, opts)
             local candidates = {}
             local cursor = nil
             for _ = 1, 4 do
-                local decoded = fetchPublicServersPage(cursor)
+                local decoded = fetchPublicServersPage(cursor, preferHighPop and "Desc" or "Asc")
                 if not decoded or type(decoded.data) ~= "table" then
                     break
                 end
@@ -4025,7 +4040,7 @@ function TrainService.triggerServerHop(reason, opts)
                     end
                 end
                 cursor = decoded.nextPageCursor
-                if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) then
+                if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) or (preferHighPop and #candidates >= 12) then
                     break
                 end
             end
@@ -4037,19 +4052,44 @@ function TrainService.triggerServerHop(reason, opts)
                 candidates = excludedBad
             end
 
-            local yieldMemMap = badServerState.ensureYieldMemLoaded()
-            local nowHopSec = os.time()
-            table.sort(candidates, function(a, b)
-                local sa = TrainService.computeServerCandidateScore(a, yieldMemMap, nowHopSec)
-                local sb = TrainService.computeServerCandidateScore(b, yieldMemMap, nowHopSec)
-                if sa ~= sb then
-                    return sa < sb
-                end
-                return a.playing < b.playing
-            end)
+            if preferHighPop then
+                table.sort(candidates, function(a, b)
+                    local aOpen = (a.playing < a.maxPlayers) and 1 or 0
+                    local bOpen = (b.playing < b.maxPlayers) and 1 or 0
+                    if aOpen ~= bOpen then
+                        return aOpen > bOpen
+                    end
+                    local sa = a.playing - (a.ping > 300 and 4 or 0)
+                    local sb = b.playing - (b.ping > 300 and 4 or 0)
+                    if sa ~= sb then
+                        return sa > sb
+                    end
+                    return a.ping < b.ping
+                end)
+            else
+                local yieldMemMap = badServerState.ensureYieldMemLoaded()
+                local nowHopSec = os.time()
+                table.sort(candidates, function(a, b)
+                    local sa = TrainService.computeServerCandidateScore(a, yieldMemMap, nowHopSec)
+                    local sb = TrainService.computeServerCandidateScore(b, yieldMemMap, nowHopSec)
+                    if sa ~= sb then
+                        return sa < sb
+                    end
+                    return a.playing < b.playing
+                end)
+            end
 
             local selectedList = {}
-            if preferLowPop then
+            if preferHighPop then
+                for _, srv in ipairs(candidates) do
+                    if srv.playing >= 4 then
+                        table.insert(selectedList, srv)
+                    end
+                end
+                if #selectedList == 0 then
+                    selectedList = candidates
+                end
+            elseif preferLowPop then
                 for _, srv in ipairs(candidates) do
                     if srv.playing <= maxPlayersCap then
                         table.insert(selectedList, srv)
@@ -4162,11 +4202,67 @@ function TrainService.panicSafeZone()
     notify("Panic SafeZone", "Automation paused & warped to SafeZone", 3, "shield")
 end
 
+function TrainService.classifyPlayerThreat(plr)
+    if (not plr) or plr == LocalPlayer or State.isFriendCached(plr, false) or KillLogService.isAllySquadMember(plr) then
+        return "ALLY"
+    end
+    local isVillain = (State.getPlayerReputation(plr) < 0)
+    local isBlackListed = KillLogService.isBlackListed(plr)
+    local isEnemySquad = KillLogService.isEnemySquadMember(plr)
+    local isRevenge = KillLogService.isRevengeTarget(plr)
+    local isHostile = isVillain or isBlackListed or isEnemySquad or isRevenge
+    local myPP = tonumber(State.getStat("PP")) or 0
+    local myMaxHp = tonumber(State.getEffectiveMaxHp()) or 0
+    local theirMaxHp = State.getPlayerRealMaxHp(plr.Character or plr)
+    local rawInvis = plr:GetAttribute("SPTS_Invisible")
+    local enemyInvisPP = (type(rawInvis) == "number" and rawInvis > 0) and rawInvis or 0
+    local pRatio = State.getPlayerPowerRatio(plr)
+    local lbTag = State.getPlayerLeaderboardTag(plr)
+    local lbPlace = (type(lbTag) == "table" and tonumber(lbTag.place)) or 9999
+
+    if (myPP > 0 and enemyInvisPP >= (myPP * 10))
+        or (pRatio ~= nil and pRatio >= 0.80)
+        or (myMaxHp > 0 and theirMaxHp >= (myMaxHp * 0.80))
+        or isBlackListed
+        or isEnemySquad
+        or isRevenge
+        or (lbPlace <= 100 and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.25)))
+    then
+        return "APEX"
+    end
+    if (not isHostile)
+        and theirMaxHp > 0
+        and myMaxHp > 0
+        and theirMaxHp < (myMaxHp * 0.10)
+        and (pRatio == nil or pRatio < 0.10)
+        and (enemyInvisPP <= 0 or myPP > (enemyInvisPP * 100))
+        and lbPlace > 250
+    then
+        return "HARMLESS"
+    end
+    return "PEER"
+end
+
+function TrainService.getAliveInsuranceStatus()
+    local enabled = (Config.get("surv_alive_insurance") ~= false)
+    local prog = (type(State.getNextRankProgress) == "function") and State.getNextRankProgress() or nil
+    local alivePct = (type(prog) == "table" and tonumber(prog.alivePct)) or 0
+    local waitingRank = (type(prog) == "table" and prog.waitingAliveOnly == true) and tostring(prog.nickname or "") or nil
+    local isDefcon1 = enabled and type(prog) == "table" and prog.waitingAliveOnly == true and alivePct >= 50
+    return {
+        enabled = enabled,
+        defcon = isDefcon1 and 1 or 2,
+        label = isDefcon1 and "PROTECT" or "NORMAL",
+        alivePct = math.floor(alivePct * 10 + 0.5) / 10,
+        waitingRank = waitingRank,
+    }
+end
+
 local function checkProximityThreat()
     if Movement.isInSafeZone() then
         return false
     end
-    if State.isCounterAttacking == true or State.activeMode == "Rep" then
+    if State.isCounterAttacking == true or State.activeMode == "Rep" or Config.get("rep_enabled") == true then
         return false
     end
     local myHrp = State.getHRP()
@@ -4197,7 +4293,10 @@ local function checkProximityThreat()
     if prof.action == "High Sky" or prof.action == "SafeZone" then
         prof.action = "Sky Perch (In-Bounds)"
     end
-    local myMaxHp = prof.smartOnly and State.getEffectiveMaxHp() or 0
+    local tieredEnabled = (Config.get("surv_threat_tiered_prox") ~= false)
+    local ins = TrainService.getAliveInsuranceStatus()
+    local myMaxHpNow = State.getEffectiveMaxHp()
+    local myMaxHp = prof.smartOnly and myMaxHpNow or 0
     local stealthActive = isFarming and Config.get("cb_stealth_mode") == true
     local witnessRadius = tonumber(Config.get("cb_stealth_witness_radius")) or 450
     local villainRadius = stealthActive
@@ -4214,90 +4313,120 @@ local function checkProximityThreat()
             local char = plr.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if hrp then
-                local distExact = (hrp.Position - myHrp.Position).Magnitude
-                local hasSafeShield = char:FindFirstChild("SafeZoneShield") ~= nil or char:FindFirstChildOfClass("ForceField") ~= nil
-                local isVillain = (State.getPlayerReputation(plr) < 0)
-                    and (not State.isFriendCached(plr, false))
-                    and (not KillLogService.isAllySquadMember(plr))
-                local isHostile = isVillain
-                    or KillLogService.isBlackListed(plr)
-                    or KillLogService.isEnemySquadMember(plr)
-                    or KillLogService.isRevengeTarget(plr)
-                local effRadius = isVillain and villainRadius or ((stealthActive and not hasSafeShield) and stealthWarnRadius or prof.radius)
-                if distExact <= effRadius then
-                    local isThreat = true
-                    local theirMaxHp = 0
-                    if prof.smartOnly or (stealthActive and not isVillain and not hasSafeShield and distExact > prof.radius) then
-                        theirMaxHp = State.getPlayerRealMaxHp(char)
+                local tierTag = ""
+                local tier = nil
+                local skipTier = false
+                if tieredEnabled then
+                    tier = TrainService.classifyPlayerThreat(plr)
+                    if tier == "ALLY" then
+                        skipTier = true
+                    elseif tier == "HARMLESS" then
+                        local theirHpCheck = State.getPlayerRealMaxHp(char)
+                        if State.isLocalInvisible() == true or (myMaxHpNow > 0 and theirHpCheck > 0 and myMaxHpNow >= (theirHpCheck * 10)) then
+                            skipTier = true
+                        end
                     end
-                    local enemyInvisPP = plr:GetAttribute("SPTS_Invisible")
-                    local myRawPP = tonumber(State.getStat("PP")) or 0
-                    local soulThreat = type(enemyInvisPP) == "number" and myRawPP > 0 and enemyInvisPP >= (myRawPP * 10)
-                    if soulThreat then
-                        isThreat = true
-                    elseif distExact > prof.radius and (not isVillain) then
-                        isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5) or (State.getPlayerPowerRatio(plr) or 0) >= 0.5)
-                    elseif prof.smartOnly then
-                        if not isHostile then
-                            if State.getPlayerReputation(plr) >= 0 and theirMaxHp <= 0 and State.getPlayerPowerRatio(plr) == nil then
+                    if not skipTier then
+                        tierTag = "[" .. tier .. "] "
+                    end
+                end
+                if not skipTier then
+                    local distExact = (hrp.Position - myHrp.Position).Magnitude
+                    local hasSafeShield = char:FindFirstChild("SafeZoneShield") ~= nil or char:FindFirstChildOfClass("ForceField") ~= nil
+                    local isVillain = (State.getPlayerReputation(plr) < 0)
+                        and (not State.isFriendCached(plr, false))
+                        and (not KillLogService.isAllySquadMember(plr))
+                    local isHostile = isVillain
+                        or KillLogService.isBlackListed(plr)
+                        or KillLogService.isEnemySquadMember(plr)
+                        or KillLogService.isRevengeTarget(plr)
+                    local effRadius = isVillain and villainRadius or ((stealthActive and not hasSafeShield) and stealthWarnRadius or prof.radius)
+                    if tieredEnabled and tier == "APEX" then
+                        effRadius = (ins.defcon == 1 and isVillain) and 700 or 620
+                    end
+                    if distExact <= effRadius then
+                        local isThreat = true
+                        if tieredEnabled and tierTag == "[APEX] " then
+                            if distExact > prof.radius and hasSafeShield then
                                 isThreat = false
-                            elseif isFarming and (not hasSafeShield) and distExact <= 100 then
-                                isThreat = true
-                            elseif theirMaxHp <= 0 or myMaxHp <= 0 then
-                                isThreat = true
                             else
-                                isThreat = (theirMaxHp >= (myMaxHp * 0.5)) or ((State.getPlayerPowerRatio(plr) or 0) >= 0.5)
-                            end
-                        end
-                    end
-                    if isThreat then
-                        local dist = math.floor(distExact)
-                        local now = os.clock()
-                        local skipZoneSidestep = isHostile
-                            or (prof.action == "Server Hop" and (not hasSafeShield) and (distExact <= 120 or proxLoopCount >= 1))
-                        if isFarming == true
-                            and Config.get("surv_prox_farm_zone_sidestep") == true
-                            and (not skipZoneSidestep)
-                            and type(farmZoneSidestepHandler) == "function"
-                        then
-                            local okSide, sidestepped = pcall(farmZoneSidestepHandler, 45)
-                            if okSide and sidestepped == true then
-                                Watcher.recordAction("PROX", string.format("[Farm] %s within %dm -> Sidestep zone (45s)", plr.Name, dist))
-                                State.setDoing("Zone Sidestep (" .. plr.Name .. ")", "Combat")
-                                return false
-                            end
-                        end
-                        if (now - proxLoopWindowStart) > 90 then
-                            proxLoopWindowStart = now
-                            proxLoopCount = 0
-                        end
-                        proxLoopCount = proxLoopCount + 1
-                        tsState.proxLastThreatPlr = plr
-                        State.recordProxDodge()
-                        if prof.action == "Server Hop" then
-                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> Instant %s", prof.tag, plr.Name, dist, prof.action))
-                            local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
-                                isCrowdHop = false,
-                                fallbackMode = "Any Low-Pop",
-                            })
-                            if hopped == true then
-                                proxDodgeUntil = 0
-                                proxWaitStartedAt = 0
-                            else
-                                if not Movement.isAtSkyPerch(80) then
-                                    Movement.tpToSkyPerch({ emergency = true })
-                                end
-                                proxDodgeUntil = os.clock() + 4.0
-                                if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                                isThreat = true
                             end
                         else
-                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> Sky Perch (In-Bounds)", prof.tag, plr.Name, dist))
-                            Movement.tpToSkyPerch({ emergency = true })
-                            proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-                            if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                            local theirMaxHp = 0
+                            if prof.smartOnly or (stealthActive and not isVillain and not hasSafeShield and distExact > prof.radius) then
+                                theirMaxHp = State.getPlayerRealMaxHp(char)
+                            end
+                            local enemyInvisPP = plr:GetAttribute("SPTS_Invisible")
+                            local myRawPP = tonumber(State.getStat("PP")) or 0
+                            local soulThreat = type(enemyInvisPP) == "number" and myRawPP > 0 and enemyInvisPP >= (myRawPP * 10)
+                            if soulThreat then
+                                isThreat = true
+                            elseif distExact > prof.radius and (not isVillain) then
+                                isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5) or (State.getPlayerPowerRatio(plr) or 0) >= 0.5)
+                            elseif prof.smartOnly then
+                                if not isHostile then
+                                    if State.getPlayerReputation(plr) >= 0 and theirMaxHp <= 0 and State.getPlayerPowerRatio(plr) == nil then
+                                        isThreat = false
+                                    elseif isFarming and (not hasSafeShield) and distExact <= 100 then
+                                        isThreat = true
+                                    elseif theirMaxHp <= 0 or myMaxHp <= 0 then
+                                        isThreat = true
+                                    else
+                                        isThreat = (theirMaxHp >= (myMaxHp * 0.5)) or ((State.getPlayerPowerRatio(plr) or 0) >= 0.5)
+                                    end
+                                end
+                            end
                         end
-                        State.setDoing("Proximity Dodge [" .. prof.tag .. "] (" .. plr.Name .. ")", "Evade")
-                        return true
+                        if isThreat then
+                            local dist = math.floor(distExact)
+                            local now = os.clock()
+                            local skipZoneSidestep = isHostile
+                                or (prof.action == "Server Hop" and (not hasSafeShield) and (distExact <= 120 or proxLoopCount >= 1))
+                            if isFarming == true
+                                and Config.get("surv_prox_farm_zone_sidestep") == true
+                                and (not skipZoneSidestep)
+                                and type(farmZoneSidestepHandler) == "function"
+                            then
+                                local okSide, sidestepped = pcall(farmZoneSidestepHandler, 45)
+                                if okSide and sidestepped == true then
+                                    Watcher.recordAction("PROX", string.format("[Farm] %s%s within %dm -> Sidestep zone (45s)", tierTag, plr.Name, dist))
+                                    State.setDoing("Zone Sidestep (" .. plr.Name .. ")", "Combat")
+                                    return false
+                                end
+                            end
+                            if (now - proxLoopWindowStart) > 90 then
+                                proxLoopWindowStart = now
+                                proxLoopCount = 0
+                            end
+                            proxLoopCount = proxLoopCount + 1
+                            tsState.proxLastThreatPlr = plr
+                            State.recordProxDodge()
+                            if prof.action == "Server Hop" then
+                                Watcher.recordAction("PROX", string.format("[%s] %s%s within %dm -> Instant %s", prof.tag, tierTag, plr.Name, dist, prof.action))
+                                local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
+                                    isCrowdHop = false,
+                                    fallbackMode = "Any Low-Pop",
+                                })
+                                if hopped == true then
+                                    proxDodgeUntil = 0
+                                    proxWaitStartedAt = 0
+                                else
+                                    if not Movement.isAtSkyPerch(80) then
+                                        Movement.tpToSkyPerch({ emergency = true })
+                                    end
+                                    proxDodgeUntil = os.clock() + 4.0
+                                    if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                                end
+                            else
+                                Watcher.recordAction("PROX", string.format("[%s] %s%s within %dm -> Sky Perch (In-Bounds)", prof.tag, tierTag, plr.Name, dist))
+                                Movement.tpToSkyPerch({ emergency = true })
+                                proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                                if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                            end
+                            State.setDoing("Proximity Dodge [" .. prof.tag .. "] (" .. plr.Name .. ")", "Evade")
+                            return true
+                        end
                     end
                 end
             end
@@ -4320,6 +4449,7 @@ function TrainService.stepBootAndNotices()
         local btnTxtLower = (okBtn and okBtn:IsA("TextButton")) and string.lower(tostring(okBtn.Text or "")) or ""
         local isWaitText = string.find(btnTxtLower, "wait", 1, true) ~= nil
             or string.find(btnTxtLower, "loading", 1, true) ~= nil
+        local isUpdateCountdown = false
         if not isWaitText then
             for _, desc in ipairs(restartGui:GetDescendants()) do
                 if desc:IsA("TextLabel") then
@@ -4332,8 +4462,25 @@ function TrainService.stepBootAndNotices()
                         isWaitText = true
                         break
                     end
+                    local hasUpdateWord = string.find(t, "update", 1, true) ~= nil
+                        or string.find(t, "restart", 1, true) ~= nil
+                        or string.find(t, "restarting", 1, true) ~= nil
+                    local hasTimeWord = string.find(t, "minute", 1, true) ~= nil
+                        or string.find(t, "min", 1, true) ~= nil
+                        or string.find(t, "sec", 1, true) ~= nil
+                        or string.find(t, "soon", 1, true) ~= nil
+                        or string.find(t, "server", 1, true) ~= nil
+                    if hasUpdateWord and hasTimeWord then
+                        isUpdateCountdown = true
+                    end
                 end
             end
+        end
+        if isUpdateCountdown and (not isWaitText) and (os.clock() - (tsState.lastUpdateNoticeAt or 0)) >= 300 then
+            tsState.lastUpdateNoticeAt = os.clock()
+            Watcher.recordAction("UPDATE_NOTICE", "Server update countdown detected: flushing config & diag")
+            Config.flushIfDirty(true)
+            task.spawn(Watcher.dumpNow)
         end
         if (not State.isSaveLoaded()) or okBtn == nil or okBtn.Visible ~= true or isWaitText then
             State.setDoing("Waiting for Save Data...", "Boot")
@@ -4797,6 +4944,10 @@ local function checkAdminGuard()
 end
 
 local function stepCrowdAutoHop()
+    if Config.get("rep_enabled") == true then
+        tsState.crowdOverSince = 0
+        return false
+    end
     if State.isDeltaKeyLocked() then
         tsState.crowdOverSince = 0
         return false
@@ -4917,6 +5068,9 @@ local function stepSptsTimerReset()
 end
 
 local function checkKillLogThreat()
+    if Config.get("rep_enabled") == true then
+        return false
+    end
     local summary = KillLogService.getThreatSummary()
     local totalThreats = (summary.blackListCount or 0) + (summary.enemyCount or 0) + (summary.revengeCount or 0)
     if totalThreats <= 0 then
@@ -5924,6 +6078,7 @@ function TrainService.destroy()
     tsState.respawnWalkedChar = nil
     tsState.respawnWalkUntil = 0
     tsState.lastKeyLockLogAt = 0
+    tsState.lastUpdateNoticeAt = 0
     gearState.chainUnequippedAt = 0
     v7State.weekendPivotActive = false
     v7State.skillLvl = {

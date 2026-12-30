@@ -4253,7 +4253,7 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
         and "isDeath = (btMode == \"Death-Train\" and bt < safeReqBT)" in train_src
         and "GenesisHub/recent_bad_servers.json" in train_src
         and "expiresAt = nowSec + 900" in train_src
-        and "if State.isCounterAttacking == true or State.activeMode == \"Rep\" then" in train_src
+        and "if State.isCounterAttacking == true or State.activeMode == \"Rep\" or Config.get(\"rep_enabled\") == true then" in train_src
         and "function TrainService.setProxDodgeHold(" in train_src,
     )
 
@@ -12131,6 +12131,229 @@ def test_v9_0_phase3_contracts() -> None:
     )
 
 
+def test_v9_0_phase4_contracts() -> None:
+    cfg_path = SPTS_SRC / "config.lua"
+    ab_path = SPTS_SRC / "services" / "auto_best.lua"
+    train_path = SPTS_SRC / "services" / "train_service.lua"
+    dodge_path = SPTS_SRC / "services" / "dodge_service.lua"
+    rep_path = SPTS_SRC / "services" / "rep_service.lua"
+    cmd_path = SPTS_SRC / "ui" / "tab_command.lua"
+    combat_ui_path = SPTS_SRC / "ui" / "tab_combat.lua"
+    watcher_path = SPTS_SRC / "watcher.lua"
+
+    cfg_src = cfg_path.read_text(encoding="utf-8")
+    ab_src = ab_path.read_text(encoding="utf-8")
+    train_src = train_path.read_text(encoding="utf-8")
+    dodge_src = dodge_path.read_text(encoding="utf-8")
+    rep_src = rep_path.read_text(encoding="utf-8")
+    cmd_src = cmd_path.read_text(encoding="utf-8")
+    combat_ui_src = combat_ui_path.read_text(encoding="utf-8")
+    watcher_src = watcher_path.read_text(encoding="utf-8")
+
+    # 1. Config defaults & classifyPlayerThreat
+    cls_fn = train_src.split("function TrainService.classifyPlayerThreat(plr)", 1)[1].split("function TrainService.getAliveInsuranceStatus()", 1)[0]
+
+    def sim_classify(is_ally: bool, is_villain: bool, is_bl: bool, is_es: bool, is_rev: bool, my_pp: float, enemy_invis_pp: float, my_hp: float, their_hp: float, p_ratio: float | None, lb_place: int) -> str:
+        if is_ally:
+            return "ALLY"
+        is_hostile = is_villain or is_bl or is_es or is_rev
+        if (
+            (my_pp > 0 and enemy_invis_pp >= my_pp * 10)
+            or (p_ratio is not None and p_ratio >= 0.80)
+            or (my_hp > 0 and their_hp >= my_hp * 0.80)
+            or is_bl
+            or is_es
+            or is_rev
+            or (lb_place <= 100 and (their_hp <= 0 or my_hp <= 0 or their_hp >= my_hp * 0.25))
+        ):
+            return "APEX"
+        if (
+            (not is_hostile)
+            and their_hp > 0
+            and my_hp > 0
+            and their_hp < my_hp * 0.10
+            and (p_ratio is None or p_ratio < 0.10)
+            and (enemy_invis_pp <= 0 or my_pp > enemy_invis_pp * 100)
+            and lb_place > 250
+        ):
+            return "HARMLESS"
+        return "PEER"
+
+    check(
+        "v9.0.P4.ThreatTieredClassifierAndConfig",
+        "surv_threat_tiered_prox = true," in cfg_src
+        and "surv_alive_insurance = true," in cfg_src
+        and 'return "ALLY"' in cls_fn
+        and 'return "APEX"' in cls_fn
+        and 'return "HARMLESS"' in cls_fn
+        and 'return "PEER"' in cls_fn
+        and "enemyInvisPP >= (myPP * 10)" in cls_fn
+        and "pRatio >= 0.80" in cls_fn
+        and "theirMaxHp >= (myMaxHp * 0.80)" in cls_fn
+        and "lbPlace <= 100" in cls_fn
+        and "theirMaxHp < (myMaxHp * 0.10)" in cls_fn
+        and "lbPlace > 250" in cls_fn
+        and sim_classify(True, False, False, False, False, 1e9, 0, 1e9, 1e9, 1.0, 10) == "ALLY"
+        and sim_classify(False, False, False, False, False, 1e6, 1e7, 1e9, 1e5, 0.01, 9999) == "APEX"
+        and sim_classify(False, False, False, False, False, 1e6, 0, 1e9, 1e5, 0.85, 9999) == "APEX"
+        and sim_classify(False, False, True, False, False, 1e6, 0, 1e9, 1e5, 0.01, 9999) == "APEX"
+        and sim_classify(False, False, False, False, False, 1e6, 0, 1e9, 3e8, 0.2, 50) == "APEX"
+        and sim_classify(False, False, False, False, False, 1e9, 0, 1e9, 5e7, 0.05, 500) == "HARMLESS"
+        and sim_classify(False, False, False, False, False, 1e9, 0, 1e9, 5e8, 0.5, 500) == "PEER",
+    )
+
+    # 2. checkProximityThreat 620/700 APEX, HARMLESS skip, rep_enabled guard
+    prox_fn = train_src.split("local function checkProximityThreat()", 1)[1].split("function TrainService.stepBootAndNotices()", 1)[0]
+    check(
+        "v9.0.P4.ProximityTiered620AndRepGuard",
+        'Config.get("rep_enabled") == true then' in prox_fn
+        and 'Config.get("surv_threat_tiered_prox") ~= false' in prox_fn
+        and "TrainService.classifyPlayerThreat(plr)" in prox_fn
+        and "TrainService.getAliveInsuranceStatus()" in prox_fn
+        and 'tier == "HARMLESS"' in prox_fn
+        and "State.isLocalInvisible() == true" in prox_fn
+        and "myMaxHpNow >= (theirHpCheck * 10)" in prox_fn
+        and "(ins.defcon == 1 and isVillain) and 700 or 620" in prox_fn
+        and 'tierTag == "[APEX] "' in prox_fn
+        and "distExact > prof.radius and hasSafeShield" in prox_fn
+        and '"[Farm] %s%s within %dm -> Sidestep zone (45s)"' in prox_fn
+        and '"[%s] %s%s within %dm -> Instant %s"' in prox_fn,
+    )
+
+    # 3. AliveTime DEFCON 1 + trainBT retreat floor + Watcher export
+    ins_fn = train_src.split("function TrainService.getAliveInsuranceStatus()", 1)[1].split("local function checkProximityThreat()", 1)[0]
+    bt_fn = train_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
+    dump_fn = watcher_src.split("function Watcher.dumpNow()", 1)[1].split("local function sampleTrendHistory()", 1)[0]
+    check(
+        "v9.0.P4.AliveTimeDefcon1AndWatcher",
+        'Config.get("surv_alive_insurance") ~= false' in ins_fn
+        and "prog.waitingAliveOnly == true and alivePct >= 50" in ins_fn
+        and "defcon = isDefcon1 and 1 or 2" in ins_fn
+        and 'label = isDefcon1 and "PROTECT" or "NORMAL"' in ins_fn
+        and "local aliveDefcon = (TrainService.getAliveInsuranceStatus().defcon == 1) and 1 or 2" in bt_fn
+        and bt_fn.count("retreatPct = math.max(retreatPct, 45)") == 2
+        and "returnPct = math.max(returnPct, 90)" in bt_fn
+        and "deepPct = math.min(retreatPct - 1, math.max(deepPct, 30))" in bt_fn
+        and "ts.getAliveInsuranceStatus" in dump_fn
+        and "aliveInsurance = aliveInsurance" in dump_fn,
+    )
+
+    # 4. Conflict-free PvP guards in Crowd, KillLog, and DodgeService
+    crowd_fn = train_src.split("local function stepCrowdAutoHop()", 1)[1].split("local function ensureRejoinBlocker()", 1)[0]
+    kl_fn = train_src.split("local function checkKillLogThreat()", 1)[1].split("function tsState.stepAutoGuardSquad()", 1)[0]
+    dodge_rep_fn = dodge_src.split("local function isRepOrCounterActive()", 1)[1].split("local function triggerMobMicroBlink(", 1)[0]
+    dodge_step_fn = dodge_src.split("function DodgeService.step()", 1)[1].split("function DodgeService.isDodging()", 1)[0]
+    check(
+        "v9.0.P4.ConflictFreePvpGuards",
+        'Config.get("rep_enabled") == true' in crowd_fn
+        and "tsState.crowdOverSince = 0" in crowd_fn
+        and 'Config.get("rep_enabled") == true' in kl_fn
+        and 'Config.get("rep_enabled") == true' in dodge_rep_fn
+        and 'campProxAction == "Server Hop" and (not State.isDeltaKeyLocked()) and (not isRepOrCounterActive())' in dodge_step_fn,
+    )
+
+    # 5. High-Pop Server Hopping (sortOrder=Desc + preferHighPop + Delta Key-Lock intact)
+    fetch_fn = train_src.split("local function fetchPublicServersPage(cursor, sortOrder)", 1)[1].split("local function ensureHopInitFailedListener()", 1)[0]
+    hop_fn = train_src.split("function TrainService.triggerServerHop(reason, opts)", 1)[1].split("function TrainService.setFarmZoneSidestepHandler(", 1)[0]
+    check(
+        "v9.0.P4.HighPopServerHopping",
+        'local orderStr = (sortOrder == "Desc") and "Desc" or "Asc"' in fetch_fn
+        and "sortOrder=%s&limit=100%s" in fetch_fn
+        and "State.isDeltaKeyLocked()" in hop_fn
+        and "local preferHighPop = (opts.preferHighPop == true)" in hop_fn
+        and 'local preferLowPop = (not preferHighPop) and (Config.get("surv_low_pop_hop") == true)' in hop_fn
+        and 'fetchPublicServersPage(cursor, preferHighPop and "Desc" or "Asc")' in hop_fn
+        and "(preferHighPop and #candidates >= 12)" in hop_fn
+        and "a.playing - (a.ping > 300 and 4 or 0)" in hop_fn
+        and "if srv.playing >= 4 then" in hop_fn,
+    )
+
+    # 6. AutoBest 1-click PvP presets + AFK clean restoration + TabCommand & TabCombat UI
+    hh_branch = ab_src.split('elseif canonical == "hero_hunter" then', 1)[1].split('elseif canonical == "pvp_rampage" then', 1)[0]
+    pr_branch = ab_src.split('elseif canonical == "pvp_rampage" then', 1)[1].split("return patch, {", 1)[0]
+    base_patch_fn = ab_src.split("local function buildOptimalBasePatch(isPrivate)", 1)[1].split("local function syncHubControls(", 1)[0]
+    check(
+        "v9.0.P4.AutoBestAndUiPvpPresets",
+        "hero_hunter = true," in ab_src
+        and "pvp_rampage = true," in ab_src
+        and "rep_enabled = false," in base_patch_fn
+        and "surv_threat_tiered_prox = true," in base_patch_fn
+        and "surv_alive_insurance = true," in base_patch_fn
+        and "patch.rep_enabled = true" in hh_branch
+        and 'patch.rep_side = "Hero Farm"' in hh_branch
+        and "patch.surv_prox_train_enabled = false" in hh_branch
+        and "patch.surv_prox_farm_enabled = false" in hh_branch
+        and "patch.surv_crowd_hop_enabled = false" in hh_branch
+        and "patch.surv_low_pop_hop = false" in hh_branch
+        and "patch.surv_admin_guard = true" in hh_branch
+        and 'patch.rep_side = "All Players (Rampage)"' in pr_branch
+        and "patch.rep_include_innocent = true" in pr_branch
+        and "patch.rep_fs_safety_mult = 1.2" in pr_branch
+        and "patch.rep_hop_cooldown = 15" in pr_branch
+        and "patch.surv_admin_guard = true" in pr_branch
+        and cmd_src.count("rep_enabled = false,") >= 6
+        and 'presetId == "hero_hunter" or presetId == "pvp_rampage"' in cmd_src
+        and '"PvP Rampage > Hunting All"' in cmd_src
+        and 'id = "hero_hunter"' in cmd_src
+        and 'id = "pvp_rampage"' in cmd_src
+        and '"All Players (Rampage)"' in combat_ui_src
+        and 'ab.apply(hub, ctx, "hero_hunter")' in combat_ui_src
+        and 'ab.apply(hub, ctx, "pvp_rampage")' in combat_ui_src,
+    )
+
+    # 7. RepService Rampage side + PP melt safety + 24h CD bypass + High-Pop hop
+    check(
+        "v9.0.P4.RepServiceRampageAndHighPopHop",
+        'if side == "All Players (Rampage)" then\n        return true' in rep_src
+        and 'applyDamageSwitches(true, true, true)' in rep_src
+        and 'PvP Rampage: targeting ALL players (Heroes, Innocents, Villains)' in rep_src
+        and 'State.getStat("PP") >= (invisAttr * 111)' in rep_src
+        and rep_src.count('(isRampage or not isOnRepKillCooldown(plr.UserId))') == 2
+        and 'TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "Any" })' in rep_src,
+    )
+
+    # 8. 20-Minute Server Update Handover in stepBootAndNotices + destroy reset
+    boot_fn = train_src.split("function TrainService.stepBootAndNotices()", 1)[1].split("local OPTIMAL_AFK_SETTINGS", 1)[0]
+    destroy_fn = train_src.split("function TrainService.destroy()", 1)[1]
+    check(
+        "v9.0.P4.ServerUpdate20mHandover",
+        "lastUpdateNoticeAt = 0," in train_src
+        and "isUpdateCountdown" in boot_fn
+        and '(os.clock() - (tsState.lastUpdateNoticeAt or 0)) >= 300' in boot_fn
+        and 'Watcher.recordAction("UPDATE_NOTICE"' in boot_fn
+        and "Config.flushIfDirty(true)" in boot_fn
+        and "task.spawn(Watcher.dumpNow)" in boot_fn
+        and "tsState.lastUpdateNoticeAt = 0" in destroy_fn,
+    )
+
+    # 9. Zero new top-level locals in train_service.lua, watcher.lua, tab_command.lua + all budgets
+    budget_targets = [
+        ("train_service.lua", train_path, 141, 141),
+        ("watcher.lua", watcher_path, 67, 60),
+        ("tab_command.lua", cmd_path, 55, 42),
+        ("dodge_service.lua", dodge_path, 120, 120),
+        ("rep_service.lua", rep_path, 120, 120),
+        ("auto_best.lua", ab_path, 50, 50),
+        ("tab_combat.lua", combat_ui_path, 60, 60),
+    ]
+    budget_failures = []
+    budget_summary = []
+    for label, p, max_chunk, max_top_lines in budget_targets:
+        funcs = analyze_luau_function_locals(p)
+        chunk_cnt = dict(funcs).get("<chunk>", 999)
+        top_lines = sum(1 for ln in p.read_text(encoding="utf-8").splitlines() if ln.startswith("local "))
+        mx_fn, mx_cnt = max(funcs, key=lambda x: x[1])
+        budget_summary.append(f"{label}(chunk={chunk_cnt},top={top_lines},max={mx_fn}:{mx_cnt})")
+        if chunk_cnt > max_chunk or top_lines > max_top_lines or mx_cnt >= 160:
+            budget_failures.append(f"{label}:chunk={chunk_cnt}/{max_chunk},top={top_lines}/{max_top_lines},max={mx_fn}:{mx_cnt}")
+
+    check(
+        "v9.0.P4.ZeroNewTopLevelLocalsAndBudgets",
+        len(budget_failures) == 0,
+        "; ".join(budget_failures) if budget_failures else ", ".join(budget_summary),
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v8.9.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -12262,6 +12485,7 @@ def main() -> int:
     test_v9_0_phase1_contracts()
     test_v9_0_phase2_contracts()
     test_v9_0_phase3_contracts()
+    test_v9_0_phase4_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

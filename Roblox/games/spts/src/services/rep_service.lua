@@ -313,6 +313,12 @@ local function isSafeToEngage(hum, unlocked, plr)
     if myFS >= (maxHp * safetyMult) then
         return true
     end
+    if plr and unlocked and (unlocked.SwordRain == true or unlocked.SoulAttack == true) then
+        local invisAttr = plr:GetAttribute("SPTS_Invisible")
+        if type(invisAttr) == "number" and invisAttr > 0 and State.getStat("PP") >= (invisAttr * 111) then
+            return true
+        end
+    end
     return false
 end
 
@@ -475,6 +481,9 @@ end
 
 local function matchesSide(rep)
     local side = tostring(Config.get("rep_side") or "Villain Farm")
+    if side == "All Players (Rampage)" then
+        return true
+    end
     if side == "Hero Farm" then
         return rep < 0
     end
@@ -534,7 +543,10 @@ local function syncDamageFilterSettings()
         return
     end
     lastSettingKey = key
-    if side == "Hero Farm" then
+    if side == "All Players (Rampage)" then
+        applyDamageSwitches(true, true, true)
+        Watcher.recordAction("REP", "PvP Rampage: targeting ALL players (Heroes, Innocents, Villains)")
+    elseif side == "Hero Farm" then
         applyDamageSwitches(false, true, false)
         Watcher.recordAction("REP", "Enabled DmgVillains only for Hero Farm")
     elseif includeInnocent then
@@ -714,6 +726,7 @@ local function selectBestTarget(unlocked)
     local skipFriends = Config.get("rep_skip_friends") ~= false
     local skipAllies = Config.get("rep_skip_allies") ~= false
     local prioritizeRevenge = Config.get("rep_prioritize_revenge") == true
+    local isRampage = (tostring(Config.get("rep_side") or "") == "All Players (Rampage)")
     local bestPlr = nil
     local bestScore = math.huge
     local bestIsRevenge = false
@@ -722,7 +735,7 @@ local function selectBestTarget(unlocked)
         if plr ~= LocalPlayer then
             local blUntil = blacklistUntil[plr.UserId]
             local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
-            if (not blUntil or now >= blUntil) and (not isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and (not isAlly) then
+            if (not blUntil or now >= blUntil) and (isRampage or not isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and (not isAlly) then
                 local rep = RepService.getPlayerReputation(plr)
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local char = plr.Character
@@ -941,6 +954,7 @@ function RepService.getServerSummary()
     local now = os.clock()
     local skipFriends = Config.get("rep_skip_friends") ~= false
     local skipAllies = Config.get("rep_skip_allies") ~= false
+    local isRampage = (tostring(Config.get("rep_side") or "") == "All Players (Rampage)")
     local heroes, innocents, villains, valid = 0, 0, 0, 0
     local blacklisted = 0
     local cooldown24h = 0
@@ -971,7 +985,7 @@ function RepService.getServerSummary()
             end
             local blUntil = blacklistUntil[plr.UserId]
             local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
-            if (not blUntil or now >= blUntil) and (not isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and not isAlly then
+            if (not blUntil or now >= blUntil) and (isRampage or not isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and not isAlly then
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
                     if hum and isSafeToEngage(hum, unlocked, plr) then
@@ -1164,7 +1178,7 @@ function RepService.step()
             local hopCd = tonumber(Config.get("rep_hop_cooldown")) or 45
             if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= hopCd then
                 emptySinceAt = now
-                TrainService.triggerServerHop("Rep Hunter: no targets")
+                TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "Any" })
                 return true
             end
             if Config.get("rep_train_when_empty") == true then

@@ -994,6 +994,7 @@ function Watcher.dumpNow()
     local btRetreat = nil
     local btLadder = nil
     local serverYieldMemory = nil
+    local aliveInsurance = nil
     local okTs, ts = pcall(require, "services/train_service")
     if okTs and type(ts) == "table" then
         if type(ts.getBtRetreatState) == "function" then
@@ -1012,6 +1013,12 @@ function Watcher.dumpNow()
             local okYm, ymRes = pcall(ts.getServerYieldMemorySummary)
             if okYm then
                 serverYieldMemory = ymRes
+            end
+        end
+        if type(ts.getAliveInsuranceStatus) == "function" then
+            local okAi, aiRes = pcall(ts.getAliveInsuranceStatus)
+            if okAi then
+                aliveInsurance = aiRes
             end
         end
     end
@@ -1159,6 +1166,7 @@ function Watcher.dumpNow()
         btRetreat = btRetreat,
         btLadder = btLadder,
         serverYieldMemory = serverYieldMemory,
+        aliveInsurance = aliveInsurance,
         rateHealth = Watcher.getRateHealth(),
         presenceAura = presenceAura,
         tokenRoi = tokenRoi,

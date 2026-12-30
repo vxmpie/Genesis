@@ -194,12 +194,34 @@ local function buildPvpRepSubTab(ctx, box)
         Text = repInitText,
         DoesWrap = true,
     })
+    hub:addPairedButtons(box, {
+        Text = "Hero Hunter",
+        Tooltip = "1-click: hunt Villains (+Rep), disable prox/crowd hop, hop High-Pop when empty",
+        Func = function()
+            local okAb, ab = pcall(require, "services/auto_best")
+            if okAb and ab then
+                local res = ab.apply(hub, ctx, "hero_hunter")
+                hub:notify("Hero Hunter", tostring(res.summary or "Active"), 3, "crosshair")
+            end
+        end,
+    }, {
+        Text = "PvP Rampage",
+        Risky = true,
+        Tooltip = "1-click: hunt ALL players (safe anti-reflect), disable prox/crowd hop, hop High-Pop when empty",
+        Func = function()
+            local okAb, ab = pcall(require, "services/auto_best")
+            if okAb and ab then
+                local res = ab.apply(hub, ctx, "pvp_rampage")
+                hub:notify("PvP Rampage", tostring(res.summary or "Active"), 3, "crosshair")
+            end
+        end,
+    })
     Theme.addToggle(box, "rep_enabled", "Enable Auto Rep Farm", "Hunt Villain or Hero players automatically with safety checks")
     box:AddDropdown("rep_side", {
-        Values = { "Villain Farm", "Hero Farm" },
+        Values = { "Villain Farm", "Hero Farm", "All Players (Rampage)" },
         Default = Config.get("rep_side"),
         Text = "Reputation Side",
-        Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with DmgVillains only",
+        Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with DmgVillains only; All Players (Rampage) hunts everyone",
         Callback = function(val)
             Config.set("rep_side", tostring(val))
         end,

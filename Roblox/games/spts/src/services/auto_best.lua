@@ -12,6 +12,8 @@ local VALID_PROFILES = {
     auto_optimal = true,
     max_shards = true,
     ultra_stealth = true,
+    hero_hunter = true,
+    pvp_rampage = true,
 }
 
 -- --- Helpers ---
@@ -90,6 +92,7 @@ local function buildOptimalBasePatch(isPrivate)
         q_periodic_reset_gate = true,
         q_periodic_ev_routing = true,
         q_auto_periodic_mob = true,
+        rep_enabled = false,
         rep_hero_opportunist = true,
         rep_hero_opp_wait_alive_rank = true,
         event_auto_accept_enabled = true,
@@ -135,6 +138,8 @@ local function buildOptimalBasePatch(isPrivate)
         surv_prox_farm_allow_squad = true,
         surv_prox_farm_zone_sidestep = true,
         surv_prox_hop_grace_sec = 30,
+        surv_threat_tiered_prox = true,
+        surv_alive_insurance = true,
         surv_low_pop_hop = true,
         surv_hop_max_players = 6,
         surv_crowd_hop_enabled = true,
@@ -224,6 +229,58 @@ function AutoBest.computeBestPatch(profileName)
         patch.perf_extreme_afk = true
         patch.cb_stealth_mode = true
         patch.surv_strict_stealth = true
+    elseif canonical == "hero_hunter" then
+        patch.tr_enabled = false
+        patch.cb_enabled = false
+        patch.cb_hunt_index_enabled = false
+        patch.event_xmas_auto_enabled = false
+        patch.rep_enabled = true
+        patch.rep_side = "Hero Farm"
+        patch.rep_include_innocent = false
+        patch.rep_skip_friends = true
+        patch.rep_skip_allies = true
+        patch.rep_prioritize_revenge = true
+        patch.rep_safe_only = true
+        patch.rep_fs_safety_mult = 1.5
+        patch.rep_position_mode = "Stick Behind"
+        patch.rep_train_when_empty = false
+        patch.rep_hop_when_empty = true
+        patch.rep_hop_cooldown = 20
+        patch.surv_prox_train_enabled = false
+        patch.surv_prox_farm_enabled = false
+        patch.surv_crowd_hop_enabled = false
+        patch.surv_low_pop_hop = false
+        patch.surv_threat_alert_action = "Alert Only"
+        patch.surv_ui_dodge = true
+        patch.surv_low_hp_evade = true
+        patch.surv_admin_guard = true
+        patch.surv_auto_respawn = true
+    elseif canonical == "pvp_rampage" then
+        patch.tr_enabled = false
+        patch.cb_enabled = false
+        patch.cb_hunt_index_enabled = false
+        patch.event_xmas_auto_enabled = false
+        patch.rep_enabled = true
+        patch.rep_side = "All Players (Rampage)"
+        patch.rep_include_innocent = true
+        patch.rep_skip_friends = true
+        patch.rep_skip_allies = true
+        patch.rep_prioritize_revenge = true
+        patch.rep_safe_only = true
+        patch.rep_fs_safety_mult = 1.2
+        patch.rep_position_mode = "Stick Behind"
+        patch.rep_train_when_empty = false
+        patch.rep_hop_when_empty = true
+        patch.rep_hop_cooldown = 15
+        patch.surv_prox_train_enabled = false
+        patch.surv_prox_farm_enabled = false
+        patch.surv_crowd_hop_enabled = false
+        patch.surv_low_pop_hop = false
+        patch.surv_threat_alert_action = "Alert Only"
+        patch.surv_ui_dodge = true
+        patch.surv_low_hp_evade = true
+        patch.surv_admin_guard = true
+        patch.surv_auto_respawn = true
     end
 
     return patch, {

@@ -123,6 +123,11 @@ local function resolveDecisionTraceBase()
     if mode == "Evade" then
         return "Evading / Instant Hop"
     end
+    if mode == "Rep" or Config.get("rep_enabled") == true then
+        return (tostring(Config.get("rep_side") or "") == "All Players (Rampage)")
+            and "PvP Rampage > Hunting All"
+            or ("PvP Rep > " .. tostring(Config.get("rep_side") or "Hunt"))
+    end
     if State.isDumbbellMobSync == true then
         return string.find(doing, "Blitz", 1, true)
             and "Auto-Sync: FS Dumbbell + Shard Blitz"
@@ -1520,6 +1525,7 @@ local PRESET_PATCHES = {
         icon = "zap",
         patch = {
             pause_all = false,
+            rep_enabled = false,
             tr_enabled = true,
             cb_enabled = false,
             cb_hunt_index_enabled = false,
@@ -1542,6 +1548,7 @@ local PRESET_PATCHES = {
         icon = "swords",
         patch = {
             pause_all = false,
+            rep_enabled = false,
             cb_enabled = true,
             tr_enabled = false,
             cb_hunt_index_enabled = false,
@@ -1565,6 +1572,7 @@ local PRESET_PATCHES = {
         icon = "shield",
         patch = {
             pause_all = false,
+            rep_enabled = false,
             tr_enabled = true,
             cb_enabled = false,
             cb_hunt_index_enabled = false,
@@ -1585,6 +1593,7 @@ local PRESET_PATCHES = {
         icon = "trophy",
         patch = {
             pause_all = false,
+            rep_enabled = false,
             tr_enabled = false,
             cb_enabled = false,
             cb_glass_cannon_sniper = false,
@@ -1601,6 +1610,7 @@ local PRESET_PATCHES = {
         icon = "flame",
         patch = {
             pause_all = false,
+            rep_enabled = false,
             tr_enabled = false,
             cb_enabled = false,
             cb_hunt_index_enabled = false,
@@ -1614,6 +1624,7 @@ local PRESET_PATCHES = {
         icon = "crosshair",
         patch = {
             pause_all = false,
+            rep_enabled = false,
             tr_enabled = false,
             cb_enabled = false,
             event_xmas_auto_enabled = false,
@@ -1650,6 +1661,9 @@ local PRESET_PATCHES = {
 local function detectActiveBasePreset()
     if Config.get("event_xmas_auto_enabled") == true then
         return "christmas_event"
+    end
+    if Config.get("rep_enabled") == true then
+        return (tostring(Config.get("rep_side") or "") == "All Players (Rampage)") and "pvp_rampage" or "hero_hunter"
     end
     if Config.get("cb_hunt_index_enabled") == true then
         if Config.get("cb_glass_cannon_sniper") == true then
@@ -1690,6 +1704,21 @@ function TabCommand.applyPreset(hub, ctx, presetId)
         end
         if hub and type(hub.notify) == "function" then
             hub:notify("Best AFK Farm", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle")
+        end
+        return res.ok == true
+    end
+    if presetId == "hero_hunter" or presetId == "pvp_rampage" then
+        local res = AutoBest.apply(hub, ctx, presetId)
+        if ctx then
+            if ctx.cmdPresetGrid and type(ctx.cmdPresetGrid.setActive) == "function" then
+                ctx.cmdPresetGrid:setActive(nil)
+            end
+            if ctx.cmdSpecialPresetGrid and type(ctx.cmdSpecialPresetGrid.setActive) == "function" then
+                ctx.cmdSpecialPresetGrid:setActive(presetId)
+            end
+        end
+        if hub and type(hub.notify) == "function" then
+            hub:notify("PvP Mode", tostring(res.summary or "Active"), 4, res.ok and "crosshair" or "alert-triangle")
         end
         return res.ok == true
     end
@@ -1745,6 +1774,8 @@ local function buildPresetSwitcher(ctx, tab)
         { id = "christmas_event", label = "Christmas Event", accent = "blitz", onClick = function() TabCommand.applyPreset(hub, ctx, "christmas_event") end },
         { id = "zone10_sniper", label = "Zone 10 Sniper", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "zone10_sniper") end },
         { id = "potato_stealth", label = "Potato Stealth", accent = "muted", onClick = function() TabCommand.applyPreset(hub, ctx, "potato_stealth") end },
+        { id = "hero_hunter", label = "Hero Hunter", accent = "info", onClick = function() TabCommand.applyPreset(hub, ctx, "hero_hunter") end },
+        { id = "pvp_rampage", label = "PvP Rampage", accent = "danger", onClick = function() TabCommand.applyPreset(hub, ctx, "pvp_rampage") end },
     }
     ctx.cmdSpecialPresetGrid = hub:addPresetGrid(presetBox, specialPresets, { columns = 2, activeId = (not isCore) and activeBase or nil })
 end

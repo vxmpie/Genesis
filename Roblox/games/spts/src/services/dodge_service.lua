@@ -514,7 +514,7 @@ function DodgeService.setCampHoldHandler(fn)
 end
 
 local function isRepOrCounterActive()
-    return State.isCounterAttacking == true or State.activeMode == "Rep"
+    return State.isCounterAttacking == true or State.activeMode == "Rep" or Config.get("rep_enabled") == true
 end
 
 local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
@@ -1856,7 +1856,7 @@ function DodgeService.step()
             trackedThreatPart = nil
             local isFarmCamp = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
             local campProxAction = tostring(Config.get(isFarmCamp and "surv_prox_farm_action" or "surv_prox_train_action") or "Server Hop")
-            if campProxAction == "Server Hop" and (not State.isDeltaKeyLocked()) then
+            if campProxAction == "Server Hop" and (not State.isDeltaKeyLocked()) and (not isRepOrCounterActive()) then
                 State.uiDodgeHopRequested = true
                 State.uiDodgeHopReason = "UI Dodge Spot Camped"
             else
