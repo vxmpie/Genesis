@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v8.9.0",
-    commit = "fa3fae4",
-    builtAt = "2026-12-30 18:02",
+    commit = "cc35c7a",
+    builtAt = "2026-12-30 18:11",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "cc35c7a", date = "2026-12-30", message = "feat(spts): restore stationary concurrent MS/JF, add passive KI blitz, adaptive FPS, and shop harvester" },
+        { hash = "0b1efcb", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from fa3fae4" },
         { hash = "fa3fae4", date = "2026-12-30", message = "feat(spts): add threat-tiered 620-stud proximity, AliveTime DEFCON, update handover, and 1-click PvP modes" },
         { hash = "388957c", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from 1afa55b" },
         { hash = "1afa55b", date = "2026-12-30", message = "feat(spts): add Grandmaster Brain service with domino lookahead, quest-loan ROI, and decision journal" },
         { hash = "420cb9a", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from ff018fc" },
         { hash = "ff018fc", date = "2026-12-30", message = "feat(spts): add self-learning empirical cadence calibrator for exact ETA and efficiency" },
         { hash = "2a24986", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from 5a05794" },
-        { hash = "5a05794", date = "2026-12-30", message = "fix(spts): enable high-ev periodic MK blitz, pre-reset sprint preemption, and training yield memory" },
-        { hash = "89e18bf", date = "2026-12-30", message = "fix(dashboard): prevent spts dump sync race and polish phase 4 defaults" },
     },
 }
 end
@@ -12965,6 +12965,7 @@ local DEFAULTS = {
     tr_dual_bt_fs = false,
     tr_dual_bt_pp_fly = false,
     tr_concurrent_ms_jf = false,
+    tr_concurrent_ms_jf_allow_stationary = true,
     tr_ms_jf_method = "Remote",
     tr_ms_jf_use_afk_pad = true,
     tr_target_fs = "1B",
@@ -13086,6 +13087,7 @@ local DEFAULTS = {
     },
     cb_use_punch_fallback = true,
     cb_use_killing_intent = false,
+    cb_ki_passive_blitz = true,
     cb_prioritize_mob_over_train = true,
     cb_hp_retreat_enabled = true,
     cb_hp_retreat_mode = "Safe Train (No-Dmg)",
@@ -13166,6 +13168,7 @@ local DEFAULTS = {
     gear_auto_best = false,
     gear_auto_best_on_stat_switch = true,
     gear_smart_loadout_enabled = true,
+    gear_auto_buy_shop_collection = false,
     gear_skin_preset = {},
     pack_auto_roll = false,
     pack_id = 1,
@@ -13193,6 +13196,7 @@ local DEFAULTS = {
     perf_silence_game_popups = false,
     perf_extreme_afk = false,
     perf_3d_disabled = false,
+    perf_adaptive_fps = false,
     perf_streamer_privacy = false,
     perf_auto_save = true,
     wh_stall_drop_pct = 60,
@@ -17677,6 +17681,7 @@ local function buildOptimalBasePatch(isPrivate)
         tr_dumbbell_farm_mobs = true,
         tr_dumbbell_fallback_spot = "Best Safe BT Zone (BT+FS)",
         tr_concurrent_ms_jf = true,
+        tr_concurrent_ms_jf_allow_stationary = true,
         tr_ms_jf_method = "Remote",
         tr_auto_push_next_zone = false,
         tr_auto_snipe_breakpoint = true,
@@ -17701,6 +17706,7 @@ local function buildOptimalBasePatch(isPrivate)
         cb_stealth_witness_radius = 450,
         cb_stealth_witness_sidestep = true,
         cb_use_killing_intent = true,
+        cb_ki_passive_blitz = true,
         cb_protect_alive_time = true,
         cb_avoid_unsafe_neighbor = true,
         cb_auto_max_skill_lvl = true,
@@ -17778,6 +17784,7 @@ local function buildOptimalBasePatch(isPrivate)
         surv_native_skill_tp = true,
 
         perf_extreme_afk = true,
+        perf_adaptive_fps = true,
         perf_vfx_nuke = true,
         perf_hide_drop_vfx = true,
         perf_hide_xp_popups = false,
@@ -17857,6 +17864,7 @@ function AutoBest.computeBestPatch(profileName)
         patch.perf_extreme_afk = true
         patch.cb_stealth_mode = true
         patch.surv_strict_stealth = true
+        patch.tr_concurrent_ms_jf_allow_stationary = false
     elseif canonical == "hero_hunter" then
         patch.tr_enabled = false
         patch.cb_enabled = false
@@ -18483,6 +18491,7 @@ local v3State = {
     lastSpecialKey = nil,
     remoteConn = nil,
     closeInActive = false,
+    kiPassiveTicks = 0,
     recentEngagedMobs = {},
     countedDeaths = {},
     lastHpPct = nil,
@@ -22066,6 +22075,30 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         skillsFired = skillsFired + updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, skillsFired < MAX_SKILLS_PER_TICK)
     end
     local kiMeltingClose = (not skySiege) and (killingIntentActive == true) and (mobDist > 0) and (mobDist <= 28)
+    if Config.get("cb_ki_passive_blitz") == true and kiMeltingClose == true and myHrp ~= nil and type(liveMobs) == "table" then
+        local straggler = nil
+        local stragglerDist = math.huge
+        for _, m in ipairs(liveMobs) do
+            if m and m.hrp and m.hrp.Parent and m.humanoid and m.humanoid.Health > 0 and not isMobSoftDead(m.model, engagedNow) then
+                local d = (m.hrp.Position - myHrp.Position).Magnitude
+                if d > 29 and d < stragglerDist then
+                    straggler = m
+                    stragglerDist = d
+                end
+            end
+        end
+        if not straggler then
+            v3State.kiPassiveTicks = (tonumber(v3State.kiPassiveTicks) or 0) + 1
+            return skillsFired, false
+        end
+        mob = straggler
+        targetPart = straggler.hrp
+        aoEMob = straggler
+        aoEPart = straggler.hrp
+        spherePos = straggler.hrp.Position
+        mobDist = stragglerDist
+        kiMeltingClose = false
+    end
     local allowSphereRange = (posMode ~= "Bullet Kite (Far)") or (mobDist <= 14)
     local suppressSphere = shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
     v3State.lastSphereSuppressed = (suppressSphere == true)
@@ -23398,6 +23431,7 @@ function CombatService.getSniperStats()
         dualPerchBench = v3State.dualPerchBench,
         dualPerchUnsupported = v3State.dualPerch and v3State.dualPerch.unsupported or {},
         sphereSuppressed = v3State.lastSphereSuppressed == true,
+        kiPassiveTicks = tonumber(v3State.kiPassiveTicks) or 0,
         skySiegeActive = v3State.skySiegeActive == true,
         skySiegeZoneId = v3State.skySiegeZoneId,
         skySiegeAlt = tonumber(v3State.SKY_SIEGE_ALT) or 135,
@@ -24691,6 +24725,7 @@ function CombatService.destroy()
     v3State.lastSpecialCastAt = 0
     v3State.lastSpecialKey = nil
     v3State.closeInActive = false
+    v3State.kiPassiveTicks = 0
     v3State.recentEngagedMobs = {}
     v3State.countedDeaths = {}
     v3State.lastHpPct = nil
@@ -26819,6 +26854,7 @@ local requestedFullInvBoot = false
 local invHandlerConn = nil
 local lastRngResultSeq = 0
 local lastInvDeltaSeq = 0
+local shopCollectState = { lastBuyAt = 0, backoffById = {} }
 
 local function ensureInvRemoteHook()
     if invHandlerConn and invHandlerConn.Connected then
@@ -27399,6 +27435,61 @@ function GearService.buyShopItem(itemId)
     return ok
 end
 
+function GearService.getUnownedShopCollectionItems()
+    local shopItems = Registry.getShopItems()
+    local data = State.getClientData()
+    local itemCfg = Registry.getItemConfig()
+    local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
+    local ownedGroups = buildOwnedItemGroups(data, cfgItems)
+    local out = {}
+    if type(shopItems) == "table" then
+        for _, entry in ipairs(shopItems) do
+            if type(entry) == "table" then
+                local price = tonumber(entry.price) or 0
+                local id = entry.id
+                if price > 0 and type(id) == "string" and #id > 0 and not ownedGroups[id] then
+                    local meta = type(cfgItems) == "table" and cfgItems[id] or nil
+                    local groupOwned = type(meta) == "table"
+                        and meta.ItemGroup ~= nil
+                        and ownedGroups[tostring(meta.ItemGroup)] == true
+                    if not groupOwned then
+                        table.insert(out, {
+                            id = id,
+                            name = tostring(entry.name or id),
+                            price = price,
+                            itemType = tostring(entry.itemType or ""),
+                            rarity = tostring(entry.rarity or ""),
+                        })
+                    end
+                end
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.price ~= b.price then
+            return a.price < b.price
+        end
+        return a.name < b.name
+    end)
+    return out
+end
+
+function GearService.buyNextUnownedShopItem(respectReserve)
+    local now = os.clock()
+    local shards = tonumber(State.getStat("Shards")) or 0
+    local reserve = (respectReserve == true) and math.max(0, tonumber(Config.get("pack_shard_reserve")) or 0) or 0
+    for _, item in ipairs(GearService.getUnownedShopCollectionItems()) do
+        local backoffUntil = tonumber(shopCollectState.backoffById[item.id]) or 0
+        if now >= backoffUntil and (shards - item.price) >= reserve then
+            shopCollectState.lastBuyAt = now
+            shopCollectState.backoffById[item.id] = now + 30.0
+            local ok = GearService.buyShopItem(item.id)
+            return ok == true, item
+        end
+    end
+    return false, nil
+end
+
 local function getEquippedFunctionalAura(data, cfgItems)
     if type(data) ~= "table" then
         return nil
@@ -27859,6 +27950,18 @@ function GearService.stepAuto()
 
     stepSmartLoadout(now)
 
+    if Config.get("gear_auto_buy_shop_collection") == true
+        and not isAutoRolling
+        and not State.isQuestTalking
+        and not State.isDead
+        and not State.isEvading
+        and not State.isCounterAttacking
+        and not State.uiDodgeHopRequested
+        and (now - (shopCollectState.lastBuyAt or 0)) >= 3.5
+    then
+        GearService.buyNextUnownedShopItem(true)
+    end
+
     if Config.get("pack_auto_roll") == true
         and not isAutoRolling
         and not State.isQuestTalking
@@ -27999,6 +28102,8 @@ function GearService.destroy()
     lastSmartScanSeq = -1
     lastSmartScanContext = nil
     lastSmartScanAt = 0
+    shopCollectState.lastBuyAt = 0
+    shopCollectState.backoffById = {}
 end
 
 return GearService
@@ -29041,6 +29146,10 @@ local cpuKillState = {
     disabledSkillLooks = {},
     nutcrackerFxConn = nil,
     prevChatTagSetting = nil,
+    adaptiveFpsMode = "OFF",
+    adaptiveFpsTarget = 0,
+    adaptiveFpsHighUntil = 0,
+    lastAdaptiveFpsAt = 0,
 }
 
 -- --- Helpers ---
@@ -30783,8 +30892,47 @@ function PerfService.init()
     end
 end
 
+function cpuKillState.stepAdaptiveFps(now)
+    if renderDisabled == true then
+        cpuKillState.adaptiveFpsMode = "3D_OFF_15"
+        cpuKillState.adaptiveFpsTarget = 15
+        return
+    end
+    if Config.get("perf_adaptive_fps") ~= true then
+        if cpuKillState.adaptiveFpsMode ~= "OFF" and cpuKillState.adaptiveFpsMode ~= "3D_OFF_15" then
+            cpuKillState.adaptiveFpsMode = "OFF"
+            cpuKillState.adaptiveFpsTarget = 0
+            applyFpsCapFor3d(false)
+        end
+        return
+    end
+    local isHighDemand = (State.isCombatEngaged == true)
+        or (State.isCounterAttacking == true)
+        or (State.isUltraInstinctDodging == true)
+        or (State.isBtRetreating == true)
+        or (State.isQuestTalking == true)
+        or (State.activeMode == "Combat")
+        or (State.activeMode == "Rep")
+    if isHighDemand then
+        cpuKillState.adaptiveFpsHighUntil = now + 5.0
+    end
+    local wantFps = (now < (cpuKillState.adaptiveFpsHighUntil or 0)) and 30 or 15
+    local wantMode = (wantFps == 30) and "HIGH_30" or "AFK_15"
+    if wantFps ~= cpuKillState.adaptiveFpsTarget and (now - (cpuKillState.lastAdaptiveFpsAt or 0)) >= 1.0 then
+        cpuKillState.adaptiveFpsTarget = wantFps
+        cpuKillState.adaptiveFpsMode = wantMode
+        cpuKillState.lastAdaptiveFpsAt = now
+        if type(setfpscap) == "function" then
+            pcall(setfpscap, wantFps)
+        end
+    else
+        cpuKillState.adaptiveFpsMode = wantMode
+    end
+end
+
 function PerfService.stepFast()
     local now = os.clock()
+    cpuKillState.stepAdaptiveFps(now)
     if shouldVfxNuke() then
         if not effectsConn or not effectsConn.Connected then
             PerfService.applyVfxNuke(true)
@@ -30837,6 +30985,8 @@ function PerfService.getStats()
         privacyApplied = privacyApplied,
         cpuFxSuppressedCount = cpuKillState.cpuFxSuppressedCount,
         staleEffectsPurged = cpuKillState.staleEffectsPurged,
+        adaptiveFpsMode = tostring(cpuKillState.adaptiveFpsMode or "OFF"),
+        adaptiveFpsTarget = tonumber(cpuKillState.adaptiveFpsTarget) or 0,
     }
 end
 
@@ -30901,6 +31051,10 @@ function PerfService.destroy()
     potatoGen = potatoGen + 1
     lastGcStepAt = 0
     lastChainPurgeAt = 0
+    cpuKillState.adaptiveFpsMode = "OFF"
+    cpuKillState.adaptiveFpsTarget = 0
+    cpuKillState.adaptiveFpsHighUntil = 0
+    cpuKillState.lastAdaptiveFpsAt = 0
 end
 
 return PerfService
@@ -32370,6 +32524,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         tostring(skipConcurrentRemoteMsJf == true),
         table.concat(order, ","),
         tostring(Config.get("tr_concurrent_ms_jf") == true),
+        tostring(Config.get("tr_concurrent_ms_jf_allow_stationary") == true),
         tostring(Config.get("surv_strict_stealth") == true),
         tostring(Config.get("tr_ms_jf_method") or "Remote"),
         tostring(Config.get("tr_fallback_stat") or "BT"),
@@ -32420,7 +32575,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
     end
     local concurrentMsJfBlocked = (underlyingStat == "PP")
     local skipMsJf = skipConcurrentRemoteMsJf == true
-        and Config.get("surv_strict_stealth") ~= true
+        and (Config.get("surv_strict_stealth") ~= true or Config.get("tr_concurrent_ms_jf_allow_stationary") == true)
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
     local evRoutingEnabled = Config.get("q_periodic_ev_routing") ~= false
@@ -41101,7 +41256,7 @@ function TrainService.stepConcurrentMsJf()
     end
     local lp = Players.LocalPlayer
     local char = lp and lp.Character
-    if Config.get("surv_strict_stealth") == true then
+    if Config.get("surv_strict_stealth") == true and Config.get("tr_concurrent_ms_jf_allow_stationary") ~= true then
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         local hrp = char and char:FindFirstChild("HumanoidRootPart")
         if not hum or not hrp then
@@ -46220,6 +46375,34 @@ local function addPackCandidate(list)
     end
 end
 
+local function addShopCollectionCandidate(list)
+    local okUn, unowned = pcall(GearService.getUnownedShopCollectionItems)
+    if not okUn or type(unowned) ~= "table" or #unowned == 0 then
+        return
+    end
+    local item = unowned[1]
+    if type(item) ~= "table" then
+        return
+    end
+    local price = tonumber(item.price) or 0
+    local shards = tonumber(State.getStat("Shards")) or 0
+    local reserve = math.max(0, tonumber(Config.get("pack_shard_reserve")) or 0)
+    if price > 0 and (shards - price) >= reserve then
+        table.insert(list, {
+            id = "buy_shop_" .. tostring(item.id),
+            score = 91,
+            left = "SHOP ITEM",
+            mid = tostring(item.name) .. " (+Coll)",
+            right = State.formatNumber(price) .. " Shd",
+            sub = "Tap: Buy " .. tostring(item.name) .. " for permanent bonus",
+            pct = 100,
+            color = "gold",
+            actionKind = "buy_shop_item",
+            actionArg = item.id,
+        })
+    end
+end
+
 local function addTimeCoinAndGuardianCandidate(list)
     local okTc, tc = pcall(State.getTimeCoinInfo)
     if okTc and type(tc) == "table" then
@@ -46336,6 +46519,7 @@ function Oracle.getRecommendations(snap, _ctx)
     addClaimCandidate(candidates, snap)
     addUpgradeCandidate(candidates)
     addPackCandidate(candidates)
+    addShopCollectionCandidate(candidates)
     addTimeCoinAndGuardianCandidate(candidates)
 
     table.sort(candidates, function(a, b)
@@ -46416,6 +46600,18 @@ function Oracle.execute(rec, hub, ctx)
             pcall(GearService.rollPack, packId, 9, { force = true })
         end)
         return true, "Rolling Pack #" .. tostring(packId) .. " (x9)"
+    end
+
+    if kind == "buy_shop_item" then
+        local itemId = tostring(arg or "")
+        if itemId == "" then
+            return false, "No shop item specified"
+        end
+        local okCall, okBuy = pcall(GearService.buyShopItem, itemId)
+        if not okCall then
+            return false, "Shop error: " .. tostring(okBuy)
+        end
+        return okBuy == true, okBuy and ("Purchased shop item " .. itemId) or ("Shop purchase failed: " .. itemId)
     end
 
     if kind == "buy_x2_speed" then
@@ -50089,6 +50285,18 @@ local function buildPacksShopSubTab(ctx, box)
                 hub:notify("Shop", "Requested purchase: " .. selectedShopLabel, 3, "shopping-bag")
             else
                 hub:notify("Shop", "No valid shop item selected", 2, "alert-triangle")
+            end
+        end,
+    })
+    Theme.addToggle(box, "gear_auto_buy_shop_collection", "Auto-Buy Unowned Shop Collection", "Opt-in: spend Shards above Reserve to buy unowned Exclusive Shop items cheapest-first for permanent Collection bonuses")
+    box:AddButton({
+        Text = "Buy Next Unowned Shop Item",
+        Func = function()
+            local ok, item = GearService.buyNextUnownedShopItem(true)
+            if ok and type(item) == "table" then
+                hub:notify("Shop", "Requested purchase: " .. tostring(item.name or item.id), 3, "shopping-bag")
+            else
+                hub:notify("Shop", "All owned / insufficient Shards", 3, "alert-triangle")
             end
         end,
     })
