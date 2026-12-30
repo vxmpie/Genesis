@@ -539,6 +539,7 @@ local function buildMultipliersSubTab(ctx, box)
         DoesWrap = true,
     })
     Theme.addToggle(box, "up_strict_priority", "Strict Priority Saving", "Save tokens for highest-priority enabled stat first")
+    Theme.addToggle(box, "up_smart_detour_enabled", "Smart ROI Detours & Quest Loans", "Allow Smart ROI mode to detour-buy cheap high-ROI multipliers or Weekly Quest Loans even when Strict Priority Saving is ON")
     local buyModeDd = box:AddDropdown("up_buy_mode", {
         Values = { "Match Active Training", "Smart ROI (Min ETA)", "Priority Order", "Cheapest First" },
         Default = Config.get("up_buy_mode"),

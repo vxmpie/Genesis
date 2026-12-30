@@ -1154,6 +1154,7 @@ function Watcher.dumpNow()
         equippedChain = data and (data.EquippedBTWeight or data.BTWeight) or nil,
         mobKills = State.mobKills,
         counterKills = State.counterKills or 0,
+        repKills = State.repKills or 0,
         deaths = State.deaths,
         griefDeaths = State.griefDeaths,
         proxDodgeCount = State.proxDodgeCount,
@@ -1232,6 +1233,16 @@ function Watcher.dumpNow()
                 local okHs, hs = pcall(rs.getHeroOppStatus)
                 if okHs then
                     return hs
+                end
+            end
+            return nil
+        end)(),
+        pvpHunter = (function()
+            local okRs, rs = pcall(require, "services/rep_service")
+            if okRs and type(rs) == "table" and type(rs.getPvpHunterStats) == "function" then
+                local okPs, ps = pcall(rs.getPvpHunterStats)
+                if okPs then
+                    return ps
                 end
             end
             return nil

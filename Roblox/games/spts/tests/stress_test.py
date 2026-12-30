@@ -14714,6 +14714,207 @@ def test_v9_2_phase4_contracts() -> None:
     )
 
 
+def test_v9_2_phase5_contracts() -> None:
+    watcher_path = SPTS_SRC / "watcher.lua"
+    combat_ui_path = SPTS_SRC / "ui" / "tab_combat.lua"
+    prog_ui_path = SPTS_SRC / "ui" / "tab_progression.lua"
+    verify_path = SPTS_SRC / "verify_v135.lua"
+    rep_path = SPTS_SRC / "services" / "rep_service.lua"
+
+    watcher_src = watcher_path.read_text(encoding="utf-8")
+    combat_ui_src = combat_ui_path.read_text(encoding="utf-8")
+    prog_ui_src = prog_ui_path.read_text(encoding="utf-8")
+    verify_src = verify_path.read_text(encoding="utf-8")
+    rep_src = rep_path.read_text(encoding="utf-8")
+
+    # --- Test 1: Watcher.dumpNow() Exports repKills and pvpHunter ---
+    dump_block = watcher_src.split("function Watcher.dumpNow()", 1)[1].split(
+        "local function sampleTrendHistory()", 1
+    )[0]
+    pvp_stats_block = rep_src.split("function RepService.getPvpHunterStats()", 1)[1].split(
+        "function RepService.getServerSummary()", 1
+    )[0]
+    expected_pvp_keys = (
+        "activeTier",
+        "lastTarget",
+        "oneShotKills",
+        "burstKills",
+        "abortedTanks",
+        "ghostEscapes",
+        "emptyHops",
+        "dodgeAborts",
+        "tankCacheCount",
+    )
+    sim_state_rep_kills = 17
+    sim_pvp_hunter = {
+        "activeTier": "ONE_SHOT",
+        "lastTarget": "MockVillain",
+        "oneShotKills": 12,
+        "burstKills": 5,
+        "abortedTanks": 2,
+        "ghostEscapes": 14,
+        "emptyHops": 3,
+        "dodgeAborts": 1,
+        "tankCacheCount": 2,
+    }
+    sim_payload = {
+        "repKills": sim_state_rep_kills,
+        "pvpHunter": dict(sim_pvp_hunter),
+    }
+    encoded_payload = json.loads(json.dumps(sim_payload))
+    check(
+        "v9.2.P5.WatcherTelemetryExport",
+        "repKills = State.repKills or 0," in dump_block
+        and "pvpHunter = (function()" in dump_block
+        and 'pcall(require, "services/rep_service")' in dump_block
+        and 'type(rs.getPvpHunterStats) == "function"' in dump_block
+        and "pcall(rs.getPvpHunterStats)" in dump_block
+        and all(f"{k} =" in pvp_stats_block for k in expected_pvp_keys)
+        and encoded_payload["repKills"] == sim_state_rep_kills
+        and tuple(encoded_payload["pvpHunter"].keys()) == expected_pvp_keys,
+        f"repKills={encoded_payload['repKills']}, keys={len(encoded_payload['pvpHunter'])}",
+    )
+
+    # --- Test 2: tab_combat.lua Phantom Assassin Controls & Hop Cooldown Min ---
+    pvp_tab_block = combat_ui_src.split("local function buildPvpRepSubTab(ctx, box)", 1)[1].split(
+        "local function buildStanceSkillsSubTab(ctx, box)", 1
+    )[0]
+    pvp_ui_keys = (
+        "rep_ghost_escape",
+        "rep_apex_bystander_veto",
+        "rep_bystander_radius",
+        "rep_oneshot_mult",
+        "rep_abort_hp_pct",
+        "rep_burst_probe_sec",
+        "rep_burst_stall_sec",
+        "rep_burst_ttk_sec",
+    )
+    check(
+        "v9.2.P5.TabCombatPhantomAssassinControls",
+        'Theme.addSlider(hopDep, "rep_hop_cooldown", "Empty-Server Hop Delay", 3, 180, 0, "s")' in pvp_tab_block
+        and 'hub:addSectionHeader(box, "PHANTOM ASSASSIN (v9.2)")' in pvp_tab_block
+        and all(f'"{k}"' in pvp_tab_block for k in pvp_ui_keys)
+        and 'Theme.bindDependency(hub, apexDep, { { apexVetoTog or "rep_apex_bystander_veto", true } })' in pvp_tab_block
+        and 'Theme.bindDependency(hub, pvpExpertDep, { { "ui_expert_mode", true } })' in pvp_tab_block,
+        f"bound={len(pvp_ui_keys)}/8 keys, rep_hop_cooldown=3..180",
+    )
+
+    # --- Test 3: tab_progression.lua Smart Detour Toggle ---
+    mult_tab_block = prog_ui_src.split("local function buildMultipliersSubTab(ctx, box)", 1)[1].split(
+        "local function buildGearSkinsSubTab(ctx, box)", 1
+    )[0]
+    strict_pos = mult_tab_block.find('"up_strict_priority"')
+    detour_pos = mult_tab_block.find('"up_smart_detour_enabled"')
+    check(
+        "v9.2.P5.TabProgressionSmartDetourControl",
+        strict_pos >= 0
+        and detour_pos > strict_pos
+        and 'Theme.addToggle(box, "up_smart_detour_enabled", "Smart ROI Detours & Quest Loans"' in mult_tab_block,
+        f"up_smart_detour_enabled bound after up_strict_priority (pos {detour_pos})",
+    )
+
+    # --- Test 4: VerifyV135 v920 Audit Checks ---
+    v920_fn = ""
+    if "verifyState.collectV920Audit = function(svc, trainSvc, upgradeSvc, dodgeSvc, gearSvc, perfSvc)" in verify_src:
+        v920_fn = verify_src.split(
+            "verifyState.collectV920Audit = function(svc, trainSvc, upgradeSvc, dodgeSvc, gearSvc, perfSvc)", 1
+        )[1].split("function VerifyV135.run(services)", 1)[0]
+
+    def sim_v920_audit_and_checks(
+        schema_ver: int,
+        pvp_ready: bool,
+        s_dmg: float,
+        s_pp: float,
+        s_sweet: float,
+        s_crammed: float,
+        s_sparse: float,
+        s_full: float,
+        detour_cfg_present: bool,
+        cliff_fn_present: bool,
+    ) -> tuple[dict, list[dict]]:
+        report_v920 = {
+            "schemaVersion": schema_ver,
+            "schemaMigrated": schema_ver >= 920,
+            "pvpClassifierReady": pvp_ready,
+            "pvpSynergyReady": s_dmg > s_pp,
+            "highPopSweetSpotReady": (s_sweet > s_crammed and s_sweet > s_sparse and s_full == -10000),
+            "smartDetourReady": (detour_cfg_present and cliff_fn_present),
+        }
+        summary_checks = [
+            {"name": "v920SchemaMigrated", "ok": report_v920["schemaMigrated"] is True},
+            {"name": "v920PvpClassifierReady", "ok": report_v920["pvpClassifierReady"] is True},
+            {"name": "v920PvpSynergyReady", "ok": report_v920["pvpSynergyReady"] is True},
+            {"name": "v920HighPopSweetSpotReady", "ok": report_v920["highPopSweetSpotReady"] is True},
+            {"name": "v920SmartDetourReady", "ok": report_v920["smartDetourReady"] is True},
+        ]
+        return report_v920, summary_checks
+
+    ok_v920, ok_checks = sim_v920_audit_and_checks(920, True, 122000.0, 500.0, 1140.0, 518.0, 590.0, -10000.0, True, True)
+    bad_v920, bad_checks = sim_v920_audit_and_checks(910, False, 100.0, 500.0, 500.0, 600.0, 550.0, 100.0, False, False)
+    check(
+        "v9.2.P5.VerifyV920AuditAndSummaryChecks",
+        "verifyState.collectV920Audit = function(svc, trainSvc, upgradeSvc, dodgeSvc, gearSvc, perfSvc)" in verify_src
+        and "local function collectV920Audit" not in verify_src
+        and "v920 = verifyState.collectV920Audit(svc, trainSvc, upgradeSvc, dodgeSvc, gearSvc, perfSvc)," in verify_src
+        and 'if type(report.v920) == "table" then' in verify_src
+        and 'record("v920SchemaMigrated", report.v920.schemaMigrated == true, report.v920.schemaVersion)' in verify_src
+        and 'record("v920PvpClassifierReady", report.v920.pvpClassifierReady == true, report.v920.pvpHunter)' in verify_src
+        and 'record("v920PvpSynergyReady", report.v920.pvpSynergyReady == true, report.v920.pvpSynergyReady)' in verify_src
+        and 'record("v920HighPopSweetSpotReady", report.v920.highPopSweetSpotReady == true, report.v920.highPopScores)' in verify_src
+        and 'record("v920SmartDetourReady", report.v920.smartDetourReady == true, report.v920.smartDetourReady)' in verify_src
+        and "schemaVersion >= 920" in v920_fn
+        and "repSvc.classifyPvpTarget" in v920_fn
+        and "repSvc.getPvpHunterStats" in v920_fn
+        and "repSvc.notifyThreatEvaded" in v920_fn
+        and "repSvc.isPlayerOnTankCache" in v920_fn
+        and "repSvc.recordTankPlayer" in v920_fn
+        and "dodgeSvc.setRepThreatEvadedHandler" in v920_fn
+        and "gSvc.resolveSmartLoadoutContext" in v920_fn
+        and "gSvc.scoreItemForContext" in v920_fn
+        and "trainSvc.computeHighPopServerScore" in v920_fn
+        and "sFull == -10000" in v920_fn
+        and 'Config.get("up_smart_detour_enabled") ~= nil' in v920_fn
+        and "upgradeSvc.evaluateMultiBuyCliff" in v920_fn
+        and ok_v920["schemaMigrated"] is True
+        and all(c["ok"] is True for c in ok_checks)
+        and bad_v920["schemaMigrated"] is False
+        and all(c["ok"] is False for c in bad_checks),
+        f"ok_checks={sum(1 for c in ok_checks if c['ok'])}/5, bad_checks={sum(1 for c in bad_checks if c['ok'])}/5",
+    )
+
+    # --- Test 5: Zero New Top-Level Locals & Unchanged v9.1.0 Version Strings ---
+    budgets = {
+        "watcher.lua": (watcher_path, 67, 60),
+        "tab_combat.lua": (combat_ui_path, 20, 20),
+        "tab_progression.lua": (prog_ui_path, 29, 24),
+        "verify_v135.lua": (verify_path, 52, 51),
+    }
+    budget_ok = True
+    budget_detail = []
+    for name, (fpath, max_chunk, max_top) in budgets.items():
+        funcs = analyze_luau_function_locals(fpath)
+        chunk_cnt = dict(funcs).get("<chunk>", 999)
+        top_cnt = sum(1 for ln in fpath.read_text(encoding="utf-8").splitlines() if ln.startswith("local "))
+        max_fn, max_cnt = max(funcs, key=lambda x: x[1])
+        budget_detail.append(f"{name}=({chunk_cnt},{top_cnt},{max_fn}:{max_cnt})")
+        if chunk_cnt > max_chunk or top_cnt > max_top or max_cnt >= 160:
+            budget_ok = False
+
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+    check(
+        "v9.2.P5.ZeroNewTopLevelLocalsAndVersionUnchanged",
+        budget_ok
+        and 'or "v9.1.0"' in verify_src
+        and 'or "v9.1.0"' in watcher_src
+        and 'or "v9.1.0"' in init_src
+        and 'or "v9.1.0"' in tab_sys_src
+        and '"version": "v9.1.0"' in build_src,
+        ", ".join(budget_detail),
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.1.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -14856,6 +15057,7 @@ def main() -> int:
     test_v9_2_phase2_contracts()
     test_v9_2_phase3_contracts()
     test_v9_2_phase4_contracts()
+    test_v9_2_phase5_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

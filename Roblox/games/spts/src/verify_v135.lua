@@ -472,6 +472,13 @@ local function buildSummaryChecks(report)
 
     local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.1.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
+    if type(report.v920) == "table" then
+        record("v920SchemaMigrated", report.v920.schemaMigrated == true, report.v920.schemaVersion)
+        record("v920PvpClassifierReady", report.v920.pvpClassifierReady == true, report.v920.pvpHunter)
+        record("v920PvpSynergyReady", report.v920.pvpSynergyReady == true, report.v920.pvpSynergyReady)
+        record("v920HighPopSweetSpotReady", report.v920.highPopSweetSpotReady == true, report.v920.highPopScores)
+        record("v920SmartDetourReady", report.v920.smartDetourReady == true, report.v920.smartDetourReady)
+    end
     if type(report.v910) == "table" then
         record("v910SchemaMigrated", report.v910.schemaMigrated == true, report.v910.schemaVersion)
         record("v910SmartMsJfPacingReady", report.v910.smartMsJfPacingReady == true, report.v910.msJfPacing)
@@ -2089,6 +2096,75 @@ local function collectV910Audit(svc, trainSvc)
     }
 end
 
+verifyState.collectV920Audit = function(svc, trainSvc, upgradeSvc, dodgeSvc, gearSvc, perfSvc)
+    local repSvc = resolveService(svc, "RepService", "services/rep_service")
+    local gSvc = gearSvc or resolveService(svc, "GearService", "services/gear_service")
+
+    local schemaVersion = tonumber(Config.get("config_schema_version")) or 0
+    local schemaMigrated = (schemaVersion >= 920)
+
+    local pvpStats = (repSvc and type(repSvc.getPvpHunterStats) == "function")
+        and safeCall(repSvc.getPvpHunterStats)
+        or nil
+    local pvpClassifierReady = (repSvc ~= nil)
+        and type(repSvc.classifyPvpTarget) == "function"
+        and type(repSvc.getPvpHunterStats) == "function"
+        and type(repSvc.notifyThreatEvaded) == "function"
+        and type(repSvc.isPlayerOnTankCache) == "function"
+        and type(repSvc.recordTankPlayer) == "function"
+        and type(pvpStats) == "table"
+        and pvpStats.oneShotKills ~= nil
+        and pvpStats.ghostEscapes ~= nil
+
+    local pvpSynergyReady = false
+    if dodgeSvc ~= nil
+        and type(dodgeSvc.setRepThreatEvadedHandler) == "function"
+        and gSvc ~= nil
+        and type(gSvc.resolveSmartLoadoutContext) == "function"
+        and type(gSvc.scoreItemForContext) == "function"
+        and perfSvc ~= nil
+    then
+        local sDmg = safeCall(gSvc.scoreItemForContext, { Stat = { Damage = 100, MaxHealth = 500 } }, "PvP")
+        local sPp = safeCall(gSvc.scoreItemForContext, { Stat = { PsychicPower = 1000 } }, "PvP")
+        pvpSynergyReady = isFiniteNumber(sDmg) and isFiniteNumber(sPp) and sDmg > sPp
+    end
+
+    local sSweet, sCrammed, sSparse, sFull = nil, nil, nil, nil
+    local highPopSweetSpotReady = false
+    if trainSvc ~= nil and type(trainSvc.computeHighPopServerScore) == "function" then
+        sSweet = safeCall(trainSvc.computeHighPopServerScore, { playing = 16, maxPlayers = 20, ping = 80 })
+        sCrammed = safeCall(trainSvc.computeHighPopServerScore, { playing = 19, maxPlayers = 20, ping = 80 })
+        sSparse = safeCall(trainSvc.computeHighPopServerScore, { playing = 6, maxPlayers = 20, ping = 80 })
+        sFull = safeCall(trainSvc.computeHighPopServerScore, { playing = 20, maxPlayers = 20, ping = 80 })
+        highPopSweetSpotReady = isFiniteNumber(sSweet)
+            and isFiniteNumber(sCrammed)
+            and isFiniteNumber(sSparse)
+            and sSweet > sCrammed
+            and sSweet > sSparse
+            and sFull == -10000
+    end
+
+    local smartDetourReady = (Config.get("up_smart_detour_enabled") ~= nil)
+        and (upgradeSvc ~= nil)
+        and (type(upgradeSvc.evaluateMultiBuyCliff) == "function")
+
+    return {
+        schemaVersion = schemaVersion,
+        schemaMigrated = schemaMigrated,
+        pvpClassifierReady = pvpClassifierReady,
+        pvpHunter = pvpStats,
+        pvpSynergyReady = pvpSynergyReady,
+        highPopSweetSpotReady = highPopSweetSpotReady,
+        highPopScores = {
+            sweet = sSweet,
+            crammed = sCrammed,
+            sparse = sSparse,
+            full = sFull,
+        },
+        smartDetourReady = smartDetourReady,
+    }
+end
+
 function VerifyV135.run(services)
     if verifyState.running then
         return false, "Verify v9.1.0 already running", nil
@@ -2391,6 +2467,7 @@ function VerifyV135.run(services)
             v890 = collectV890Audit(trainSvc),
             v900 = collectV900Audit(svc, trainSvc, combatSvc, perfSvc, gearSvc),
             v910 = collectV910Audit(svc, trainSvc),
+            v920 = verifyState.collectV920Audit(svc, trainSvc, upgradeSvc, dodgeSvc, gearSvc, perfSvc),
             v137 = v137Audit,
             v138 = v138Audit,
             v139 = v139Audit,
