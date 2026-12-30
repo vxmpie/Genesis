@@ -14,9 +14,11 @@ if DASHBOARD_DIR not in sys.path:
 
 from backend.core.config import DEFAULT_ALERTS_CONFIG  # noqa: E402
 from backend.services import (  # noqa: E402
+    bridge_sync,
     discord_bot,
     discord_charts,
     discord_notifier,
+    discord_ops,
     discord_roblox,
     discord_templates,
     intel_feeds,
@@ -1721,7 +1723,7 @@ class TestDiscordV54InteractiveFleetAndControls(unittest.IsolatedAsyncioTestCase
     def test_zero_duplicate_top_level_defs_in_discord_modules(self) -> None:
         import ast
 
-        for mod in (discord_bot, discord_roblox, discord_templates, discord_charts):
+        for mod in (discord_bot, discord_roblox, discord_templates, discord_charts, discord_ops, bridge_sync):
             src_path = Path(mod.__file__)
             tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
             top_defs = [
@@ -1729,6 +1731,210 @@ class TestDiscordV54InteractiveFleetAndControls(unittest.IsolatedAsyncioTestCase
             ]
             dups = sorted({name for name in top_defs if top_defs.count(name) > 1})
             self.assertEqual(dups, [], f"Duplicate top-level defs in {src_path.name}: {dups}")
+
+
+# --- Phase 3 (v5.5) Proactive Ops, Auto-Diff & Zero-Touch Sync Tests ---
+class TestDiscordV55ProactiveOps(unittest.IsolatedAsyncioTestCase):
+    def test_phase2_fixes_next_multi_daily_quest_jump_eta_and_dynamic_blueprint_qh(self) -> None:
+        milestones = discord_roblox._extract_milestones(
+            eta={
+                "stat": "FS",
+                "current": 0,
+                "req": 100,
+                "nextJumpLabel": "Crystal Fist",
+                "nextJumpReq": 1e16,
+                "ratePerSec": 1e14,
+            },
+            bt_ladder={},
+            token_roi={"stat": "FS", "nextMulti": 262144, "tokensEtaSec": 600},
+            next_rank={},
+            stats={"FS": 9e15, "BT": 1e15},
+            bt_raw=0,
+            active_stat="FS",
+            active_quest="Daily FS Quest",
+            x2_owned=True,
+            x2_shortfall=0,
+            time_coin_offers={},
+            tc_dict={},
+            rates={},
+        )
+        self.assertEqual(milestones["token_roi_label"], "FS x262K")
+        self.assertAlmostEqual(milestones["next_jump_eta_sec"], 10.0, places=2)
+
+        bp_md = discord_templates.build_server_blueprint_markdown(
+            {"quiet_hours_enabled": True, "quiet_hours_start": 22, "quiet_hours_end": 6},
+            discord_bot.SLASH_COMMANDS,
+        )
+        self.assertIn("ON (22:00-06:00)", bp_md)
+        self.assertIn("v5.5", bp_md)
+        self.assertEqual(discord_templates.TOPOLOGY_VERSION, 7)
+
+    async def test_sync_slash_commands_if_changed_put_and_skip(self) -> None:
+        state: dict = {"guild_id": "g_sync"}
+        put_calls: list[str] = []
+
+        async def fake_api(method: str, path: str, _token=None, payload=None, **_kw):
+            if method == "PUT" and path.endswith("/commands"):
+                put_calls.append(path)
+                return 200, [], ""
+            return 200, {}, ""
+
+        with patch.object(discord_bot, "load_station_state", side_effect=lambda: dict(state)), patch.object(
+            discord_bot, "save_station_state", side_effect=lambda s: state.update(s)
+        ), patch.object(discord_bot, "_discord_api", side_effect=fake_api), patch.object(
+            discord_bot, "refresh_command_guide", new_callable=AsyncMock
+        ) as mock_ref_guide:
+            first = await discord_bot.sync_slash_commands_if_changed("TOK", "app1", "g_sync")
+            second = await discord_bot.sync_slash_commands_if_changed("TOK", "app1", "g_sync")
+
+        self.assertTrue(first)
+        self.assertFalse(second)
+        self.assertEqual(len(put_calls), 1)
+        self.assertEqual(state.get("commands_hash"), discord_bot.compute_slash_commands_hash())
+        mock_ref_guide.assert_awaited_once()
+
+    async def test_verify_delta_key_live_verified_and_timeout(self) -> None:
+        sleep_mock = AsyncMock()
+        live_seq = iter(
+            [
+                ("2026-12-30 10:00:00", "armed"),
+                ("2026-12-30 10:00:05", "armed"),
+            ]
+        )
+        res_ok = await discord_ops.verify_delta_key_live(
+            timeout_sec=30.0,
+            poll_interval_sec=5.0,
+            baseline_diag_ts="2026-12-30 10:00:00",
+            reader=lambda _idx: next(live_seq),
+            sleep_fn=sleep_mock,
+        )
+        self.assertTrue(res_ok["verified"])
+        self.assertEqual(res_ok["status"], "VERIFIED_LIVE")
+        self.assertEqual(res_ok["diag_ts"], "2026-12-30 10:00:05")
+
+        res_timeout = await discord_ops.verify_delta_key_live(
+            timeout_sec=15.0,
+            poll_interval_sec=5.0,
+            baseline_diag_ts="2026-12-30 10:00:00",
+            reader=lambda _idx: ("2026-12-30 10:00:00", "locked"),
+            sleep_fn=AsyncMock(),
+        )
+        self.assertFalse(res_timeout["verified"])
+        self.assertEqual(res_timeout["status"], "NEEDS_CHECK")
+        self.assertEqual(res_timeout["key_state"], "locked")
+
+    def test_render_boss_report_png_dimensions_header_and_speed(self) -> None:
+        import struct
+        import time
+
+        now = 1_800_000_000.0
+        entries = [
+            {"epoch": now - 86400 + i * 3600, "bt": 1e27 + i * 5e25, "fs": 2e27 + i * 1e25, "pp": 5e21, "tokens": 1000 + i * 50, "shards": 500 + i * 20}
+            for i in range(25)
+        ]
+        snap = {
+            "online": True,
+            "active_stat": "BT",
+            "deaths": 1,
+            "grief_deaths": 0,
+            "efficiency": {"ratio_pct": 92.4},
+            "delta_key": {"tracked": True, "state": "armed", "short_text": "18h 20m"},
+        }
+        metrics = {"ram": {"percent": 61.5}, "cpu": {"total_percent": 28.0}}
+        summary = {"uptime_seconds": 93600, "session_boosts": 4}
+        triage = ["Growth (BT): 24h +1.20Oc vs prior-12h +500Sp (+20% pace)"]
+
+        t0 = time.perf_counter()
+        png = discord_charts.render_boss_report_png(
+            growth_entries=entries,
+            spts_snap=snap,
+            metrics=metrics,
+            summary=summary,
+            triage_bullets=triage,
+            hops_count=6,
+            date_label="2026-12-30",
+        )
+        elapsed = time.perf_counter() - t0
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        w, h = struct.unpack(">II", png[16:24])
+        self.assertEqual((w, h), (900, 520))
+        self.assertLess(elapsed, 0.4, f"Boss report render too slow: {elapsed:.3f}s")
+
+    def test_analyze_nightly_logs_deterministic_bullets(self) -> None:
+        now = 1_800_000_000.0
+        growth = [
+            {"epoch": now - 126000, "bt": 1e15},
+            {"epoch": now - 88000, "bt": 2e15},
+            {"epoch": now - 82000, "bt": 2.1e15},
+            {"epoch": now - 600, "bt": 5.1e15},
+        ]
+        rejoins = [
+            {"timestamp": now - 7200, "source": "SPTS_HOP", "reason": "UI Dodge Hop (PlayerA)"},
+            {"timestamp": now - 7100, "source": "SPTS_HOP", "reason": "UI Dodge Hop (PlayerB)"},
+            {"timestamp": now - 7000, "source": "SPTS_HOP", "reason": "Witness Hop (PlayerC)"},
+            {"timestamp": now - 3600, "source": "UNIVERSAL_REJOIN", "reason": "GuiService Error: Lost connection"},
+        ]
+        host_events = [
+            {"epoch": now - 5000, "type": "boost", "message": "RAM boost freed 1.2GB"},
+            {"epoch": now - 4000, "type": "warning", "message": "MuMu slot 1 stalled"},
+            {"epoch": now - 3000, "type": "error", "message": "Watchdog crash recovery"},
+        ]
+        bullets = discord_ops.analyze_nightly_logs(growth, rejoins, host_events, now_ts=now, active_stat="BT")
+        self.assertGreaterEqual(len(bullets), 3)
+        self.assertLessEqual(len(bullets), 5)
+        joined = "\n".join(bullets)
+        self.assertIn("Growth (BT)", joined)
+        self.assertIn("UI Dodge Hop", joined)
+        self.assertIn("1 RAM boost(s)", joined)
+        self.assertIn("1 warning(s)", joined)
+        self.assertIn("1 error(s)", joined)
+
+    def test_build_spts_update_diff_digest_synthetic_and_missing(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            v_dir = root / "X2XMASSuper_Power_Training_Simulator" / "v1673"
+            v_dir.mkdir(parents=True)
+            (v_dir / "UpdateDiff.json").write_text(
+                json.dumps(
+                    {
+                        "prevVersion": 1672,
+                        "newVersion": 1673,
+                        "summaryCounts": {
+                            "scriptsAdded": 1,
+                            "scriptsChanged": 2,
+                            "scriptsRemoved": 0,
+                            "modulesChanged": 1,
+                            "remotesAdded": 1,
+                            "remotesRemoved": 0,
+                        },
+                        "scriptsAdded": [{"path": "ReplicatedStorage.NewEventScript"}],
+                        "scriptsChanged": [
+                            {"path": "Players.Local.TrainingClient"},
+                            {"path": "ReplicatedStorage.QuestHandler"},
+                        ],
+                        "modulesChanged": [{"path": "ReplicatedStorage.Modules.RankConfig"}],
+                        "remotesAdded": [{"path": "ReplicatedStorage.RemoteEvent.WinterBoss"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            digest = discord_ops.build_spts_update_diff_digest(root)
+            self.assertTrue(digest["available"])
+            self.assertEqual(digest["prev_version"], "v1672")
+            self.assertEqual(digest["new_version"], "v1673")
+            self.assertEqual(digest["scripts_added"], 1)
+            self.assertEqual(digest["scripts_changed"], 2)
+            self.assertEqual(digest["modules_changed"], 1)
+            self.assertEqual(digest["remotes_added"], 1)
+            self.assertIn("Players.Local.TrainingClient", digest["top_changed_paths"])
+            self.assertTrue(any("v1672 -> v1673" in line for line in digest["summary_lines"]))
+
+        missing = discord_ops.build_spts_update_diff_digest(Path(td) / "nonexistent_dir")
+        self.assertFalse(missing["available"])
+        self.assertEqual(missing["scripts_changed"], 0)
+        self.assertTrue(len(missing["summary_lines"]) >= 1)
 
 
 if __name__ == "__main__":

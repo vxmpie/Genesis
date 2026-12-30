@@ -42,6 +42,9 @@ SPTS_GROWTH_REMOTE_PATH = (
 SPTS_LAST_DEATH_REMOTE_PATH = (
     "/storage/emulated/0/Delta/Workspace/GenesisHub/diagnostics/last_death.json"
 )
+SPTS_REJOIN_HISTORY_REMOTE_PATH = (
+    "/storage/emulated/0/Delta/Workspace/GenesisHub/diagnostics/rejoin_history.json"
+)
 ALLOWED_REMOTE_ACTIONS: frozenset[str] = frozenset(
     {
         "auto_best",
@@ -333,6 +336,14 @@ def _extract_milestones(
     nj_label = str(eta.get("nextJumpLabel") or "").strip()
     nj_req = _safe_float(eta.get("nextJumpReq"), 0.0)
     nj_cur = _safe_float(eta.get("current"), 0.0)
+    if eta_stat_u in ("FS", "BT", "PP", "MS", "JF"):
+        stat_raw = stats.get(eta_stat_u)
+        if stat_raw is None:
+            stat_raw = stats.get(eta_stat_u.lower())
+        if stat_raw is not None and not isinstance(stat_raw, bool):
+            stat_val = _safe_float(stat_raw, -1.0)
+            if stat_val >= 0.0 and math.isfinite(stat_val) and (nj_cur <= 0.0 or stat_val < nj_req):
+                nj_cur = stat_val
     next_jump_label: str | None = nj_label[:48] if nj_label else None
     next_jump_eta_sec: float | None = None
 
@@ -372,7 +383,9 @@ def _extract_milestones(
     token_roi_eta_sec = _optional_positive_float(token_roi.get("tokensEtaSec"))
     tr_label_raw = str(token_roi.get("label") or "").strip()
     tr_stat = str(token_roi.get("stat") or token_roi.get("bestStat") or "").strip().upper()
-    tr_mult = token_roi.get("nextMult")
+    tr_mult = token_roi.get("nextMulti")
+    if tr_mult is None:
+        tr_mult = token_roi.get("nextMult")
     if tr_mult is None:
         tr_mult = token_roi.get("mult")
     if tr_mult is None:
@@ -1477,6 +1490,29 @@ def get_spts_last_death_adb(instance_idx: int | None = None) -> dict | None:
     _ensure_adb_connected(adb, serial)
     raw = read_adb_json_file(adb, serial, SPTS_LAST_DEATH_REMOTE_PATH)
     return raw if isinstance(raw, dict) else None
+
+
+def get_spts_rejoin_history_adb(instance_idx: int | None = None) -> list[dict]:
+    adb, serial = _resolve_adb_serial(instance_idx)
+    raw: object = None
+    if adb and serial:
+        _ensure_adb_connected(adb, serial)
+        raw = _read_adb_json_any(adb, serial, SPTS_REJOIN_HISTORY_REMOTE_PATH)
+    if raw is None:
+        fallback_path = DEFAULT_LIVE_SPTS_DIR / "rejoin_history.json"
+        if fallback_path.is_file():
+            try:
+                raw = json.loads(fallback_path.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, ValueError, json.JSONDecodeError):
+                raw = None
+    if isinstance(raw, list):
+        return [item for item in raw if isinstance(item, dict)]
+    if isinstance(raw, dict):
+        for key in ("entries", "history", "hops"):
+            val = raw.get(key)
+            if isinstance(val, list):
+                return [item for item in val if isinstance(item, dict)]
+    return []
 
 
 def _redact_light_json_text(text: str) -> str:

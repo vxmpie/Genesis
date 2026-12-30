@@ -220,7 +220,7 @@ class _Canvas:
             cx += 6 * s
         return cx
 
-    def to_png_bytes(self) -> bytes:
+    def to_png_bytes(self, compress_level: int = 6) -> bytes:
         stride = self.width * 3
         raw = bytearray((stride + 1) * self.height)
         for y in range(self.height):
@@ -229,7 +229,7 @@ class _Canvas:
             raw[dst] = 0
             raw[dst + 1 : dst + 1 + stride] = self.buf[src : src + stride]
 
-        compressed = zlib.compress(bytes(raw), level=6)
+        compressed = zlib.compress(bytes(raw), level=max(1, min(9, int(compress_level))))
 
         def _chunk(chunk_type: bytes, data: bytes) -> bytes:
             crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
@@ -542,3 +542,232 @@ def render_spts_growth_chart_png(
     c.draw_text(340, sum_y + 29, f"KILLS: {kills_txt}", COLOR_TEXT, scale=1)
 
     return c.to_png_bytes()
+
+
+def _format_uptime_compact(seconds: object) -> str:
+    sec = max(0, int(_safe_float(seconds, 0.0)))
+    days, rem = divmod(sec, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins = rem // 60
+    if days > 0:
+        return f"{days}D {hours}H {mins}M"
+    if hours > 0:
+        return f"{hours}H {mins}M"
+    return f"{mins}M"
+
+
+def _draw_progress_bar(
+    c: _Canvas,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    pct: float,
+    fill_color: Color,
+) -> None:
+    clamped = max(0.0, min(100.0, pct))
+    c.fill_rect(x, y, w, h, COLOR_BG)
+    c.draw_rect_border(x, y, w, h, COLOR_BORDER)
+    inner_w = max(0, int(round(((w - 2) * clamped) / 100.0)))
+    if inner_w > 0:
+        c.fill_rect(x + 1, y + 1, inner_w, max(1, h - 2), fill_color)
+
+
+def render_boss_report_png(
+    growth_entries: list[dict] | None = None,
+    spts_snap: dict | None = None,
+    metrics: dict | None = None,
+    summary: dict | None = None,
+    triage_bullets: list[str] | None = None,
+    hops_count: int = 0,
+    title: str = "DAILY BOSS REPORT",
+    date_label: str = "",
+) -> bytes:
+    width, height = 900, 520
+    c = _Canvas(width, height, COLOR_BG)
+
+    snap = spts_snap if isinstance(spts_snap, dict) else {}
+    met = metrics if isinstance(metrics, dict) else {}
+    summ = summary if isinstance(summary, dict) else {}
+    entries = [e for e in (growth_entries or []) if isinstance(e, dict)]
+    bullets = [str(b or "").strip() for b in (triage_bullets or []) if str(b or "").strip()]
+
+    # --- Header Banner ---
+    c.fill_rect(16, 12, width - 32, 42, COLOR_CARD)
+    c.draw_rect_border(16, 12, width - 32, 42, COLOR_BORDER)
+    c.fill_rect(16, 12, width - 32, 3, COLOR_GOLD)
+    c.draw_text(30, 26, f"GENESIS {title[:32]}", COLOR_TEXT, scale=2)
+    right_tag = f"{date_label} | V5.5".strip(" |") if date_label else "GENESIS HUB V5.5"
+    c.draw_text(width - 30 - len(right_tag) * 6, 30, right_tag, COLOR_MUTED, scale=1)
+
+    q_w = 427
+    q_h_top = 212
+    q_h_bot = 214
+    q_left = 16
+    q_right = 457
+    q_top = 66
+    q_bot = 290
+
+    for qx, qy, qw, qh, accent in (
+        (q_left, q_top, q_w, q_h_top, COLOR_GOLD),
+        (q_right, q_top, q_w, q_h_top, COLOR_CYAN),
+        (q_left, q_bot, q_w, q_h_bot, COLOR_EMERALD),
+        (q_right, q_bot, q_w, q_h_bot, COLOR_RED),
+    ):
+        c.fill_rect(qx, qy, qw, qh, COLOR_CARD)
+        c.draw_rect_border(qx, qy, qw, qh, COLOR_BORDER)
+        c.fill_rect(qx, qy, qw, 3, accent)
+
+    # --- Q1 (Top-Left): 24h Active Stat Sparkline + Delta % ---
+    active_hint = str(snap.get("active_stat") or "").strip().lower() or None
+    stat_key = resolve_spts_growth_stat(entries, "auto", active_hint)
+    values = [v for e in entries if (v := _extract_entry_stat(e, stat_key)) is not None]
+
+    c.draw_text(q_left + 14, q_top + 14, f"24H GROWTH ({stat_key.upper()})", COLOR_TEXT, scale=2)
+    if len(values) >= 2:
+        start_v = values[0]
+        end_v = values[-1]
+        delta_v = end_v - start_v
+        delta_pct = ((delta_v / start_v) * 100.0) if start_v > 0 else 0.0
+        if not math.isfinite(delta_pct):
+            delta_pct = 0.0
+        d_col = COLOR_EMERALD if delta_v >= 0 else COLOR_RED
+        sign = "+" if delta_v >= 0 else ""
+        pct_txt = f"{sign}{delta_pct:.1f}%"
+        c.draw_text(q_left + q_w - 14 - len(pct_txt) * 12, q_top + 14, pct_txt, d_col, scale=2)
+
+        px0 = q_left + 64
+        py0 = q_top + 48
+        pw = q_w - 82
+        ph = 112
+        v_min = min(values)
+        v_max = max(values)
+        v_span = v_max - v_min
+        if not math.isfinite(v_span) or v_span <= 0:
+            v_min = max(0.0, v_min * 0.9)
+            v_max = v_max * 1.1 if v_max > 0 else 1.0
+            v_span = max(1e-9, v_max - v_min)
+
+        for idx in range(4):
+            frac = idx / 3.0
+            gy = py0 + int(round((1.0 - frac) * ph))
+            c.fill_rect(px0, gy, pw, 1, COLOR_GRID)
+            c.draw_text(q_left + 12, gy - 3, _format_compact(v_min + v_span * frac)[:7], COLOR_MUTED, scale=1)
+        c.fill_rect(px0, py0, 1, ph, COLOR_BORDER)
+
+        step_x = pw / (len(values) - 1)
+        pts = [
+            (px0 + i * step_x, py0 + (1.0 - (v - v_min) / v_span) * ph)
+            for i, v in enumerate(values)
+        ]
+        c.draw_area_under_polyline(pts, py0 + ph, COLOR_EMERALD, alpha=0.14)
+        for i in range(len(pts) - 1):
+            c.draw_line(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], COLOR_GOLD, thickness=2)
+        c.draw_dot(int(round(pts[0][0])), int(round(pts[0][1])), 3, COLOR_CYAN)
+        c.draw_dot(int(round(pts[-1][0])), int(round(pts[-1][1])), 4, d_col)
+
+        c.draw_text(q_left + 14, q_top + 178, f"START: {_format_compact(start_v)}", COLOR_CYAN, scale=1)
+        c.draw_text(q_left + 165, q_top + 178, f"NOW: {_format_compact(end_v)}", COLOR_GOLD, scale=1)
+        c.draw_text(q_left + 320, q_top + 178, f"N={len(values)}", COLOR_MUTED, scale=1)
+    else:
+        c.draw_hline_dashed(q_left + 16, q_left + q_w - 16, q_top + 104, COLOR_GRID)
+        c.draw_text(q_left + 90, q_top + 118, "COLLECTING 24H DATA", COLOR_GOLD, scale=2)
+        c.draw_text(q_left + 14, q_top + 178, f"SAMPLES: {len(values)} (NEED 2+)", COLOR_MUTED, scale=1)
+
+    # --- Q2 (Top-Right): 24h Gains Summary (BT, FS, PP, Tokens, Shards) ---
+    c.draw_text(q_right + 14, q_top + 14, "24H GAINS SUMMARY", COLOR_TEXT, scale=2)
+    gains_rows = (
+        ("BT", "bt", COLOR_GOLD),
+        ("FS", "fs", COLOR_CYAN),
+        ("PP", "pp", COLOR_EMERALD),
+        ("TOKENS", "tokens", COLOR_TEXT),
+        ("SHARDS", "shards", COLOR_GOLD),
+    )
+    row_y = q_top + 48
+    for label, key, col in gains_rows:
+        series = [v for e in entries if (v := _extract_entry_stat(e, key)) is not None]
+        if len(series) >= 2:
+            cur_txt = _format_compact(series[-1])
+            diff = series[-1] - series[0]
+            diff_txt = f"{'+' if diff >= 0 else ''}{_format_compact(diff)}"
+            diff_col = COLOR_EMERALD if diff > 0 else (COLOR_RED if diff < 0 else COLOR_MUTED)
+        elif len(series) == 1:
+            cur_txt = _format_compact(series[0])
+            diff_txt = "+0"
+            diff_col = COLOR_MUTED
+        else:
+            cur_txt = str(snap.get(key) or "0").upper()[:12]
+            diff_txt = "N/A"
+            diff_col = COLOR_MUTED
+
+        c.fill_rect(q_right + 14, row_y - 2, q_w - 28, 24, COLOR_BG)
+        c.draw_rect_border(q_right + 14, row_y - 2, q_w - 28, 24, COLOR_GRID)
+        c.draw_text(q_right + 24, row_y + 6, f"{label:<7}", col, scale=1)
+        c.draw_text(q_right + 110, row_y + 6, f"NOW: {cur_txt[:10]}", COLOR_TEXT, scale=1)
+        c.draw_text(q_right + 275, row_y + 6, f"24H: {diff_txt[:10]}", diff_col, scale=1)
+        row_y += 30
+
+    # --- Q3 (Bottom-Left): Safety & Efficiency Scorecard ---
+    c.draw_text(q_left + 14, q_bot + 14, "SAFETY & EFFICIENCY", COLOR_TEXT, scale=2)
+    deaths = int(_safe_float(snap.get("deaths"), 0))
+    grief = int(_safe_float(snap.get("grief_deaths"), 0))
+    eff_dict = snap.get("efficiency") if isinstance(snap.get("efficiency"), dict) else {}
+    eff_ratio = eff_dict.get("ratio_pct")
+    eff_str = f"{float(eff_ratio):.1f}%" if isinstance(eff_ratio, (int, float)) and not isinstance(eff_ratio, bool) and math.isfinite(eff_ratio) else "N/A"
+    key_dict = snap.get("delta_key") if isinstance(snap.get("delta_key"), dict) else {}
+    key_state = str(key_dict.get("state") or "untracked").upper()
+    key_short = str(key_dict.get("short_text") or "UNTRACKED").upper()
+    key_str = f"{key_state} ({key_short})" if key_dict.get("tracked") else "UNTRACKED"
+    key_col = COLOR_EMERALD if key_state == "ARMED" else (COLOR_RED if key_state == "EXPIRED" else COLOR_GOLD)
+
+    safety_rows = (
+        ("DEATHS", str(deaths), COLOR_EMERALD if deaths == 0 else COLOR_GOLD),
+        ("GRIEF", str(grief), COLOR_EMERALD if grief == 0 else COLOR_RED),
+        ("HOPS (24H)", str(max(0, int(hops_count))), COLOR_CYAN if hops_count < 10 else COLOR_GOLD),
+        ("EFFICIENCY", eff_str, COLOR_EMERALD if eff_str != "N/A" else COLOR_MUTED),
+        ("DELTA KEY", key_str[:22], key_col),
+    )
+    sy = q_bot + 48
+    for lbl, val_txt, v_col in safety_rows:
+        c.fill_rect(q_left + 14, sy - 2, q_w - 28, 24, COLOR_BG)
+        c.draw_rect_border(q_left + 14, sy - 2, q_w - 28, 24, COLOR_GRID)
+        c.draw_text(q_left + 24, sy + 6, f"{lbl:<11}", COLOR_MUTED, scale=1)
+        c.draw_text(q_left + 155, sy + 6, val_txt[:34], v_col, scale=1)
+        sy += 30
+
+    # --- Q4 (Bottom-Right): Host Health & Top Triage Flag ---
+    c.draw_text(q_right + 14, q_bot + 14, "HOST HEALTH & TRIAGE", COLOR_TEXT, scale=2)
+    ram_pct = _safe_float((met.get("ram") or {}).get("percent") if isinstance(met.get("ram"), dict) else 0.0)
+    cpu_pct = _safe_float((met.get("cpu") or {}).get("total_percent") if isinstance(met.get("cpu"), dict) else 0.0)
+    uptime_txt = _format_uptime_compact(summ.get("uptime_seconds", 0))
+    boosts_cnt = int(_safe_float(summ.get("session_boosts"), 0))
+
+    ram_col = COLOR_RED if ram_pct >= 80 else (COLOR_GOLD if ram_pct >= 65 else COLOR_CYAN)
+    cpu_col = COLOR_RED if cpu_pct >= 85 else (COLOR_GOLD if cpu_pct >= 65 else COLOR_EMERALD)
+
+    c.draw_text(q_right + 16, q_bot + 52, f"PC RAM : {ram_pct:5.1f}%", ram_col, scale=1)
+    _draw_progress_bar(c, q_right + 145, q_bot + 49, 264, 14, ram_pct, ram_col)
+
+    c.draw_text(q_right + 16, q_bot + 78, f"PC CPU : {cpu_pct:5.1f}%", cpu_col, scale=1)
+    _draw_progress_bar(c, q_right + 145, q_bot + 75, 264, 14, cpu_pct, cpu_col)
+
+    c.fill_rect(q_right + 14, q_bot + 102, q_w - 28, 24, COLOR_BG)
+    c.draw_rect_border(q_right + 14, q_bot + 102, q_w - 28, 24, COLOR_GRID)
+    c.draw_text(q_right + 24, q_bot + 110, f"UPTIME: {uptime_txt}", COLOR_TEXT, scale=1)
+    c.draw_text(q_right + 240, q_bot + 110, f"BOOSTS: {boosts_cnt}", COLOR_CYAN, scale=1)
+
+    c.draw_text(q_right + 16, q_bot + 138, "TOP TRIAGE FLAG:", COLOR_GOLD, scale=1)
+    top_flag = bullets[0] if bullets else "ALL SYSTEMS NOMINAL (NO ALERTS)"
+    for b in bullets:
+        if "triage flag" in b.lower() or "disconnect" in b.lower() or "hotspot" in b.lower():
+            top_flag = b
+            break
+    line1 = top_flag[:62]
+    line2 = top_flag[62:124]
+    c.fill_rect(q_right + 14, q_bot + 152, q_w - 28, 44, COLOR_BG)
+    c.draw_rect_border(q_right + 14, q_bot + 152, q_w - 28, 44, COLOR_GRID)
+    c.draw_text(q_right + 22, q_bot + 160, line1, COLOR_TEXT, scale=1)
+    if line2:
+        c.draw_text(q_right + 22, q_bot + 178, line2, COLOR_MUTED, scale=1)
+
+    return c.to_png_bytes(compress_level=3)

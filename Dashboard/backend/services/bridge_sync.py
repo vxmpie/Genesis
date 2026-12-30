@@ -19,6 +19,7 @@ DEV_ROOT = Path(r"C:\Dev")
 GEMINI_ROOT = Path(r"C:\Users\rocke\.gemini")
 BRIDGE_ROOT = Path(r"G:\My Drive\AGY-Bridge")
 GENESIS_REPO = Path(r"C:\Dev\General\Genesis")
+GENESIS_LATEST_DIFF_PATH = BRIDGE_ROOT / "General" / "Genesis" / "00_STATE" / "LATEST_DIFF.txt"
 SYNC_BRIDGE_PS1 = GEMINI_ROOT / "bin" / "sync-bridge.ps1"
 SYNC_AGY_PS1 = GEMINI_ROOT / "bin" / "sync-agy-config.ps1"
 
@@ -364,8 +365,72 @@ async def run_spts_audit_and_sync(
         }
 
 
+# --- Boot-Time Commit Drift Sync ---
+_BRANCH_COMMIT_RE = re.compile(r"^BranchCommit:\s*(.+)$", re.MULTILINE)
+
+
+def _get_local_git_short_head(repo_path: Path = GENESIS_REPO) -> str:
+    if not repo_path.is_dir():
+        return ""
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(repo_path), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        if res.returncode == 0:
+            return (res.stdout or "").strip()
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return ""
+
+
+def _read_bridge_branch_commit(diff_path: Path = GENESIS_LATEST_DIFF_PATH) -> str:
+    if not diff_path.is_file():
+        return ""
+    try:
+        text = diff_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    match = _BRANCH_COMMIT_RE.search(text)
+    if not match:
+        return ""
+    raw_val = match.group(1).strip()
+    if "@" in raw_val:
+        raw_val = raw_val.rsplit("@", 1)[-1].strip()
+    return raw_val
+
+
+async def sync_genesis_bridge_if_commit_mismatched(
+    repo_path: Path = GENESIS_REPO,
+    diff_path: Path = GENESIS_LATEST_DIFF_PATH,
+) -> bool:
+    local_head = await asyncio.to_thread(_get_local_git_short_head, repo_path)
+    if not local_head:
+        return False
+    bridge_head = await asyncio.to_thread(_read_bridge_branch_commit, diff_path)
+    same_commit = bool(bridge_head) and (
+        local_head.startswith(bridge_head) or bridge_head.startswith(local_head)
+    )
+    if same_commit:
+        return False
+    await trigger_bridge_sync_now(project="Genesis", force=True)
+    return True
+
+
 # --- Background Watcher Loop (15s scan / 30s debounce / 20m SPTS pull) ---
 async def bridge_watcher_loop() -> None:
+    try:
+        await sync_genesis_bridge_if_commit_mismatched()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        pass
+
     last_dev_mtime = await asyncio.to_thread(scan_root_latest_mtime, DEV_ROOT)
     last_gem_mtime = await asyncio.to_thread(scan_root_latest_mtime, GEMINI_ROOT)
     dev_pending_since: float | None = None

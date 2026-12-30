@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -18,12 +19,18 @@ import psutil
 import websockets
 
 from backend.core.config import CONFIG, DATA_DIR
-from backend.core.events import add_event
+from backend.core.events import add_event, get_all_events_snapshot
 from backend.services.bridge_sync import run_spts_audit_and_sync, trigger_bridge_sync_now
 from backend.services.discord_charts import (
+    render_boss_report_png,
     render_pc_telemetry_chart_png,
     render_spts_growth_chart_png,
     resolve_spts_growth_stat,
+)
+from backend.services.discord_ops import (
+    analyze_nightly_logs,
+    build_spts_update_diff_digest,
+    verify_delta_key_live,
 )
 from backend.services.discord_notifier import (
     DISCORD_API_BASE,
@@ -40,6 +47,7 @@ from backend.services.discord_roblox import (
     get_live_warnetopia_snapshot,
     get_spts_growth_history_adb,
     get_spts_last_death_adb,
+    get_spts_rejoin_history_adb,
     inject_delta_key_adb,
     reset_delta_key_timer_adb,
     send_spts_remote_command_adb,
@@ -131,7 +139,7 @@ _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STATION_STATE_PATH = DISCORD_DATA_DIR / "station.json"
 COMMANDS_REGISTRY_PATH = DISCORD_DATA_DIR / "commands.json"
 NOTES_PATH = DISCORD_DATA_DIR / "notes.json"
-USER_AGENT = "Genesis-Gamer-Hub/5.4"
+USER_AGENT = "Genesis-Gamer-Hub/5.5"
 
 HUD_CHANNEL_PREFIXES = HUD_V5_PREFIXES
 EPHEMERAL_FLAG = 64
@@ -229,6 +237,22 @@ SLASH_COMMANDS: list[dict] = [
         "_desc_th": "ดูสถานะจอ MuMu บัญชี เกมที่รัน และปุ่มกู้คืนรายจอ",
         "name": "mumu",
         "description": "Inspect MuMu fleet, Roblox presence, and recovery controls",
+        "type": 1,
+    },
+    {
+        "_group_en": "Roblox & MuMu",
+        "_group_th": "Roblox และ MuMu",
+        "_desc_th": "สร้างรายงาน Daily Boss Report (PNG 900x520) พร้อม Nightly Log Triage",
+        "name": "boss-report",
+        "description": "Render 900x520 Daily Boss Report PNG with Nightly Log Triage",
+        "type": 1,
+    },
+    {
+        "_group_en": "Roblox & MuMu",
+        "_group_th": "Roblox และ MuMu",
+        "_desc_th": "สรุปความเปลี่ยนแปลงของเกม SPTS จากไฟล์ UpdateDiff / Dump ล่าสุด",
+        "name": "spts-diff",
+        "description": "Show SPTS Game Update Auto-Diff Digest from latest dumps",
         "type": 1,
     },
     {
@@ -487,9 +511,9 @@ SLASH_COMMANDS: list[dict] = [
     {
         "_group_en": "Hub & Customization",
         "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
-        "_desc_th": "ซิงค์โครงสร้างเซิร์ฟเวอร์ v5.4 พร้อมเลือกธีมได้",
+        "_desc_th": "ซิงค์โครงสร้างเซิร์ฟเวอร์ v5.5 พร้อมเลือกธีมได้",
         "name": "setup-server",
-        "description": "Run or re-sync the Genesis Hub v5.4 server layout with optional theme",
+        "description": "Run or re-sync the Genesis Hub v5.5 server layout with optional theme",
         "type": 1,
         "options": [
             {
@@ -529,6 +553,47 @@ _STATE_LOCK = threading.RLock()
 
 def get_discord_api_commands() -> list[dict]:
     return [{k: v for k, v in cmd.items() if not k.startswith("_")} for cmd in SLASH_COMMANDS]
+
+
+def compute_slash_commands_hash() -> str:
+    serialized = json.dumps(get_discord_api_commands(), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+async def sync_slash_commands_if_changed(
+    bot_token: str,
+    app_id: str,
+    guild_id: str,
+) -> bool:
+    token = str(bot_token or "").strip()
+    aid = str(app_id or "").strip()
+    gid = str(guild_id or "").strip()
+    if not token or not aid or not gid:
+        return False
+
+    state = load_station_state()
+    current_hash = compute_slash_commands_hash()
+    if state.get("commands_hash") == current_hash:
+        return False
+
+    api_commands = get_discord_api_commands()
+    st, _, _ = await _discord_api(
+        "PUT",
+        f"/applications/{aid}/guilds/{gid}/commands",
+        token,
+        payload=api_commands,
+    )
+    if st not in (200, 201):
+        return False
+
+    latest_state = load_station_state()
+    latest_state["commands_hash"] = current_hash
+    save_station_state(latest_state)
+    try:
+        await refresh_command_guide(token)
+    except Exception:
+        pass
+    return True
 
 
 # --- Folder Encapsulation, State & Storage ---
@@ -835,7 +900,7 @@ def format_hud_channel_names(
     return format_v5_hud_channel_names(m, mh, sp, ks, hud_preset=hud_preset)
 
 
-def capture_mumu_screenshot_png(instance_idx: int = 1) -> tuple[bytes | None, str]:
+def capture_mumu_screenshot_png(instance_idx: int | None = None) -> tuple[bytes | None, str]:
     return capture_roblox_screenshot_png(instance_idx=instance_idx)
 
 
@@ -1742,7 +1807,8 @@ async def provision_guild_station(
         }
     ]
 
-    hud_names = await asyncio.to_thread(format_hud_channel_names)
+    hud_preset = str(state.get("hud_preset", "default") or "default")
+    hud_names = await asyncio.to_thread(format_hud_channel_names, hud_preset=hud_preset)
     saved_hud_ids = list(state.get("hud_channel_ids", []))
     channels_by_id = {str(c["id"]): c for c in channels}
     resolved_hud_ids: list[str] = []
@@ -1904,7 +1970,10 @@ async def provision_guild_station(
             token,
             payload=api_commands,
         )
-        if st_cmd not in (200, 201):
+        if st_cmd in (200, 201):
+            state["commands_hash"] = compute_slash_commands_hash()
+            save_station_state(state)
+        else:
             warnings.append(f"commands_sync: HTTP {st_cmd} {sanitize_error_text(err_cmd, bot_token=token)}")
     except Exception as exc:
         warnings.append(f"commands_sync: {sanitize_error_text(str(exc), bot_token=token)}")
@@ -1933,7 +2002,7 @@ async def provision_guild_station(
 
     add_event(
         "system",
-        f"Genesis Hub v5.4 (topology v{TOPOLOGY_VERSION}, theme={theme_key}) provisioned in guild {guild_id} ({len(api_commands)} commands, {len(warnings)} warnings)",
+        f"Genesis Hub v5.5 (topology v{TOPOLOGY_VERSION}, theme={theme_key}) provisioned in guild {guild_id} ({len(api_commands)} commands, {len(warnings)} warnings)",
     )
     return {
         "ok": True,
@@ -2277,6 +2346,140 @@ def _filter_growth_entries_24h(entries: list[dict], now_ts: float | None = None)
     return filter_growth_entries_by_hours(entries, 24, now_ts=now_ts)
 
 
+async def _deliver_and_verify_delta_key(
+    raw_key: str,
+    lang: str,
+    instance_idx: int | None = None,
+) -> tuple[dict, list[tuple] | None]:
+    baseline_snap = await asyncio.to_thread(get_live_spts_snapshot, instance_idx)
+    baseline_ts = (
+        str(baseline_snap.get("updated_at") or "").strip()
+        if isinstance(baseline_snap, dict)
+        else ""
+    )
+    res = await asyncio.to_thread(inject_delta_key_adb, raw_key, instance_idx)
+    if not res.get("ok"):
+        return {
+            "embeds": [
+                {
+                    "title": f"{UI_ICONS['warn']} Delta Key Injection Failed",
+                    "description": str(res.get("detail", "")),
+                    "color": 0xF59E0B,
+                    "timestamp": _utc_iso_now(),
+                }
+            ]
+        }, None
+
+    asyncio.create_task(refresh_delta_key_hub())
+    verify = await verify_delta_key_live(
+        instance_idx=instance_idx,
+        timeout_sec=30.0,
+        baseline_diag_ts=baseline_ts,
+    )
+    if verify.get("verified"):
+        return {
+            "embeds": [
+                {
+                    "title": f"{UI_ICONS['green']} {tr(lang, 'Delta Key VERIFIED LIVE', 'ส่งและยืนยัน Delta Key สดแล้ว (VERIFIED LIVE)')}",
+                    "description": (
+                        f"{res.get('detail', '')}\n"
+                        f"Status: `VERIFIED LIVE` | Diag Heartbeat: `{verify.get('diag_ts') or '-'}` | "
+                        f"Elapsed: `{verify.get('elapsed_sec', 0)}s`"
+                    ),
+                    "color": 0x10B981,
+                    "timestamp": _utc_iso_now(),
+                }
+            ]
+        }, None
+
+    png_bytes, label = await asyncio.to_thread(capture_mumu_screenshot_png, instance_idx)
+    embed: dict = {
+        "title": f"{UI_ICONS['warn']} {tr(lang, 'Delta Key Delivered - NEEDS CHECK', 'ส่งคีย์แล้ว - ต้องเช็กจอ (NEEDS CHECK)')}",
+        "description": (
+            f"{res.get('detail', '')}\n"
+            f"Status: `NEEDS CHECK` | Key State: `{verify.get('key_state', 'untracked')}` | "
+            f"Waited: `{verify.get('elapsed_sec', 0)}s` (no fresh SPTS heartbeat)"
+        ),
+        "color": 0xF59E0B,
+        "timestamp": _utc_iso_now(),
+    }
+    if png_bytes:
+        fname = f"delta_key_check_{int(time.time())}.png"
+        embed["image"] = {"url": f"attachment://{fname}"}
+        embed["footer"] = {"text": f"Attached live screenshot: {label}"}
+        return {
+            "embeds": [embed],
+            "attachments": [{"id": 0, "filename": fname}],
+        }, [("files[0]", fname, png_bytes, "image/png")]
+    return {"embeds": [embed]}, None
+
+
+async def _build_boss_report_response(
+    lang: str,
+    date_label: str | None = None,
+) -> tuple[dict, list[tuple]]:
+    today_str = date_label or datetime.now().strftime("%Y-%m-%d")
+    state = load_station_state()
+    sel_inst = _get_selected_spts_instance(state)
+
+    raw_entries = await asyncio.to_thread(get_spts_growth_history_adb, sel_inst)
+    entries_24h = _filter_growth_entries_24h(raw_entries)
+    rejoin_hist = await asyncio.to_thread(get_spts_rejoin_history_adb, sel_inst)
+    host_events = await asyncio.to_thread(get_all_events_snapshot)
+    snap = await asyncio.to_thread(get_live_spts_snapshot, sel_inst)
+    metrics = await asyncio.to_thread(get_system_metrics)
+    summary = await asyncio.to_thread(get_session_summary)
+
+    active_stat = snap.get("active_stat") if isinstance(snap, dict) and snap.get("online") else None
+    triage_bullets = analyze_nightly_logs(
+        raw_entries, rejoin_hist, host_events, active_stat=active_stat
+    )
+
+    now_ts = time.time()
+    hops_24h = sum(
+        1
+        for item in rejoin_hist
+        if isinstance(item, dict)
+        and isinstance(item.get("timestamp", item.get("epoch")), (int, float))
+        and (now_ts - 86400.0) <= float(item.get("timestamp", item.get("epoch"))) <= (now_ts + 300.0)
+    )
+
+    png_bytes = await asyncio.to_thread(
+        render_boss_report_png,
+        entries_24h,
+        snap,
+        metrics,
+        summary,
+        triage_bullets,
+        hops_24h,
+        "DAILY BOSS REPORT",
+        today_str,
+    )
+    resolved_stat = resolve_spts_growth_stat(entries_24h, "auto", active_stat)
+    fname = f"genesis_boss_report_{today_str}.png"
+    triage_text = "\n".join(f"- {b}" for b in triage_bullets[:5]) if triage_bullets else "- No triage anomalies."
+    payload = {
+        "embeds": [
+            {
+                "title": f"{UI_ICONS['chart']} {tr(lang, 'Daily Boss Report', 'รายงานประจำวัน Daily Boss Report')} ({today_str} | {resolved_stat.upper()})",
+                "description": f"Active Stat: `{resolved_stat.upper()}` | Samples (24h): `{len(entries_24h)}` | Hops (24h): `{hops_24h}`",
+                "color": 0xF5B82E,
+                "fields": [
+                    {
+                        "name": f"{UI_ICONS['search']} Nightly Log Triage",
+                        "value": triage_text[:1020],
+                        "inline": False,
+                    }
+                ],
+                "image": {"url": f"attachment://{fname}"},
+                "timestamp": _utc_iso_now(),
+            }
+        ],
+        "attachments": [{"id": 0, "filename": fname}],
+    }
+    return payload, [("files[0]", fname, png_bytes, "image/png")]
+
+
 async def _execute_command_action(
     action: str,
     options: dict[str, object] | None = None,
@@ -2296,7 +2499,7 @@ async def _execute_command_action(
         return {
             "embeds": [
                 {
-                    "title": f"{UI_ICONS['green']} {tr(lang, 'Genesis Hub v5.4 Synced', 'ซิงค์โครงสร้าง v5.4 เรียบร้อย')}" if ok else f"{UI_ICONS['warn']} Server Setup Failed",
+                    "title": f"{UI_ICONS['green']} {tr(lang, 'Genesis Hub v5.5 Synced', 'ซิงค์โครงสร้าง v5.5 เรียบร้อย')}" if ok else f"{UI_ICONS['warn']} Server Setup Failed",
                     "description": (
                         f"Theme: `{res.get('theme', 'casual_gamer')}` | Categories: `6` | Commands: `{len(res.get('commands_registered', []))}` | Topology: `v{res.get('topology_version', TOPOLOGY_VERSION)}`{warn_suffix}"
                         if ok
@@ -2877,21 +3080,46 @@ async def _execute_command_action(
             return await _execute_command_action("key_reset", opts, author_name=author_name)
         if sub == "inject":
             raw_key = str(opts.get("key_text") or "")
-            res = await asyncio.to_thread(inject_delta_key_adb, raw_key)
-            if res.get("ok"):
-                asyncio.create_task(refresh_delta_key_hub())
-            return {
-                "embeds": [
-                    {
-                        "title": f"{UI_ICONS['green']} {tr(lang, 'Delta Key Delivered via ADB', 'ส่ง Delta Key ผ่าน ADB แล้ว')}" if res.get("ok") else f"{UI_ICONS['warn']} Delta Key Injection Failed",
-                        "description": str(res.get("detail", "")),
-                        "color": 0x10B981 if res.get("ok") else 0xF59E0B,
-                        "timestamp": _utc_iso_now(),
-                    }
-                ]
-            }, None
+            sel_inst = _get_selected_spts_instance()
+            return await _deliver_and_verify_delta_key(raw_key, lang, instance_idx=sel_inst)
         snap = await asyncio.to_thread(get_live_delta_key_snapshot)
         return await asyncio.to_thread(build_delta_key_hub_payload, snap, lang), None
+
+    if action in ("boss-report", "boss_report"):
+        return await _build_boss_report_response(lang)
+
+    if action in ("spts-diff", "spts_diff"):
+        digest = await asyncio.to_thread(build_spts_update_diff_digest)
+        avail = bool(digest.get("available"))
+        ver_str = f"{digest.get('prev_version') or 'prev'} -> {digest.get('new_version') or 'latest'}" if avail else "Unavailable"
+        summary_txt = "\n".join(digest.get("summary_lines") or ["No diff data."])[:3900]
+        return {
+            "embeds": [
+                {
+                    "title": f"{UI_ICONS['doc']} {tr(lang, 'SPTS Game Update Auto-Diff', 'สรุปอัปเดตเกม SPTS อัตโนมัติ')} ({ver_str})",
+                    "description": f"```\n{summary_txt}\n```",
+                    "color": 0x06B6D4 if avail else 0x64748B,
+                    "fields": [
+                        {
+                            "name": "Scripts",
+                            "value": f"`+{digest.get('scripts_added', 0)} / ~{digest.get('scripts_changed', 0)} / -{digest.get('scripts_removed', 0)}`",
+                            "inline": True,
+                        },
+                        {
+                            "name": "Modules",
+                            "value": f"`~{digest.get('modules_changed', 0)}`",
+                            "inline": True,
+                        },
+                        {
+                            "name": "Remotes",
+                            "value": f"`+{digest.get('remotes_added', 0)} / -{digest.get('remotes_removed', 0)}`",
+                            "inline": True,
+                        },
+                    ],
+                    "timestamp": _utc_iso_now(),
+                }
+            ]
+        }, None
 
     if action == "status":
         return await asyncio.to_thread(build_status_payload, lang), None
@@ -3267,7 +3495,8 @@ async def _execute_command_action(
         if not target:
             target = "mumu" if check_mumu_health().get("count", 0) > 0 else "host"
         if target == "mumu":
-            png_bytes, label = await asyncio.to_thread(capture_mumu_screenshot_png)
+            sel_inst = _get_selected_spts_instance()
+            png_bytes, label = await asyncio.to_thread(capture_mumu_screenshot_png, sel_inst)
             if png_bytes is None and action == "screenshot":
                 png_bytes, label = await asyncio.to_thread(capture_host_screenshot_png)
         else:
@@ -3617,18 +3846,28 @@ async def check_and_dispatch_spts_milestones(
             reason_lines.append("Update Guard switched to **PAUSED**.")
         if prev_pv > 0 and cur_place_ver > prev_pv:
             reason_lines.append(f"PlaceVersion changed: `{prev_pv}` -> `{cur_place_ver}`.")
-        alerts.append(
-            (
-                "update_guard",
-                "critical",
-                {
-                    "title": f"{UI_ICONS['siren']} SPTS Update Guard Alert",
-                    "description": "\n".join(reason_lines),
-                    "color": 0xEF4444,
-                    "timestamp": _utc_iso_now(),
-                },
-            )
-        )
+        ug_embed: dict = {
+            "title": f"{UI_ICONS['siren']} SPTS Update Guard Alert",
+            "description": "\n".join(reason_lines),
+            "color": 0xEF4444,
+            "timestamp": _utc_iso_now(),
+        }
+        if prev_pv > 0 and cur_place_ver > prev_pv and state.get("last_diff_place_version") != cur_place_ver:
+            try:
+                diff_digest = await asyncio.to_thread(build_spts_update_diff_digest)
+                diff_lines = diff_digest.get("summary_lines") or []
+                if diff_lines:
+                    ug_embed["fields"] = [
+                        {
+                            "name": "SPTS Update Auto-Diff",
+                            "value": "\n".join(diff_lines)[:1020],
+                            "inline": False,
+                        }
+                    ]
+                state["last_diff_place_version"] = cur_place_ver
+            except Exception:
+                pass
+        alerts.append(("update_guard", "critical", ug_embed))
 
     prev_wd = str(prev.get("watchdog_status") or "OK").strip().upper()
     if cur_wd == "STALLED" and prev_wd != "STALLED":
@@ -3958,21 +4197,13 @@ class DiscordBotService:
                     if isinstance(comp, dict) and comp.get("value") is not None:
                         extracted = str(comp.get("value"))
                         break
+            modal_files: list[tuple] | None = None
             if modal_id == "modal:key_inject":
-                res = await asyncio.to_thread(inject_delta_key_adb, extracted)
-                if res.get("ok"):
-                    asyncio.create_task(refresh_delta_key_hub())
-                resp_payload = {
-                    "flags": EPHEMERAL_FLAG,
-                    "embeds": [
-                        {
-                            "title": f"{UI_ICONS['green']} {tr(lang, 'Delta Key Delivered', 'ส่งคีย์ผ่าน ADB แล้ว')}" if res.get("ok") else f"{UI_ICONS['warn']} Key Delivery Failed",
-                            "description": str(res.get("detail", "")),
-                            "color": 0x10B981 if res.get("ok") else 0xF59E0B,
-                            "timestamp": _utc_iso_now(),
-                        }
-                    ],
-                }
+                sel_inst = _get_selected_spts_instance(state)
+                resp_payload, modal_files = await _deliver_and_verify_delta_key(
+                    extracted, lang, instance_idx=sel_inst
+                )
+                resp_payload["flags"] = EPHEMERAL_FLAG
             elif modal_id == "modal:vault_note":
                 resp_payload, _ = await _execute_command_action("log", {"text": extracted}, author_name=author_name)
                 resp_payload["flags"] = EPHEMERAL_FLAG
@@ -4006,7 +4237,12 @@ class DiscordBotService:
                 resp_payload["flags"] = EPHEMERAL_FLAG
             else:
                 resp_payload = {"flags": EPHEMERAL_FLAG, "content": f"Unknown modal: `{modal_id}`"}
-            await _discord_api("PATCH", f"/webhooks/{app_id}/{int_token}/messages/@original", None, payload=resp_payload)
+            patch_path = f"/webhooks/{app_id}/{int_token}/messages/@original"
+            if modal_files:
+                raw_body, ctype = encode_multipart_form_data(resp_payload, modal_files)
+                await _discord_api("PATCH", patch_path, None, raw_body=raw_body, content_type=ctype)
+            else:
+                await _discord_api("PATCH", patch_path, None, payload=resp_payload)
             return
 
         action = ""
@@ -4252,7 +4488,7 @@ class DiscordBotService:
                     },
                     "presence": {
                         "status": "online",
-                        "activities": [{"name": "Genesis Hub v5.4", "type": 3}],
+                        "activities": [{"name": "Genesis Hub v5.5", "type": 3}],
                     },
                 },
             }
@@ -4289,7 +4525,13 @@ class DiscordBotService:
                             self._app_id = str(app_info["id"])
                         elif isinstance(d_body.get("user"), dict):
                             self._app_id = str(d_body["user"].get("id", ""))
-                        add_event("system", f"Genesis Gamer Hub v{TOPOLOGY_VERSION} Gateway online")
+                        ready_state = load_station_state()
+                        ready_gid = str(ready_state.get("guild_id") or "").strip()
+                        if self._app_id and ready_gid:
+                            asyncio.create_task(
+                                sync_slash_commands_if_changed(bot_token, self._app_id, ready_gid)
+                            )
+                        add_event("system", f"Genesis Gamer Hub v5.5 (topology v{TOPOLOGY_VERSION}) Gateway online")
                     elif op == 0 and t_name == "INTERACTION_CREATE" and isinstance(d_body, dict):
                         asyncio.create_task(self._handle_interaction(d_body, bot_token))
                     elif op == 0 and t_name == "MESSAGE_CREATE" and isinstance(d_body, dict):
@@ -4472,6 +4714,7 @@ class DiscordBotService:
                     target_cid = _get_channel_id(state, "world_pulse") or str((state.get("intel_channel_ids") or {}).get("world", "") or "")
                     if token and target_cid and state.get("last_morning_briefing_date") != today_str:
                         lang = get_current_lang()
+                        sel_inst = _get_selected_spts_instance(state)
                         payload = await asyncio.to_thread(
                             build_omni_briefing_payload,
                             get_system_metrics(),
@@ -4481,6 +4724,25 @@ class DiscordBotService:
                             lang,
                             True,
                         )
+                        try:
+                            raw_entries = await asyncio.to_thread(get_spts_growth_history_adb, sel_inst)
+                            rejoin_hist = await asyncio.to_thread(get_spts_rejoin_history_adb, sel_inst)
+                            host_events = await asyncio.to_thread(get_all_events_snapshot)
+                            snap = await asyncio.to_thread(get_live_spts_snapshot, sel_inst)
+                            active_stat = snap.get("active_stat") if isinstance(snap, dict) and snap.get("online") else None
+                            triage_bullets = analyze_nightly_logs(
+                                raw_entries, rejoin_hist, host_events, active_stat=active_stat
+                            )
+                            if triage_bullets and isinstance(payload, dict) and payload.get("embeds"):
+                                payload["embeds"][0].setdefault("fields", []).append(
+                                    {
+                                        "name": f"{UI_ICONS['search']} Nightly Log Triage",
+                                        "value": "\n".join(f"- {b}" for b in triage_bullets[:5])[:1020],
+                                        "inline": False,
+                                    }
+                                )
+                        except Exception:
+                            pass
                         st, _, _ = await _discord_api("POST", f"/channels/{target_cid}/messages", token, payload=payload)
                         if 200 <= st < 300:
                             state["last_morning_briefing_date"] = today_str
@@ -4502,31 +4764,9 @@ class DiscordBotService:
                     token = self._get_bot_token()
                     roblox_alerts_cid = _get_channel_id(state, "roblox_alerts")
                     if token and roblox_alerts_cid and state.get("last_midnight_recap_date") != today_str:
-                        sel_inst = _get_selected_spts_instance(state)
-                        raw_entries = await asyncio.to_thread(get_spts_growth_history_adb, sel_inst)
-                        entries = _filter_growth_entries_24h(raw_entries)
-                        snap = await asyncio.to_thread(get_live_spts_snapshot, sel_inst)
-                        active_stat = snap.get("active_stat") if isinstance(snap, dict) and snap.get("online") else None
-                        resolved_stat = resolve_spts_growth_stat(entries, "auto", active_stat)
-                        png_bytes = await asyncio.to_thread(
-                            render_spts_growth_chart_png, entries, "auto", f"SPTS 24H RECAP ({today_str})", active_stat
-                        )
-                        fname = f"spts_recap_{resolved_stat}_{today_str}.png"
-                        payload = {
-                            "embeds": [
-                                {
-                                    "title": f"{UI_ICONS['chart']} Midnight 24h SPTS Growth Recap ({today_str} | {resolved_stat.upper()})",
-                                    "description": f"Stat: `{resolved_stat.upper()}` | Daily snapshot generated from `{len(entries)}` growth history entries.",
-                                    "color": 0xF5B82E,
-                                    "image": {"url": f"attachment://{fname}"},
-                                    "timestamp": _utc_iso_now(),
-                                }
-                            ],
-                            "attachments": [{"id": 0, "filename": fname}],
-                        }
-                        raw_body, ctype = encode_multipart_form_data(
-                            payload, [("files[0]", fname, png_bytes, "image/png")]
-                        )
+                        lang = get_current_lang()
+                        payload, files = await _build_boss_report_response(lang, date_label=today_str)
+                        raw_body, ctype = encode_multipart_form_data(payload, files)
                         st, _, _ = await _discord_api(
                             "POST",
                             f"/channels/{roblox_alerts_cid}/messages",

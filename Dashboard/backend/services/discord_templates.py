@@ -73,7 +73,7 @@ UI_ICONS: dict[str, str] = {
 _DOT_SEP = "\u30fb"
 _MID_DOT = "\u00b7"
 
-# --- Casual Gamer Hub v5.4 Topology & Theme Constants ---
+# --- Casual Gamer Hub v5.5 Topology & Theme Constants ---
 TOPOLOGY_VERSION = 7
 GUILD_HUB_NAME = "Genesis Gamer Hub"
 BOT_HUB_NICK = "Genesis Core"
@@ -369,7 +369,7 @@ def build_welcome_hub_payload(
 
     ansi_header = _ansi_block(
         [
-            f"\x1b[36m{preset['guild_name'].upper()} v5.4\x1b[0m  |  \x1b[32mSTATUS: ONLINE\x1b[0m",
+            f"\x1b[36m{preset['guild_name'].upper()} v5.5\x1b[0m  |  \x1b[32mSTATUS: ONLINE\x1b[0m",
             f"Theme : {preset['label']} ({preset['key']}) | Ephemeral-First Controls",
             "Bots  : Genesis Core (Telemetry/ADB) + Jockie Music (Audio)",
         ]
@@ -377,7 +377,7 @@ def build_welcome_hub_payload(
 
     guild_label = str(preset["guild_name"])
     embed = {
-        "title": f"{UI_ICONS['wave']} {tr(mode, f'{guild_label.upper()} v5.4', f'ยินดีต้อนรับสู่ {guild_label} v5.4')}",
+        "title": f"{UI_ICONS['wave']} {tr(mode, f'{guild_label.upper()} v5.5', f'ยินดีต้อนรับสู่ {guild_label} v5.5')}",
         "description": (
             ansi_header
             + "\n"
@@ -412,7 +412,7 @@ def build_welcome_hub_payload(
                 "inline": False,
             },
         ],
-        "footer": {"text": f"{preset['guild_name']} | v5.4 (Topology v{TOPOLOGY_VERSION}) | Theme: {preset['key']} | Lang: {mode.upper()}"},
+        "footer": {"text": f"{preset['guild_name']} | v5.5 (Topology v{TOPOLOGY_VERSION}) | Theme: {preset['key']} | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
 
@@ -482,7 +482,7 @@ def build_command_guide_payload(
         ),
         "color": 0x06B6D4,
         "fields": directory_fields[:25],
-        "footer": {"text": f"Slash Commands: {len(slash_commands)} | v5.4 (Topology v{TOPOLOGY_VERSION}) | Lang: {mode.upper()}"},
+        "footer": {"text": f"Slash Commands: {len(slash_commands)} | v5.5 (Topology v{TOPOLOGY_VERSION}) | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
 
@@ -1141,7 +1141,7 @@ def build_pc_console_payload(
                 "inline": False,
             },
         ],
-        "footer": {"text": f"{preset['guild_name']} | Ephemeral-First Console | v5.4 | Lang: {mode.upper()}"},
+        "footer": {"text": f"{preset['guild_name']} | Ephemeral-First Console | v5.5 | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
 
@@ -1297,15 +1297,20 @@ def build_server_blueprint_markdown(state: dict | None = None, slash_commands: l
     cmds = slash_commands if isinstance(slash_commands, list) else []
     ch_map = st.get("channel_ids", {}) if isinstance(st.get("channel_ids"), dict) else {}
     preset = get_theme_preset(st.get("theme"))
-    qh_state = "ON (23:00-07:00)" if bool(st.get("quiet_hours_enabled", False)) else "OFF"
+    qh_start_raw = st.get("quiet_hours_start", 23)
+    qh_end_raw = st.get("quiet_hours_end", 7)
+    qh_start = int(qh_start_raw if qh_start_raw is not None else 23) % 24
+    qh_end = int(qh_end_raw if qh_end_raw is not None else 7) % 24
+    qh_window = f"{qh_start:02d}:00-{qh_end:02d}:00"
+    qh_state = f"ON ({qh_window})" if bool(st.get("quiet_hours_enabled", False)) else f"OFF ({qh_window})"
 
     lines: list[str] = [
-        f"# {preset['guild_name']} - Portfolio Blueprint (v5.4 / Topology v{TOPOLOGY_VERSION})",
+        f"# {preset['guild_name']} - Portfolio Blueprint (v5.5 / Topology v{TOPOLOGY_VERSION})",
         "",
         "Generated automatically from the active Genesis Discord architecture.",
         "",
         "## 1. Architecture Summary",
-        "- Edition: Portfolio Sellable 100/100 Edition (v5.4)",
+        "- Edition: Portfolio Sellable 100/100 Edition (v5.5)",
         f"- Topology Version: `{TOPOLOGY_VERSION}`",
         f"- Active Theme Preset: `{preset['key']}` ({preset['label']})",
         f"- Available Theme Presets: {', '.join(f'`{k}`' for k in THEME_PRESETS)}",

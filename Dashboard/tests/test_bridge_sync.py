@@ -419,6 +419,31 @@ class TestSptsAuditAndDiscordLayout(unittest.IsolatedAsyncioTestCase):
             resp_fail = await routes.api_spts_audit_sync(_JsonReq("127.0.0.1"))
         self.assertEqual(resp_fail.status_code, 502)
 
+    async def test_boot_time_commit_mismatch_triggers_bridge_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            diff_file = Path(td) / "LATEST_DIFF.txt"
+            diff_file.write_text(
+                "Sync timestamp: 2026-12-30 10:00:00 +07:00\nProject: General\\Genesis\nBranchCommit: main@abc1234\n",
+                encoding="utf-8",
+            )
+            with patch.object(bridge_sync, "_get_local_git_short_head", return_value="def5678"), patch.object(
+                bridge_sync, "trigger_bridge_sync_now", new_callable=AsyncMock, return_value={"ok": True}
+            ) as mock_sync:
+                did_sync = await bridge_sync.sync_genesis_bridge_if_commit_mismatched(
+                    repo_path=Path(td), diff_path=diff_file
+                )
+            self.assertTrue(did_sync)
+            mock_sync.assert_awaited_once_with(project="Genesis", force=True)
+
+            with patch.object(bridge_sync, "_get_local_git_short_head", return_value="abc1234"), patch.object(
+                bridge_sync, "trigger_bridge_sync_now", new_callable=AsyncMock, return_value={"ok": True}
+            ) as mock_skip:
+                did_skip = await bridge_sync.sync_genesis_bridge_if_commit_mismatched(
+                    repo_path=Path(td), diff_path=diff_file
+                )
+            self.assertFalse(did_skip)
+            mock_skip.assert_not_awaited()
+
 
 if __name__ == "__main__":
     unittest.main()
