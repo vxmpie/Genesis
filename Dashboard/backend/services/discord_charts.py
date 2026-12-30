@@ -306,8 +306,13 @@ def _extract_entry_stat(entry: dict, stat: str) -> float | None:
         candidates = (nested_stats, entry)
     for src in candidates:
         for key in (stat, stat_l, stat_u):
-            if key in src and src[key] is not None:
-                return _safe_float(src[key], 0.0)
+            if key in src and src[key] is not None and not isinstance(src[key], bool):
+                try:
+                    num = float(src[key])  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(num):
+                    return num
     return None
 
 
@@ -412,7 +417,7 @@ def resolve_spts_growth_stat(
     candidates: list[str] = []
     if act in VALID_GROWTH_STATS and act != "tp":
         candidates.append(act)
-    for fallback in ("bt", "pp", "fs", "tokens", "tp"):
+    for fallback in ("bt", "pp", "fs", "tokens", "shards", "tp"):
         if fallback not in candidates:
             candidates.append(fallback)
 
@@ -464,20 +469,22 @@ def render_spts_growth_chart_png(
     c.draw_rect_border(pad, pad, width - pad * 2, height - pad * 2, COLOR_BORDER)
     c.fill_rect(pad, pad, width - pad * 2, 4, COLOR_GOLD)
 
-    start_val = values[0]
-    latest_val = values[-1]
+    start_val = _safe_float(values[0], 0.0)
+    latest_val = _safe_float(values[-1], 0.0)
     delta_abs = latest_val - start_val
     delta_pct = ((delta_abs / start_val) * 100.0) if start_val > 0 else 0.0
+    if not math.isfinite(delta_pct):
+        delta_pct = 0.0
     trend_color = COLOR_EMERALD if delta_abs >= 0 else COLOR_RED
     sign = "+" if delta_abs >= 0 else ""
 
     c.draw_text(34, 34, f"{title[:28]} ({stat_key.upper()})", COLOR_TEXT, scale=2)
     c.draw_text(width - 210, 36, f"DELTA: {sign}{delta_pct:.1f}%", trend_color, scale=2)
 
-    v_min = min(values)
-    v_max = max(values)
+    v_min = _safe_float(min(values), 0.0)
+    v_max = _safe_float(max(values), 0.0)
     v_span = v_max - v_min
-    if v_span <= 0:
+    if not math.isfinite(v_span) or v_span <= 0:
         v_min = max(0.0, v_min * 0.9)
         v_max = v_max * 1.1 if v_max > 0 else 1.0
         v_span = max(1e-9, v_max - v_min)

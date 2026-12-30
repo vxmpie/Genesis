@@ -1438,5 +1438,298 @@ class TestDiscordV53Phase3(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Iceberg", st_new["seen_zones_by_stat"]["BT"])
 
 
+# --- Phase 2 (v5.4) Interactive Telemetry & Fleet Control Tests ---
+class TestDiscordV54InteractiveFleetAndControls(unittest.IsolatedAsyncioTestCase):
+    def test_growth_chart_all_stats_and_edge_cases(self) -> None:
+        entries = [
+            {"epoch": 1_800_000_000, "bt": 1e12, "fs": 2e12, "pp": 3e12, "tp": 4e12, "tokens": 0, "shards": 15},
+            {"epoch": 1_800_003_600, "bt": 1.5e12, "fs": 2.4e12, "pp": 3.2e12, "tp": 5e12, "tokens": 2500, "shards": 95},
+            {"epoch": 1_800_007_200, "bt": 2.2e12, "fs": 3.0e12, "pp": 3.2e12, "tp": 6e12, "tokens": 5000, "shards": 95},
+        ]
+        for stat in ("bt", "fs", "pp", "tp", "tokens", "shards"):
+            resolved = discord_charts.resolve_spts_growth_stat(entries, stat)
+            self.assertEqual(resolved, stat)
+            png = discord_charts.render_spts_growth_chart_png(entries, stat=stat, title=f"TEST {stat.upper()}")
+            self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"), f"Invalid PNG for stat={stat}")
+            self.assertIn(b"IHDR", png)
+            self.assertIn(b"IEND", png)
+
+        # Nested stats + flat zeros + bad string/nan should never raise or emit NaN
+        tricky_entries = [
+            {"stats": {"tokens": 0, "shards": 0}},
+            {"stats": {"tokens": "not_a_num", "shards": float("nan")}},
+            {"stats": {"tokens": 0, "shards": 0}},
+        ]
+        for stat in ("tokens", "shards"):
+            png = discord_charts.render_spts_growth_chart_png(tricky_entries, stat=stat)
+            self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_filter_growth_entries_by_hours_windows(self) -> None:
+        now_ts = 1_800_000_000.0
+        entries = [
+            {"epoch": now_ts - 200 * 3600, "tp": 1},
+            {"epoch": now_ts - 100 * 3600, "tp": 2},
+            {"epoch": now_ts - 12 * 3600, "tp": 3},
+            {"epoch": now_ts - 2 * 3600, "tp": 4},
+            {"epoch": now_ts - 1 * 3600, "tp": 5},
+        ]
+        w6 = discord_roblox.filter_growth_entries_by_hours(entries, 6, now_ts=now_ts)
+        self.assertEqual([e["tp"] for e in w6], [4, 5])
+
+        w24 = discord_roblox.filter_growth_entries_by_hours(entries, 24, now_ts=now_ts)
+        self.assertEqual([e["tp"] for e in w24], [3, 4, 5])
+
+        w168 = discord_roblox.filter_growth_entries_by_hours(entries, 168, now_ts=now_ts)
+        self.assertEqual([e["tp"] for e in w168], [2, 3, 4, 5])
+
+        # Gracefully returns all entries when history spans less than requested or has <2 matches
+        short_entries = [
+            {"epoch": now_ts - 10 * 3600, "tp": 10},
+            {"epoch": now_ts - 9 * 3600, "tp": 20},
+        ]
+        self.assertEqual(len(discord_roblox.filter_growth_entries_by_hours(short_entries, 6, now_ts=now_ts)), 2)
+        self.assertEqual(len(discord_roblox.filter_growth_entries_by_hours(short_entries, 168, now_ts=now_ts)), 2)
+
+        no_epoch = [{"tp": 1}, {"tp": 2}]
+        self.assertEqual(discord_roblox.filter_growth_entries_by_hours(no_epoch, 24, now_ts=now_ts), no_epoch)
+
+    def test_build_spts_chart_components_active_styles_and_limits(self) -> None:
+        rows = discord_templates.build_spts_chart_components("shards", 168, lang="dual")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(rows[0]["components"]), 5)
+        self.assertEqual(len(rows[1]["components"]), 4)
+        for row in rows:
+            self.assertLessEqual(len(row["components"]), 5)
+            for btn in row["components"]:
+                self.assertEqual(btn["type"], 2)
+                self.assertIn("emoji", btn)
+
+        all_btns = rows[0]["components"] + rows[1]["components"]
+        by_id = {b["custom_id"]: b for b in all_btns}
+        self.assertEqual(by_id["cmd:spts_chart:shards:168"]["style"], 1)
+        self.assertEqual(by_id["cmd:spts_chart:bt:168"]["style"], 2)
+        self.assertEqual(by_id["cmd:spts_chart:fs:168"]["style"], 2)
+        self.assertEqual(by_id["cmd:spts_chart:pp:168"]["style"], 2)
+        self.assertEqual(by_id["cmd:spts_chart:tp:168"]["style"], 2)
+        self.assertEqual(by_id["cmd:spts_chart:tokens:168"]["style"], 2)
+        self.assertEqual(by_id["cmd:spts_chart:shards:6"]["style"], 2)
+        self.assertEqual(by_id["cmd:spts_chart:shards:24"]["style"], 2)
+
+        rows_fs = discord_templates.build_spts_chart_components("fs", 6)
+        by_id_fs = {b["custom_id"]: b for r in rows_fs for b in r["components"]}
+        self.assertEqual(by_id_fs["cmd:spts_chart:fs:6"]["style"], 1)
+        self.assertEqual(by_id_fs["cmd:spts_chart:fs:24"]["style"], 2)
+        self.assertEqual(by_id_fs["cmd:spts_chart:tokens:6"]["style"], 2)
+
+    def test_milestones_extraction_calendar_and_fleet_switcher_row4(self) -> None:
+        diag = {
+            "version": "v8.8.0",
+            "rankName": "Titan",
+            "activeMode": "Train FS",
+            "stats": {"TP": 1e20, "FS": 1e19, "BT": 5e19, "PP": 4e19, "Tokens": 1000, "Shards": 50},
+            "rates": {"FS": 3.6e18},
+            "trainingEta": {
+                "stat": "FS",
+                "questLabel": "FS Daily #2",
+                "etaSec": 900,
+                "current": 1000,
+                "nextJumpLabel": "Crystal Fist",
+                "nextJumpReq": 4600,
+                "ratePerSec": 10,
+            },
+            "tokenRoi": {"stat": "FS", "nextMult": 262144, "tokensEtaSec": 1800},
+            "nextRank": {"nickname": "Overlord", "aliveCurMin": 60, "aliveReqMin": 120, "aliveRemMin": 60, "alivePct": 50.0},
+            "timeCoinOffers": {"coins": 600, "x2Owned": False, "x2Shortfall": 199, "coinsPerHour": 100},
+        }
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
+            discord_roblox, "_ensure_adb_connected"
+        ), patch.object(discord_roblox, "read_adb_json_file", return_value=diag):
+            sp = discord_roblox.get_live_spts_snapshot()
+
+        ms = sp["milestones"]
+        self.assertEqual(ms["quest_label"], "FS Daily #2")
+        self.assertEqual(ms["quest_eta_sec"], 900.0)
+        self.assertEqual(ms["next_jump_label"], "Crystal Fist")
+        self.assertAlmostEqual(ms["next_jump_eta_sec"], 360.0)
+        self.assertTrue(ms["token_roi_label"].startswith("FS x"))
+        self.assertEqual(ms["token_roi_eta_sec"], 1800.0)
+        self.assertEqual(ms["next_rank_label"], "Overlord")
+        self.assertEqual(ms["next_rank_eta_sec"], 3600.0)
+        self.assertAlmostEqual(ms["x2_tc_eta_sec"], (199 / 100) * 3600.0)
+
+        # BT fallback via btLadder.nextBreakpoint when nextJumpReq is absent
+        bt_diag = {
+            "version": "v8.8.0",
+            "activeMode": "Train BT",
+            "stats": {"BT": 1000},
+            "rates": {"BT": 3600},
+            "trainingEta": {"stat": "BT", "ratePerSec": 2.0},
+            "btLadder": {"nextBreakpoint": {"label": "Acid Bath", "req": 1200, "progressPct": 50.0}},
+        }
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
+            discord_roblox, "_ensure_adb_connected"
+        ), patch.object(discord_roblox, "read_adb_json_file", return_value=bt_diag):
+            sp_bt = discord_roblox.get_live_spts_snapshot()
+        self.assertEqual(sp_bt["milestones"]["next_jump_label"], "Acid Bath")
+        self.assertAlmostEqual(sp_bt["milestones"]["next_jump_eta_sec"], 100.0)
+
+        # Render board with Milestone Calendar + 12 MuMu devices (capped to Auto + 10)
+        devices = [
+            {"index": i, "username": f"Acct{i}", "presence_status": "InGame", "active_game": "SPTS"}
+            for i in range(1, 13)
+        ]
+        now_ts = 1_800_000_000.0
+        payload = discord_templates.build_spts_board_payload(
+            sp, lang="dual", mumu_devices=devices, selected_instance=2, now_ts=now_ts
+        )
+        cal_field = next(f for f in payload["embeds"][0]["fields"] if "Milestone Calendar" in f["name"])
+        self.assertLessEqual(len(cal_field["value"]), 1024)
+        self.assertIn(f"<t:{int(now_ts + 360)}:R>", cal_field["value"])
+        self.assertIn(f"<t:{int(now_ts + 900)}:R>", cal_field["value"])
+        self.assertIn(f"<t:{int(now_ts + 1800)}:R>", cal_field["value"])
+        self.assertIn(f"<t:{int(now_ts + 3600)}:R>", cal_field["value"])
+        self.assertIn("x2 Skill Speed (TC)", cal_field["value"])
+        self.assertEqual(len(cal_field["value"].splitlines()), 5)
+
+        rows = payload["components"]
+        self.assertLessEqual(len(rows), 5)
+        self.assertEqual(len(rows), 4)
+        for row in rows:
+            btn_count = sum(1 for c in row["components"] if c.get("type") == 2)
+            self.assertLessEqual(btn_count, 5)
+
+        inst_sel = rows[3]["components"][0]
+        self.assertEqual(inst_sel["custom_id"], "sel:spts_instance")
+        self.assertEqual(len(inst_sel["options"]), 11)
+        self.assertEqual(inst_sel["options"][0]["value"], "auto")
+        self.assertFalse(inst_sel["options"][0]["default"])
+        slot2 = next(o for o in inst_sel["options"] if o["value"] == "2")
+        self.assertTrue(slot2["default"])
+        self.assertIn("Slot #2", slot2["label"])
+        self.assertIn("Acct2", slot2["label"])
+        for opt in inst_sel["options"]:
+            self.assertIn("emoji", opt)
+
+    def test_hud_presets_all_four_slots(self) -> None:
+        self.assertEqual(discord_templates.HUD_PRESETS, ("default", "grinder", "host_ops", "minimal"))
+        metrics = {"cpu": {"total_percent": 31}, "ram": {"used_gb": 16, "total_gb": 32}, "network": {"roblox_ping_ms": 55}}
+        mumu = {"count": 2}
+        spts = {"online": True, "rank": "Overlord", "spts_hud_rate_str": "FS 10T/h"}
+        key = {"tracked": True, "state": "armed", "short_text": "8h 10m"}
+
+        out_def = discord_templates.format_v5_hud_channel_names(metrics, mumu, spts, key, hud_preset="default")
+        self.assertEqual(len(out_def), 4)
+        self.assertIn("PC:", out_def[0])
+        self.assertIn("MuMu:", out_def[1])
+        self.assertIn("SPTS:", out_def[2])
+        self.assertIn("Key:", out_def[3])
+
+        out_grind = discord_templates.format_v5_hud_channel_names(metrics, mumu, spts, key, hud_preset="grinder")
+        self.assertEqual(len(out_grind), 4)
+        self.assertIn("SPTS:", out_grind[0])
+        self.assertIn("Rank:", out_grind[1])
+        self.assertIn("Key:", out_grind[2])
+        self.assertIn("PC:", out_grind[3])
+
+        out_ops = discord_templates.format_v5_hud_channel_names(metrics, mumu, spts, key, hud_preset="host_ops")
+        self.assertEqual(len(out_ops), 4)
+        self.assertIn("PC:", out_ops[0])
+        self.assertIn("Ping:", out_ops[1])
+        self.assertIn("MuMu:", out_ops[2])
+        self.assertIn("Key:", out_ops[3])
+
+        out_min = discord_templates.format_v5_hud_channel_names(metrics, mumu, spts, key, hud_preset="minimal")
+        self.assertEqual(len(out_min), 4)
+        self.assertIn("PC:", out_min[0])
+        self.assertIn("SPTS:", out_min[1])
+        self.assertIn("Key:", out_min[2])
+        self.assertIn("Status:", out_min[3])
+
+    async def test_quiet_hours_hud_preset_fleet_switcher_and_chart_in_place(self) -> None:
+        state: dict = {"guild_id": "g1", "quiet_hours_enabled": False, "quiet_hours_start": 23, "quiet_hours_end": 7}
+        api_calls: list[tuple[str, str, dict | None, bytes | None]] = []
+
+        async def fake_api(method: str, path: str, _token=None, payload=None, raw_body=None, **_kw):
+            api_calls.append((method, path, payload, raw_body))
+            return 200, {"id": "ok"}, ""
+
+        svc = discord_bot.DiscordBotService(config_provider=lambda: {"alerts": {"discord_bot_token": "FAKE_TOK"}})
+
+        with patch.object(discord_bot, "load_station_state", side_effect=lambda: state), patch.object(
+            discord_bot, "save_station_state", side_effect=lambda s: state.update(s)
+        ), patch.object(discord_bot, "_discord_api", side_effect=fake_api), patch.object(
+            discord_bot, "refresh_pc_console", new_callable=AsyncMock
+        ) as mock_ref_pc, patch.object(
+            discord_bot.discord_bot_service, "update_hud_once", new_callable=AsyncMock
+        ) as mock_hud_once, patch.object(
+            discord_bot, "check_mumu_health", return_value={"count": 2, "devices": [{"index": 2, "username": "Alt2"}]}
+        ), patch.object(
+            discord_bot, "get_live_spts_snapshot", return_value={"online": True, "active_stat": "TP", "milestones": {}}
+        ) as mock_spts, patch.object(
+            discord_bot, "get_spts_growth_history_adb", return_value=[{"epoch": 1_800_000_000, "shards": 10}, {"epoch": 1_800_003_600, "shards": 50}]
+        ) as mock_hist:
+            p_ok, _ = await discord_bot._execute_command_action("quiet-hours", {"enabled": True, "start": 22, "end": 6})
+            await asyncio.sleep(0)
+            self.assertTrue(state["quiet_hours_enabled"])
+            self.assertEqual(state["quiet_hours_start"], 22)
+            self.assertEqual(state["quiet_hours_end"], 6)
+            self.assertIn("22:00 - 06:00", p_ok["embeds"][0]["description"])
+            mock_ref_pc.assert_awaited()
+
+            p_bad, _ = await discord_bot._execute_command_action("quiet-hours", {"start": 25})
+            self.assertIn("Invalid", p_bad["embeds"][0]["title"])
+            self.assertEqual(state["quiet_hours_start"], 22)
+
+            p_bad_bool, _ = await discord_bot._execute_command_action("quiet-hours", {"end": True})
+            self.assertIn("Invalid", p_bad_bool["embeds"][0]["title"])
+            self.assertEqual(state["quiet_hours_end"], 6)
+
+            p_hud, _ = await discord_bot._execute_command_action("hud-preset", {"preset": "grinder"})
+            await asyncio.sleep(0)
+            self.assertEqual(state["hud_preset"], "grinder")
+            self.assertIn("grinder", p_hud["embeds"][0]["title"])
+            mock_hud_once.assert_awaited_once()
+
+            p_hud_bad, _ = await discord_bot._execute_command_action("hud-preset", {"preset": "bogus"})
+            self.assertIn("Invalid", p_hud_bad["embeds"][0]["title"])
+            self.assertEqual(state["hud_preset"], "grinder")
+
+            await svc._handle_interaction(
+                {
+                    "id": "sel_i", "token": "sel_t", "application_id": "a1", "type": 3, "channel_id": "c3",
+                    "data": {"component_type": 3, "custom_id": "sel:spts_instance", "values": ["2"]},
+                },
+                "FAKE_TOK",
+            )
+            self.assertEqual(state["selected_spts_instance"], 2)
+            mock_spts.assert_called_with(2)
+            self.assertEqual(api_calls[-2][2], {"type": 6})
+            self.assertIn("/messages/@original", api_calls[-1][1])
+
+            await svc._handle_interaction(
+                {
+                    "id": "ch_i", "token": "ch_t", "application_id": "a1", "type": 3, "channel_id": "c3",
+                    "data": {"component_type": 2, "custom_id": "cmd:spts_chart:shards:168"},
+                },
+                "FAKE_TOK",
+            )
+            mock_hist.assert_called_with(2)
+            self.assertEqual(api_calls[-2][2], {"type": 6})
+            self.assertIsNotNone(api_calls[-1][3])
+            self.assertIn(b"spts_growth_shards_168h_", api_calls[-1][3])
+
+    def test_zero_duplicate_top_level_defs_in_discord_modules(self) -> None:
+        import ast
+
+        for mod in (discord_bot, discord_roblox, discord_templates, discord_charts):
+            src_path = Path(mod.__file__)
+            tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
+            top_defs = [
+                node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            ]
+            dups = sorted({name for name in top_defs if top_defs.count(name) > 1})
+            self.assertEqual(dups, [], f"Duplicate top-level defs in {src_path.name}: {dups}")
+
+
 if __name__ == "__main__":
     unittest.main()

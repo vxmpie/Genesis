@@ -255,6 +255,174 @@ def _safe_int(val: object, default: int = 0) -> int:
         return default
 
 
+def _optional_positive_float(val: object) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num <= 0:
+        return None
+    return num
+
+
+VALID_GROWTH_HOURS: tuple[int, ...] = (6, 24, 168)
+
+
+def filter_growth_entries_by_hours(
+    entries: list[dict],
+    hours: int,
+    now_ts: float | None = None,
+) -> list[dict]:
+    clean = [e for e in (entries or []) if isinstance(e, dict)]
+    if not clean:
+        return []
+    try:
+        req_hours = int(hours)
+    except (TypeError, ValueError):
+        req_hours = 24
+    if req_hours not in VALID_GROWTH_HOURS:
+        req_hours = 24
+    now = float(now_ts if now_ts is not None else time.time())
+    cutoff = now - (req_hours * 3600.0)
+    recent: list[dict] = []
+    has_epoch = False
+    for entry in clean:
+        raw_epoch = entry.get("epoch")
+        if raw_epoch is None or isinstance(raw_epoch, bool):
+            continue
+        try:
+            ep = float(raw_epoch)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(ep):
+            continue
+        has_epoch = True
+        if cutoff <= ep <= (now + 300.0):
+            recent.append(entry)
+    if not has_epoch:
+        return clean
+    if len(recent) >= 2:
+        return recent
+    return clean
+
+
+def _extract_milestones(
+    eta: dict,
+    bt_ladder: dict,
+    token_roi: dict,
+    next_rank: dict,
+    stats: dict,
+    bt_raw: object,
+    active_stat: str,
+    active_quest: str,
+    x2_owned: bool,
+    x2_shortfall: int,
+    time_coin_offers: dict,
+    tc_dict: dict,
+    rates: dict,
+) -> dict:
+    quest_eta_sec = _optional_positive_float(eta.get("etaSec"))
+    quest_label = str(eta.get("questLabel") or "").strip()[:64] or (
+        active_quest if active_quest and active_quest != "None" else None
+    )
+
+    eta_stat_u = str(eta.get("stat") or "").strip().upper()
+    eta_rate_sec = _safe_float(eta.get("ratePerSec"), 0.0)
+    nj_label = str(eta.get("nextJumpLabel") or "").strip()
+    nj_req = _safe_float(eta.get("nextJumpReq"), 0.0)
+    nj_cur = _safe_float(eta.get("current"), 0.0)
+    next_jump_label: str | None = nj_label[:48] if nj_label else None
+    next_jump_eta_sec: float | None = None
+
+    if (
+        nj_req > nj_cur
+        and eta_rate_sec > 0
+        and math.isfinite(nj_req)
+        and math.isfinite(nj_cur)
+        and math.isfinite(eta_rate_sec)
+    ):
+        cand = (nj_req - nj_cur) / eta_rate_sec
+        if math.isfinite(cand) and cand > 0:
+            next_jump_eta_sec = cand
+            if not next_jump_label:
+                next_jump_label = f"{eta_stat_u or active_stat} Jump"[:48]
+    elif eta_stat_u == "BT" or active_stat == "BT":
+        bp = _as_dict(bt_ladder.get("nextBreakpoint"))
+        bp_req = _safe_float(bp.get("req"), 0.0)
+        bp_cur = _safe_float(bp.get("current"), 0.0)
+        if bp_cur <= 0:
+            stat_bt = stats.get("BT") if "BT" in stats else stats.get("bt")
+            bp_cur = _safe_float(stat_bt, nj_cur)
+        bp_rate = eta_rate_sec if eta_rate_sec > 0 else (_safe_float(bt_raw, 0.0) / 3600.0)
+        if (
+            bp_req > bp_cur
+            and bp_rate > 0
+            and math.isfinite(bp_req)
+            and math.isfinite(bp_cur)
+            and math.isfinite(bp_rate)
+        ):
+            cand = (bp_req - bp_cur) / bp_rate
+            if math.isfinite(cand) and cand > 0:
+                next_jump_eta_sec = cand
+                bp_label = str(bp.get("label") or "BT Breakpoint").strip()[:48]
+                next_jump_label = bp_label
+
+    token_roi_eta_sec = _optional_positive_float(token_roi.get("tokensEtaSec"))
+    tr_label_raw = str(token_roi.get("label") or "").strip()
+    tr_stat = str(token_roi.get("stat") or token_roi.get("bestStat") or "").strip().upper()
+    tr_mult = token_roi.get("nextMult")
+    if tr_mult is None:
+        tr_mult = token_roi.get("mult")
+    if tr_mult is None:
+        tr_mult = token_roi.get("jumpMult")
+    token_roi_label: str | None = None
+    if tr_label_raw:
+        token_roi_label = tr_label_raw[:48]
+    elif tr_stat and tr_mult is not None:
+        token_roi_label = f"{tr_stat} x{format_short_num(tr_mult)}"[:48]
+    elif tr_stat:
+        token_roi_label = tr_stat[:48]
+    elif token_roi_eta_sec is not None:
+        token_roi_label = "Token ROI Upgrade"
+
+    nr_nick = str(next_rank.get("nickname") or "").strip()[:40]
+    nr_rem_min = _safe_float(next_rank.get("alive_rem_min"), 0.0)
+    next_rank_label: str | None = nr_nick or None
+    next_rank_eta_sec: float | None = (
+        (nr_rem_min * 60.0) if (math.isfinite(nr_rem_min) and nr_rem_min > 0) else None
+    )
+
+    x2_tc_eta_sec: float | None = None
+    if not x2_owned and x2_shortfall > 0:
+        cph_raw: object = None
+        if "coinsPerHour" in time_coin_offers:
+            cph_raw = time_coin_offers.get("coinsPerHour")
+        elif "coinsPerHour" in tc_dict:
+            cph_raw = tc_dict.get("coinsPerHour")
+        elif "TimeCoins" in rates:
+            cph_raw = rates.get("TimeCoins")
+        if cph_raw is not None and not isinstance(cph_raw, bool):
+            cph = _safe_float(cph_raw, 0.0)
+            if math.isfinite(cph):
+                cand = (x2_shortfall / max(1.0, cph)) * 3600.0
+                if math.isfinite(cand) and cand > 0:
+                    x2_tc_eta_sec = cand
+
+    return {
+        "quest_label": quest_label,
+        "quest_eta_sec": quest_eta_sec,
+        "next_jump_label": next_jump_label,
+        "next_jump_eta_sec": next_jump_eta_sec,
+        "token_roi_label": token_roi_label,
+        "token_roi_eta_sec": token_roi_eta_sec,
+        "next_rank_label": next_rank_label,
+        "next_rank_eta_sec": next_rank_eta_sec,
+        "x2_tc_eta_sec": x2_tc_eta_sec,
+    }
+
+
 def _as_dict(val: object) -> dict:
     return val if isinstance(val, dict) else {}
 
@@ -500,6 +668,7 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "rep_tier": 0,
             "rep_bonus_pct": 0,
             "last_death_report": {},
+            "milestones": {},
             "updated_at": "",
         }
 
@@ -561,6 +730,7 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "rep_tier": 0,
             "rep_bonus_pct": 0,
             "last_death_report": {},
+            "milestones": {},
             "updated_at": "",
         }
 
@@ -796,6 +966,22 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
     rep_tier = _safe_int(rep_bonus.get("tier"), 0)
     rep_bonus_pct = _safe_int(rep_bonus.get("bonusPct"), 0)
     last_death_report = _as_dict(diag.get("lastDeathReport"))
+    token_roi = _as_dict(diag.get("tokenRoi"))
+    milestones = _extract_milestones(
+        eta=eta,
+        bt_ladder=bt_ladder,
+        token_roi=token_roi,
+        next_rank=next_rank,
+        stats=stats,
+        bt_raw=bt_raw,
+        active_stat=active_stat,
+        active_quest=active_quest,
+        x2_owned=x2_owned,
+        x2_shortfall=x2_shortfall,
+        time_coin_offers=time_coin_offers,
+        tc_dict=tc_dict,
+        rates=rates,
+    )
 
     return {
         "online": True,
@@ -849,6 +1035,7 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         "rep_tier": rep_tier,
         "rep_bonus_pct": rep_bonus_pct,
         "last_death_report": last_death_report,
+        "milestones": milestones,
         "updated_at": str(diag.get("timestamp") or "")[:32],
     }
 

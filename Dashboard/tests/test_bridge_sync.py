@@ -189,7 +189,7 @@ class TestSptsAuditAndDiscordLayout(unittest.IsolatedAsyncioTestCase):
         board = discord_templates.build_spts_board_payload({"online": True}, "dual")
         rows = board["components"]
         self.assertLessEqual(len(rows), 5)
-        self.assertEqual(len(rows), 3)
+        self.assertEqual(len(rows), 4)
         self.assertEqual(len(rows[0]["components"]), 5)
         for row in rows:
             self.assertLessEqual(len(row["components"]), 5)
@@ -199,6 +199,7 @@ class TestSptsAuditAndDiscordLayout(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(comp["emoji"].get("name"))
         row3_ids = [c.get("custom_id") for c in rows[2]["components"]]
         self.assertEqual(row3_ids, ["cmd:spts_audit_sync", "cmd:bridge_sync"])
+        self.assertEqual(rows[3]["components"][0].get("custom_id"), "sel:spts_instance")
 
     async def test_discord_bot_handles_audit_and_bridge_sync(self) -> None:
         mock_audit = {

@@ -34,6 +34,7 @@ from backend.services.discord_notifier import (
 )
 from backend.services.discord_roblox import (
     capture_roblox_screenshot_png,
+    filter_growth_entries_by_hours,
     get_live_delta_key_snapshot,
     get_live_spts_snapshot,
     get_live_warnetopia_snapshot,
@@ -55,6 +56,7 @@ from backend.services.discord_templates import (
     CHANNEL_NAMES,
     CHANNEL_TOPICS,
     GUILD_HUB_NAME,
+    HUD_PRESETS,
     HUD_V5_PREFIXES,
     ROLE_DEFINITIONS,
     SELF_ROLE_KEYS,
@@ -69,6 +71,7 @@ from backend.services.discord_templates import (
     build_roblox_alerts_header_payload,
     build_server_blueprint_markdown,
     build_spts_board_payload,
+    build_spts_chart_components,
     build_vault_header_payload,
     build_warnetopia_board_payload,
     build_welcome_hub_payload,
@@ -128,7 +131,7 @@ _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STATION_STATE_PATH = DISCORD_DATA_DIR / "station.json"
 COMMANDS_REGISTRY_PATH = DISCORD_DATA_DIR / "commands.json"
 NOTES_PATH = DISCORD_DATA_DIR / "notes.json"
-USER_AGENT = "Genesis-Gamer-Hub/5.3"
+USER_AGENT = "Genesis-Gamer-Hub/5.4"
 
 HUD_CHANNEL_PREFIXES = HUD_V5_PREFIXES
 EPHEMERAL_FLAG = 64
@@ -430,9 +433,63 @@ SLASH_COMMANDS: list[dict] = [
     {
         "_group_en": "Hub & Customization",
         "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
-        "_desc_th": "ซิงค์โครงสร้างเซิร์ฟเวอร์ v5.3 พร้อมเลือกธีมได้",
+        "_desc_th": "ตั้งเวลาโหมดเงียบ (Quiet Hours) เปิด-ปิด และช่วงชั่วโมง",
+        "name": "quiet-hours",
+        "description": "Configure Quiet Hours schedule (enabled, start 0-23, end 0-23)",
+        "type": 1,
+        "options": [
+            {
+                "name": "enabled",
+                "description": "Enable or disable Quiet Hours",
+                "type": 5,
+                "required": False,
+            },
+            {
+                "name": "start",
+                "description": "Start hour (0-23)",
+                "type": 4,
+                "required": False,
+                "min_value": 0,
+                "max_value": 23,
+            },
+            {
+                "name": "end",
+                "description": "End hour (0-23)",
+                "type": 4,
+                "required": False,
+                "min_value": 0,
+                "max_value": 23,
+            },
+        ],
+    },
+    {
+        "_group_en": "Hub & Customization",
+        "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
+        "_desc_th": "เลือกรูปแบบช่องเสียง LIVE STATUS (Voice HUD Preset)",
+        "name": "hud-preset",
+        "description": "Select the 4-slot Voice HUD layout preset",
+        "type": 1,
+        "options": [
+            {
+                "name": "preset",
+                "description": "Voice HUD layout preset",
+                "type": 3,
+                "required": True,
+                "choices": [
+                    {"name": "Default (PC / MuMu / SPTS / Key)", "value": "default"},
+                    {"name": "Grinder (SPTS / Rank / Key / PC)", "value": "grinder"},
+                    {"name": "Host Ops (PC / Ping / MuMu / Key)", "value": "host_ops"},
+                    {"name": "Minimal (PC / SPTS / Key / Status)", "value": "minimal"},
+                ],
+            }
+        ],
+    },
+    {
+        "_group_en": "Hub & Customization",
+        "_group_th": "ตั้งค่าฮับและคำสั่งส่วนตัว",
+        "_desc_th": "ซิงค์โครงสร้างเซิร์ฟเวอร์ v5.4 พร้อมเลือกธีมได้",
         "name": "setup-server",
-        "description": "Run or re-sync the Genesis Hub v5.3 server layout with optional theme",
+        "description": "Run or re-sync the Genesis Hub v5.4 server layout with optional theme",
         "type": 1,
         "options": [
             {
@@ -752,17 +809,30 @@ def _format_uptime(seconds: int) -> str:
     return f"{minutes}m"
 
 
+def _get_selected_spts_instance(state: dict | None = None) -> int | None:
+    st = state if isinstance(state, dict) else load_station_state()
+    raw = st.get("selected_spts_instance")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = int(raw)
+        return val if 1 <= val <= 10 else None
+    except (TypeError, ValueError):
+        return None
+
+
 def format_hud_channel_names(
     metrics: dict | None = None,
     mumu_health: dict | None = None,
     spts_snap: dict | None = None,
     key_snap: dict | None = None,
+    hud_preset: str = "default",
 ) -> list[str]:
     m = metrics if metrics is not None else get_system_metrics()
     mh = mumu_health if mumu_health is not None else check_mumu_health()
     sp = spts_snap if spts_snap is not None else get_live_spts_snapshot()
     ks = key_snap if key_snap is not None else sp.get("delta_key") if isinstance(sp, dict) else get_live_delta_key_snapshot()
-    return format_v5_hud_channel_names(m, mh, sp, ks)
+    return format_v5_hud_channel_names(m, mh, sp, ks, hud_preset=hud_preset)
 
 
 def capture_mumu_screenshot_png(instance_idx: int = 1) -> tuple[bytes | None, str]:
@@ -819,6 +889,8 @@ def build_deck_payload(lang: str | None = None) -> dict:
         lang=mode,
         theme=state.get("theme"),
         quiet_hours_enabled=bool(state.get("quiet_hours_enabled", False)),
+        quiet_hours_start=int(state.get("quiet_hours_start", 23)),
+        quiet_hours_end=int(state.get("quiet_hours_end", 7)),
     )
 
 
@@ -1273,13 +1345,27 @@ async def refresh_command_guide(bot_token: str | None = None) -> dict:
 refresh_command_wall = refresh_command_guide
 
 
-async def refresh_spts_board(bot_token: str | None = None, snap: dict | None = None) -> dict:
-    resolved_snap = snap if isinstance(snap, dict) else await asyncio.to_thread(get_live_spts_snapshot)
+async def refresh_spts_board(
+    bot_token: str | None = None,
+    snap: dict | None = None,
+    mumu_devices: list[dict] | None = None,
+    selected_instance: int | None = None,
+) -> dict:
+    state = load_station_state()
+    sel_inst = selected_instance if selected_instance is not None else _get_selected_spts_instance(state)
+    resolved_snap = snap if isinstance(snap, dict) else await asyncio.to_thread(get_live_spts_snapshot, sel_inst)
+    if mumu_devices is None:
+        mh = await asyncio.to_thread(check_mumu_health)
+        devices = mh.get("devices", []) if isinstance(mh, dict) else []
+    else:
+        devices = mumu_devices
     return await _refresh_named_board(
         "spts_live",
         "",
         "",
-        lambda lang: build_spts_board_payload(resolved_snap, lang=lang),
+        lambda lang: build_spts_board_payload(
+            resolved_snap, lang=lang, mumu_devices=devices, selected_instance=sel_inst
+        ),
         bot_token=bot_token,
     )
 
@@ -1847,7 +1933,7 @@ async def provision_guild_station(
 
     add_event(
         "system",
-        f"Genesis Hub v5.3 (topology v{TOPOLOGY_VERSION}, theme={theme_key}) provisioned in guild {guild_id} ({len(api_commands)} commands, {len(warnings)} warnings)",
+        f"Genesis Hub v5.4 (topology v{TOPOLOGY_VERSION}, theme={theme_key}) provisioned in guild {guild_id} ({len(api_commands)} commands, {len(warnings)} warnings)",
     )
     return {
         "ok": True,
@@ -1991,7 +2077,7 @@ async def build_server_doctor_payload(bot_token: str | None = None, lang: str | 
                 "inline": False,
             },
         ],
-        "footer": {"text": f"{preset['guild_name']} | /server-doctor | v5.3"},
+        "footer": {"text": f"{preset['guild_name']} | /server-doctor | v5.4"},
         "timestamp": _utc_iso_now(),
     }
     components = [
@@ -2137,7 +2223,11 @@ async def _render_board_for_key(board_key: str, lang: str) -> dict:
     if board_key in ("wall", "command_guide"):
         return await asyncio.to_thread(build_command_wall_payload, lang)
     if board_key == "spts":
-        return await asyncio.to_thread(lambda: build_spts_board_payload(get_live_spts_snapshot(), lang=lang))
+        sel_inst = _get_selected_spts_instance()
+        mh = await asyncio.to_thread(check_mumu_health)
+        devices = mh.get("devices", []) if isinstance(mh, dict) else []
+        snap = await asyncio.to_thread(get_live_spts_snapshot, sel_inst)
+        return await asyncio.to_thread(build_spts_board_payload, snap, lang, devices, sel_inst)
     if board_key == "warnetopia":
         return await asyncio.to_thread(lambda: build_warnetopia_board_payload(get_live_warnetopia_snapshot(), lang=lang))
     if board_key == "key":
@@ -2184,25 +2274,7 @@ def _parse_spts_remote_selection(raw_value: str) -> tuple[str, dict]:
 
 
 def _filter_growth_entries_24h(entries: list[dict], now_ts: float | None = None) -> list[dict]:
-    clean = [e for e in (entries or []) if isinstance(e, dict)]
-    if not clean:
-        return []
-    now = float(now_ts if now_ts is not None else time.time())
-    cutoff = now - 86400.0
-    recent: list[dict] = []
-    for entry in clean:
-        raw_epoch = entry.get("epoch")
-        if raw_epoch is None or isinstance(raw_epoch, bool):
-            continue
-        try:
-            ep = float(raw_epoch)
-        except (TypeError, ValueError):
-            continue
-        if cutoff <= ep <= (now + 300.0):
-            recent.append(entry)
-    if len(recent) >= 2:
-        return recent
-    return clean[-48:]
+    return filter_growth_entries_by_hours(entries, 24, now_ts=now_ts)
 
 
 async def _execute_command_action(
@@ -2224,7 +2296,7 @@ async def _execute_command_action(
         return {
             "embeds": [
                 {
-                    "title": f"{UI_ICONS['green']} {tr(lang, 'Genesis Hub v5.3 Synced', 'ซิงค์โครงสร้าง v5.3 เรียบร้อย')}" if ok else f"{UI_ICONS['warn']} Server Setup Failed",
+                    "title": f"{UI_ICONS['green']} {tr(lang, 'Genesis Hub v5.4 Synced', 'ซิงค์โครงสร้าง v5.4 เรียบร้อย')}" if ok else f"{UI_ICONS['warn']} Server Setup Failed",
                     "description": (
                         f"Theme: `{res.get('theme', 'casual_gamer')}` | Categories: `6` | Commands: `{len(res.get('commands_registered', []))}` | Topology: `v{res.get('topology_version', TOPOLOGY_VERSION)}`{warn_suffix}"
                         if ok
@@ -2261,27 +2333,48 @@ async def _execute_command_action(
             "attachments": [{"id": 0, "filename": fname}],
         }, [("files[0]", fname, md_bytes, "text/markdown; charset=utf-8")]
 
-    if action == "spts_chart":
-        raw_entries = await asyncio.to_thread(get_spts_growth_history_adb)
-        entries = _filter_growth_entries_24h(raw_entries)
-        snap = await asyncio.to_thread(get_live_spts_snapshot)
+    if action == "spts_chart" or action.startswith("spts_chart:"):
+        req_stat = str(opts.get("stat") or "auto").strip().lower() or "auto"
+        try:
+            req_hours = int(opts.get("hours")) if opts.get("hours") is not None else 24  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            req_hours = 24
+        if action.startswith("spts_chart:"):
+            parts = action.split(":")
+            if len(parts) >= 2 and parts[1].strip():
+                req_stat = parts[1].strip().lower()
+            if len(parts) >= 3 and parts[2].strip():
+                try:
+                    req_hours = int(parts[2].strip())
+                except ValueError:
+                    req_hours = 24
+        if req_hours not in (6, 24, 168):
+            req_hours = 24
+
+        sel_inst = int(opts["instance"]) if opts.get("instance") is not None else _get_selected_spts_instance()
+        raw_entries = await asyncio.to_thread(get_spts_growth_history_adb, sel_inst)
+        entries = filter_growth_entries_by_hours(raw_entries, req_hours)
+        snap = await asyncio.to_thread(get_live_spts_snapshot, sel_inst)
         active_stat = snap.get("active_stat") if isinstance(snap, dict) and snap.get("online") else None
-        resolved_stat = resolve_spts_growth_stat(entries, "auto", active_stat)
+        resolved_stat = resolve_spts_growth_stat(entries, req_stat, active_stat)
+        win_label = "7D" if req_hours == 168 else f"{req_hours}H"
         png_bytes = await asyncio.to_thread(
-            render_spts_growth_chart_png, entries, "auto", "SPTS GROWTH (24H)", active_stat
+            render_spts_growth_chart_png, entries, resolved_stat, f"SPTS GROWTH ({win_label})", active_stat
         )
-        fname = f"spts_growth_{resolved_stat}_{int(time.time())}.png"
+        fname = f"spts_growth_{resolved_stat}_{req_hours}h_{int(time.time())}.png"
+        components = build_spts_chart_components(resolved_stat, req_hours, lang=lang)
         return {
             "embeds": [
                 {
-                    "title": f"{UI_ICONS['chart']} {tr(lang, f'SPTS 24h Growth Chart ({resolved_stat.upper()})', f'กราฟการเติบโต SPTS 24 ชม. ({resolved_stat.upper()})')}",
-                    "description": f"Stat: `{resolved_stat.upper()}` | Samples loaded: `{len(entries)}`",
+                    "title": f"{UI_ICONS['chart']} {tr(lang, f'SPTS {win_label} Growth Chart ({resolved_stat.upper()})', f'กราฟการเติบโต SPTS {win_label} ({resolved_stat.upper()})')}",
+                    "description": f"Stat: `{resolved_stat.upper()}` | Window: `{win_label}` | Samples loaded: `{len(entries)}`",
                     "color": 0xF5B82E,
                     "image": {"url": f"attachment://{fname}"},
                     "timestamp": _utc_iso_now(),
                 }
             ],
             "attachments": [{"id": 0, "filename": fname}],
+            "components": components,
         }, [("files[0]", fname, png_bytes, "image/png")]
 
     if action == "pc_chart":
@@ -2425,6 +2518,149 @@ async def _execute_command_action(
             ]
         }, None
 
+    if action in ("quiet-hours", "quiet_hours"):
+        state = load_station_state()
+        cur_enabled = bool(state.get("quiet_hours_enabled", False))
+        cur_start = int(state.get("quiet_hours_start", 23))
+        cur_end = int(state.get("quiet_hours_end", 7))
+
+        new_enabled = cur_enabled if opts.get("enabled") is None else bool(opts.get("enabled"))
+        new_start = cur_start
+        new_end = cur_end
+
+        if opts.get("start") is not None:
+            raw_s = opts.get("start")
+            if isinstance(raw_s, bool):
+                return {
+                    "embeds": [
+                        {
+                            "title": f"{UI_ICONS['warn']} Invalid Quiet Hours",
+                            "description": "`start` must be an integer hour between 0 and 23.",
+                            "color": 0xF59E0B,
+                            "timestamp": _utc_iso_now(),
+                        }
+                    ]
+                }, None
+            try:
+                parsed_s = int(raw_s)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                return {
+                    "embeds": [
+                        {
+                            "title": f"{UI_ICONS['warn']} Invalid Quiet Hours",
+                            "description": "`start` must be an integer hour between 0 and 23.",
+                            "color": 0xF59E0B,
+                            "timestamp": _utc_iso_now(),
+                        }
+                    ]
+                }, None
+            if not (0 <= parsed_s <= 23):
+                return {
+                    "embeds": [
+                        {
+                            "title": f"{UI_ICONS['warn']} Invalid Quiet Hours",
+                            "description": "`start` must be between `0` and `23`.",
+                            "color": 0xF59E0B,
+                            "timestamp": _utc_iso_now(),
+                        }
+                    ]
+                }, None
+            new_start = parsed_s
+
+        if opts.get("end") is not None:
+            raw_e = opts.get("end")
+            if isinstance(raw_e, bool):
+                return {
+                    "embeds": [
+                        {
+                            "title": f"{UI_ICONS['warn']} Invalid Quiet Hours",
+                            "description": "`end` must be an integer hour between 0 and 23.",
+                            "color": 0xF59E0B,
+                            "timestamp": _utc_iso_now(),
+                        }
+                    ]
+                }, None
+            try:
+                parsed_e = int(raw_e)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                return {
+                    "embeds": [
+                        {
+                            "title": f"{UI_ICONS['warn']} Invalid Quiet Hours",
+                            "description": "`end` must be an integer hour between 0 and 23.",
+                            "color": 0xF59E0B,
+                            "timestamp": _utc_iso_now(),
+                        }
+                    ]
+                }, None
+            if not (0 <= parsed_e <= 23):
+                return {
+                    "embeds": [
+                        {
+                            "title": f"{UI_ICONS['warn']} Invalid Quiet Hours",
+                            "description": "`end` must be between `0` and `23`.",
+                            "color": 0xF59E0B,
+                            "timestamp": _utc_iso_now(),
+                        }
+                    ]
+                }, None
+            new_end = parsed_e
+
+        state["quiet_hours_enabled"] = new_enabled
+        state["quiet_hours_start"] = new_start
+        state["quiet_hours_end"] = new_end
+        save_station_state(state)
+        asyncio.create_task(refresh_pc_console())
+        lbl = "ON" if new_enabled else "OFF"
+        return {
+            "embeds": [
+                {
+                    "title": f"{UI_ICONS['sleep']} Quiet Hours Updated: {lbl}",
+                    "description": (
+                        f"Window: `{new_start:02d}:00 - {new_end:02d}:00`\n"
+                        "Non-critical role pings are suppressed during Quiet Hours. Critical alerts ALWAYS ping."
+                    ),
+                    "color": 0x8B5CF6 if new_enabled else 0x64748B,
+                    "timestamp": _utc_iso_now(),
+                }
+            ]
+        }, None
+
+    if action in ("hud-preset", "hud_preset"):
+        chosen_preset = str(opts.get("preset") or "").strip().lower()
+        if chosen_preset not in HUD_PRESETS:
+            return {
+                "embeds": [
+                    {
+                        "title": f"{UI_ICONS['warn']} Invalid HUD Preset",
+                        "description": f"Valid presets: {', '.join(f'`{p}`' for p in HUD_PRESETS)}.",
+                        "color": 0xF59E0B,
+                        "timestamp": _utc_iso_now(),
+                    }
+                ]
+            }, None
+        state = load_station_state()
+        state["hud_preset"] = chosen_preset
+        save_station_state(state)
+        asyncio.create_task(discord_bot_service.update_hud_once())
+        asyncio.create_task(refresh_pc_console())
+        layout_desc = {
+            "default": "PC / MuMu / SPTS / Key",
+            "grinder": "SPTS / Rank / Key / PC",
+            "host_ops": "PC / Ping / MuMu / Key",
+            "minimal": "PC / SPTS / Key / Status",
+        }.get(chosen_preset, chosen_preset)
+        return {
+            "embeds": [
+                {
+                    "title": f"{UI_ICONS['stats']} Voice HUD Preset: `{chosen_preset}`",
+                    "description": f"4-Slot Layout: `{layout_desc}`\nUpdating Voice HUD counters now.",
+                    "color": 0x06B6D4,
+                    "timestamp": _utc_iso_now(),
+                }
+            ]
+        }, None
+
     if action == "toggle_quiet_hours":
         state = load_station_state()
         next_qh = not bool(state.get("quiet_hours_enabled", False))
@@ -2449,7 +2685,8 @@ async def _execute_command_action(
         }, None
 
     if action == "spts_audit_sync":
-        res = await run_spts_audit_and_sync(include_dumps=False, wait_ack_sec=25.0)
+        sel_inst = int(opts["instance"]) if opts.get("instance") is not None else _get_selected_spts_instance()
+        res = await run_spts_audit_and_sync(include_dumps=False, instance_idx=sel_inst, wait_ack_sec=25.0)
         asyncio.create_task(refresh_spts_board())
         ok = bool(res.get("ok"))
         audit_passed = bool(res.get("audit_passed", ok))
@@ -2518,7 +2755,11 @@ async def _execute_command_action(
     if action == "spts_remote":
         raw_val = str(opts.get("value") or "")
         r_action, r_args = _parse_spts_remote_selection(raw_val)
-        res = await asyncio.to_thread(send_spts_remote_command_adb, r_action, r_args)
+        sel_inst = int(opts["instance"]) if opts.get("instance") is not None else _get_selected_spts_instance()
+        if sel_inst is not None:
+            res = await asyncio.to_thread(send_spts_remote_command_adb, r_action, r_args, sel_inst)
+        else:
+            res = await asyncio.to_thread(send_spts_remote_command_adb, r_action, r_args)
         asyncio.create_task(refresh_spts_board())
         ok = bool(res.get("ok"))
         acked = bool(res.get("acked"))
@@ -2580,9 +2821,11 @@ async def _execute_command_action(
         return await asyncio.to_thread(build_vault_header_payload, lang), None
 
     if action == "spts" or action == "spts_refresh":
-        inst = int(opts["instance"]) if opts.get("instance") is not None else None
+        inst = int(opts["instance"]) if opts.get("instance") is not None else _get_selected_spts_instance()
         snap = await asyncio.to_thread(get_live_spts_snapshot, inst)
-        return await asyncio.to_thread(build_spts_board_payload, snap, lang), None
+        mh = await asyncio.to_thread(check_mumu_health)
+        devices = mh.get("devices", []) if isinstance(mh, dict) else []
+        return await asyncio.to_thread(build_spts_board_payload, snap, lang, devices, inst), None
 
     if action == "spts_audit":
         snap = await asyncio.to_thread(get_live_spts_snapshot)
@@ -3888,6 +4131,28 @@ class DiscordBotService:
                     ephemeral = True
                     ack_type = 5
 
+                elif custom_id == "sel:spts_instance":
+                    raw_choice = values[0] if values else "auto"
+                    chosen_inst: int | None = None
+                    if raw_choice != "auto":
+                        try:
+                            parsed = int(raw_choice)
+                            if 1 <= parsed <= 10:
+                                chosen_inst = parsed
+                        except (TypeError, ValueError):
+                            chosen_inst = None
+                    state["selected_spts_instance"] = chosen_inst
+                    save_station_state(state)
+                    await _discord_api("POST", f"/interactions/{int_id}/{int_token}/callback", None, payload={"type": 6})
+                    mh = await asyncio.to_thread(check_mumu_health)
+                    devices = mh.get("devices", []) if isinstance(mh, dict) else []
+                    snap = await asyncio.to_thread(get_live_spts_snapshot, chosen_inst)
+                    board_payload = await asyncio.to_thread(
+                        build_spts_board_payload, snap, lang, devices, chosen_inst
+                    )
+                    await _discord_api("PATCH", f"/webhooks/{app_id}/{int_token}/messages/@original", None, payload=board_payload)
+                    return
+
                 elif custom_id == "sel:tech_tab":
                     chosen_tab = values[0] if values else "ai"
                     state["tech_ai_tab"] = chosen_tab
@@ -3911,7 +4176,7 @@ class DiscordBotService:
                     "key_refresh",
                     "vault_refresh",
                 }
-                if action in inline_refresh_actions or action.startswith("lang_cycle:"):
+                if action in inline_refresh_actions or action.startswith("lang_cycle:") or action.startswith("spts_chart:"):
                     ack_type = 6
                     ephemeral = False
                 elif action in VALID_FEED_CATEGORIES:
@@ -3987,7 +4252,7 @@ class DiscordBotService:
                     },
                     "presence": {
                         "status": "online",
-                        "activities": [{"name": "Genesis Hub v5.3", "type": 3}],
+                        "activities": [{"name": "Genesis Hub v5.4", "type": 3}],
                     },
                 },
             }
@@ -4109,14 +4374,17 @@ class DiscordBotService:
         if not isinstance(hud_ids, list) or not hud_ids:
             return False
 
+        sel_inst = _get_selected_spts_instance(state)
+        hud_preset = str(state.get("hud_preset", "default") or "default")
         metrics = await asyncio.to_thread(get_system_metrics)
         mumu_health = await asyncio.to_thread(check_mumu_health)
-        spts_snap = await asyncio.to_thread(get_live_spts_snapshot)
+        spts_snap = await asyncio.to_thread(get_live_spts_snapshot, sel_inst)
         names = format_hud_channel_names(
             metrics=metrics,
             mumu_health=mumu_health,
             spts_snap=spts_snap,
             key_snap=spts_snap.get("delta_key"),
+            hud_preset=hud_preset,
         )
         last_names = state.get("hud_last_names", [])
         updated_any = False
@@ -4155,9 +4423,13 @@ class DiscordBotService:
                 await asyncio.sleep(120)
 
     async def _roblox_boards_once(self, token: str) -> None:
-        spts_snap = await asyncio.to_thread(get_live_spts_snapshot)
+        state = load_station_state()
+        sel_inst = _get_selected_spts_instance(state)
+        spts_snap = await asyncio.to_thread(get_live_spts_snapshot, sel_inst)
         key_snap = spts_snap.get("delta_key") if isinstance(spts_snap, dict) else None
-        await refresh_spts_board(token, snap=spts_snap)
+        mh = await asyncio.to_thread(check_mumu_health)
+        devices = mh.get("devices", []) if isinstance(mh, dict) else []
+        await refresh_spts_board(token, snap=spts_snap, mumu_devices=devices, selected_instance=sel_inst)
         await refresh_warnetopia_board(token)
         await refresh_delta_key_hub(token, snap=key_snap)
         await check_and_dispatch_spts_milestones(token, spts_snap=spts_snap)
@@ -4230,9 +4502,10 @@ class DiscordBotService:
                     token = self._get_bot_token()
                     roblox_alerts_cid = _get_channel_id(state, "roblox_alerts")
                     if token and roblox_alerts_cid and state.get("last_midnight_recap_date") != today_str:
-                        raw_entries = await asyncio.to_thread(get_spts_growth_history_adb)
+                        sel_inst = _get_selected_spts_instance(state)
+                        raw_entries = await asyncio.to_thread(get_spts_growth_history_adb, sel_inst)
                         entries = _filter_growth_entries_24h(raw_entries)
-                        snap = await asyncio.to_thread(get_live_spts_snapshot)
+                        snap = await asyncio.to_thread(get_live_spts_snapshot, sel_inst)
                         active_stat = snap.get("active_stat") if isinstance(snap, dict) and snap.get("online") else None
                         resolved_stat = resolve_spts_growth_stat(entries, "auto", active_stat)
                         png_bytes = await asyncio.to_thread(

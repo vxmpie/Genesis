@@ -1,5 +1,6 @@
 import math
 import socket
+import time
 from datetime import datetime, timezone
 
 from backend.services.discord_roblox import build_ansi_bar, format_pct, format_remaining_short
@@ -72,10 +73,11 @@ UI_ICONS: dict[str, str] = {
 _DOT_SEP = "\u30fb"
 _MID_DOT = "\u00b7"
 
-# --- Casual Gamer Hub v5.3 Topology & Theme Constants ---
+# --- Casual Gamer Hub v5.4 Topology & Theme Constants ---
 TOPOLOGY_VERSION = 7
 GUILD_HUB_NAME = "Genesis Gamer Hub"
 BOT_HUB_NICK = "Genesis Core"
+HUD_PRESETS: tuple[str, ...] = ("default", "grinder", "host_ops", "minimal")
 
 
 def normalize_discord_channel_name(name: str, ch_type: int = 0) -> str:
@@ -279,11 +281,15 @@ def format_v5_hud_channel_names(
     mumu_health: dict | None = None,
     spts_snap: dict | None = None,
     key_snap: dict | None = None,
+    hud_preset: str = "default",
 ) -> list[str]:
     m = metrics if isinstance(metrics, dict) else {}
     mh = mumu_health if isinstance(mumu_health, dict) else {}
     sp = spts_snap if isinstance(spts_snap, dict) else {}
     ks = key_snap if isinstance(key_snap, dict) else {}
+    preset = str(hud_preset or "default").strip().lower()
+    if preset not in HUD_PRESETS:
+        preset = "default"
 
     cpu_pct = round(float(m.get("cpu", {}).get("total_percent", 0.0)))
     ram = m.get("ram", {})
@@ -298,8 +304,11 @@ def format_v5_hud_channel_names(
         if not hud_rate:
             hud_rate = f"{sp.get('fs_hr', '0')}/h"
         spts_str = f"{UI_ICONS['swords']} SPTS: {hud_rate}"
+        rank_name = str(sp.get("rank") or "Unknown").strip()[:40]
+        rank_str = f"{UI_ICONS['crown']} Rank: {rank_name}"
     else:
         spts_str = f"{UI_ICONS['swords']} SPTS: OFFLINE"
+        rank_str = f"{UI_ICONS['crown']} Rank: OFFLINE"
 
     if ks.get("tracked"):
         state = str(ks.get("state", "armed")).upper()
@@ -310,12 +319,27 @@ def format_v5_hud_channel_names(
     else:
         key_str = f"{UI_ICONS['white']} Key: Untracked"
 
-    return [
-        f"{UI_ICONS['pc']} PC: {cpu_pct}% {_MID_DOT} {ram_used:.0f}/{ram_total:.0f}G"[:100],
-        f"{UI_ICONS['phone']} MuMu: {mumu_count} ON {_MID_DOT} {ping_ms}ms"[:100],
-        spts_str[:100],
-        key_str[:100],
-    ]
+    pc_str = f"{UI_ICONS['pc']} PC: {cpu_pct}% {_MID_DOT} {ram_used:.0f}/{ram_total:.0f}G"
+    mumu_str = f"{UI_ICONS['phone']} MuMu: {mumu_count} ON {_MID_DOT} {ping_ms}ms"
+    mumu_only_str = f"{UI_ICONS['phone']} MuMu: {mumu_count} ON"
+    ping_str = f"{UI_ICONS['globe']} Ping: {ping_ms}ms"
+    if sp.get("online"):
+        status_str = f"{UI_ICONS['green']} Status: GRIND"
+    elif mumu_count > 0:
+        status_str = f"{UI_ICONS['yellow']} Status: MUMU"
+    else:
+        status_str = f"{UI_ICONS['white']} Status: IDLE"
+
+    if preset == "grinder":
+        slots = [spts_str, rank_str, key_str, pc_str]
+    elif preset == "host_ops":
+        slots = [pc_str, ping_str, mumu_only_str, key_str]
+    elif preset == "minimal":
+        slots = [pc_str, spts_str, key_str, status_str]
+    else:
+        slots = [pc_str, mumu_str, spts_str, key_str]
+
+    return [slot[:100] for slot in slots]
 
 
 # --- [01] START HERE ---
@@ -345,7 +369,7 @@ def build_welcome_hub_payload(
 
     ansi_header = _ansi_block(
         [
-            f"\x1b[36m{preset['guild_name'].upper()} v5.3\x1b[0m  |  \x1b[32mSTATUS: ONLINE\x1b[0m",
+            f"\x1b[36m{preset['guild_name'].upper()} v5.4\x1b[0m  |  \x1b[32mSTATUS: ONLINE\x1b[0m",
             f"Theme : {preset['label']} ({preset['key']}) | Ephemeral-First Controls",
             "Bots  : Genesis Core (Telemetry/ADB) + Jockie Music (Audio)",
         ]
@@ -353,7 +377,7 @@ def build_welcome_hub_payload(
 
     guild_label = str(preset["guild_name"])
     embed = {
-        "title": f"{UI_ICONS['wave']} {tr(mode, f'{guild_label.upper()} v5.3', f'ยินดีต้อนรับสู่ {guild_label} v5.3')}",
+        "title": f"{UI_ICONS['wave']} {tr(mode, f'{guild_label.upper()} v5.4', f'ยินดีต้อนรับสู่ {guild_label} v5.4')}",
         "description": (
             ansi_header
             + "\n"
@@ -388,7 +412,7 @@ def build_welcome_hub_payload(
                 "inline": False,
             },
         ],
-        "footer": {"text": f"{preset['guild_name']} | v5.3 (Topology v{TOPOLOGY_VERSION}) | Theme: {preset['key']} | Lang: {mode.upper()}"},
+        "footer": {"text": f"{preset['guild_name']} | v5.4 (Topology v{TOPOLOGY_VERSION}) | Theme: {preset['key']} | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
 
@@ -458,7 +482,7 @@ def build_command_guide_payload(
         ),
         "color": 0x06B6D4,
         "fields": directory_fields[:25],
-        "footer": {"text": f"Slash Commands: {len(slash_commands)} | v5.3 (Topology v{TOPOLOGY_VERSION}) | Lang: {mode.upper()}"},
+        "footer": {"text": f"Slash Commands: {len(slash_commands)} | v5.4 (Topology v{TOPOLOGY_VERSION}) | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
 
@@ -524,7 +548,156 @@ def build_command_guide_payload(
 
 
 # --- [02] ROBLOX ARCADE ---
-def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> dict:
+def build_spts_chart_components(
+    active_stat: str,
+    active_hours: int,
+    lang: str = "dual",
+) -> list[dict]:
+    _ = normalize_lang(lang)
+    valid_stats = ("bt", "fs", "pp", "tp", "tokens", "shards")
+    stat = str(active_stat or "tp").strip().lower()
+    if stat not in valid_stats:
+        stat = "tp"
+    try:
+        hours = int(active_hours)
+    except (TypeError, ValueError):
+        hours = 24
+    if hours not in (6, 24, 168):
+        hours = 24
+
+    def _stat_btn(key: str, label: str, icon: str) -> dict:
+        return {
+            "type": 2,
+            "style": 1 if stat == key else 2,
+            "label": label,
+            "custom_id": f"cmd:spts_chart:{key}:{hours}",
+            "emoji": _emoji(icon),
+        }
+
+    def _tf_btn(h_val: int, label: str) -> dict:
+        return {
+            "type": 2,
+            "style": 1 if hours == h_val else 2,
+            "label": label,
+            "custom_id": f"cmd:spts_chart:{stat}:{h_val}",
+            "emoji": _emoji("clock"),
+        }
+
+    row1 = [
+        _stat_btn("bt", "BT", "shield"),
+        _stat_btn("fs", "FS", "swords"),
+        _stat_btn("pp", "PP", "start"),
+        _stat_btn("tp", "TP", "crown"),
+        _stat_btn("tokens", "Tokens", "star"),
+    ]
+    row2 = [
+        _stat_btn("shards", "Shards", "fire"),
+        _tf_btn(6, "6h"),
+        _tf_btn(24, "24h"),
+        _tf_btn(168, "7d"),
+    ]
+    return [
+        {"type": 1, "components": row1},
+        {"type": 1, "components": row2},
+    ]
+
+
+def _build_milestone_calendar_lines(milestones: dict, now_ts: float) -> list[str]:
+    if not isinstance(milestones, dict) or not milestones:
+        return []
+    candidates: list[tuple[float, str]] = []
+
+    def _add(label: object, eta_raw: object) -> None:
+        if eta_raw is None or isinstance(eta_raw, bool):
+            return
+        try:
+            eta_sec = float(eta_raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(eta_sec) or eta_sec <= 0:
+            return
+        lbl = str(label or "").strip()[:44]
+        if not lbl:
+            return
+        epoch = int(now_ts + eta_sec)
+        candidates.append((eta_sec, f"- `{lbl}`: <t:{epoch}:R>"))
+
+    _add(milestones.get("quest_label") or "Quest", milestones.get("quest_eta_sec"))
+    _add(milestones.get("next_jump_label") or "Next Jump", milestones.get("next_jump_eta_sec"))
+    _add(milestones.get("token_roi_label") or "Token ROI", milestones.get("token_roi_eta_sec"))
+    _add(milestones.get("next_rank_label") or "Next Rank", milestones.get("next_rank_eta_sec"))
+    _add("x2 Skill Speed (TC)", milestones.get("x2_tc_eta_sec"))
+
+    candidates.sort(key=lambda pair: pair[0])
+    return [line for _, line in candidates[:5]]
+
+
+def _build_spts_instance_options(
+    mumu_devices: list[dict] | None,
+    selected_instance: int | None,
+) -> list[dict]:
+    opts: list[dict] = [
+        {
+            "label": "Auto (First Online)",
+            "value": "auto",
+            "description": "Automatically track the first active MuMu instance",
+            "default": selected_instance is None,
+            "emoji": _emoji("bolt"),
+        }
+    ]
+    seen: set[int] = set()
+    for dev in (mumu_devices or [])[:10]:
+        if not isinstance(dev, dict):
+            continue
+        raw_idx = dev.get("index") or dev.get("instance_index")
+        if raw_idx is None or isinstance(raw_idx, bool):
+            continue
+        try:
+            idx = int(raw_idx)
+        except (TypeError, ValueError):
+            continue
+        if idx < 1 or idx > 10 or idx in seen:
+            continue
+        seen.add(idx)
+        username = str(dev.get("username") or "").strip()
+        presence = str(dev.get("presence_status") or "Online").strip()
+        label_parts = [f"Slot #{idx}"]
+        if username:
+            label_parts.append(username)
+        else:
+            label_parts.append(presence)
+        label = " - ".join(label_parts)[:100]
+        game = str(dev.get("active_game") or dev.get("target_game") or "").strip()
+        desc = f"{presence}" + (f" | {game}" if game else "")
+        opts.append(
+            {
+                "label": label,
+                "value": str(idx),
+                "description": desc[:100],
+                "default": selected_instance == idx,
+                "emoji": _emoji("phone"),
+            }
+        )
+    if selected_instance is not None and 1 <= selected_instance <= 10 and selected_instance not in seen and len(opts) < 11:
+        opts.append(
+            {
+                "label": f"Slot #{selected_instance} (Offline)",
+                "value": str(selected_instance),
+                "description": "Saved target slot (currently offline)",
+                "default": True,
+                "emoji": _emoji("phone"),
+            }
+        )
+    return opts
+
+
+def build_spts_board_payload(
+    snap: dict | None,
+    lang: str | None = "dual",
+    mumu_devices: list[dict] | None = None,
+    selected_instance: int | None = None,
+    now_ts: float | None = None,
+) -> dict:
     mode = normalize_lang(lang)
     s = snap if isinstance(snap, dict) else {}
     online = bool(s.get("online"))
@@ -613,33 +786,44 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
         badges_lines.append(f"Hero Opp: `{hero_badge}`")
     badges_lines.append(f"Delta Key: {key_line}")
 
-    embed = {
-        "title": f"{UI_ICONS['swords']} {tr(mode, 'SPTS LIVE FLIGHT DECK', 'ข้อมูลสด SPTS จาก MuMu ADB')}",
-        "description": f"**{status_pill}** | {UI_ICONS['crown']} `{s.get('rank', 'Offline')}` | {stealth_badge}\n" + _ansi_block(flight_lines),
-        "color": color,
-        "fields": [
+    milestones = s.get("milestones") if isinstance(s.get("milestones"), dict) else {}
+    cal_now = float(now_ts if now_ts is not None else time.time())
+    cal_lines = _build_milestone_calendar_lines(milestones, cal_now)
+
+    fields = [
+        {
+            "name": tr(mode, "Core Stats", "สเตตัสหลัก"),
+            "value": (
+                f"TP: `{s.get('tp', '0')}` | FS: `{s.get('fs', '0')}` | BT: `{s.get('bt', '0')}`\n"
+                f"PP: `{s.get('pp', '0')}` | Tokens: `{s.get('tokens', '0')}` | Shards: `{s.get('shards', '0')}`"
+            ),
+            "inline": True,
+        },
+        {
+            "name": tr(mode, "Live Rates (/hr)", "เรทฟาร์มสด (/ชม.)"),
+            "value": (
+                f"Active ({s.get('active_stat', 'FS')}): `{s.get('active_rate_hr', s.get('fs_hr', '0'))}/h`\n"
+                f"Kills/hr : `{s.get('kills_hr', '0')}`\n"
+                f"Shards/hr: `{s.get('shards_hr', '0')}`"
+            ),
+            "inline": True,
+        },
+        {
+            "name": tr(mode, "Quest & Breakpoint", "เควสต์และเป้าหมายถัดไป"),
+            "value": "\n".join(quest_bp_lines)[:1020],
+            "inline": False,
+        },
+    ]
+    if cal_lines:
+        fields.append(
             {
-                "name": tr(mode, "Core Stats", "สเตตัสหลัก"),
-                "value": (
-                    f"TP: `{s.get('tp', '0')}` | FS: `{s.get('fs', '0')}` | BT: `{s.get('bt', '0')}`\n"
-                    f"PP: `{s.get('pp', '0')}` | Tokens: `{s.get('tokens', '0')}` | Shards: `{s.get('shards', '0')}`"
-                ),
-                "inline": True,
-            },
-            {
-                "name": tr(mode, "Live Rates (/hr)", "เรทฟาร์มสด (/ชม.)"),
-                "value": (
-                    f"Active ({s.get('active_stat', 'FS')}): `{s.get('active_rate_hr', s.get('fs_hr', '0'))}/h`\n"
-                    f"Kills/hr : `{s.get('kills_hr', '0')}`\n"
-                    f"Shards/hr: `{s.get('shards_hr', '0')}`"
-                ),
-                "inline": True,
-            },
-            {
-                "name": tr(mode, "Quest & Breakpoint", "เควสต์และเป้าหมายถัดไป"),
-                "value": "\n".join(quest_bp_lines)[:1020],
+                "name": tr(mode, "Milestone Calendar", "ปฏิทินเป้าหมาย"),
+                "value": "\n".join(cal_lines)[:1020],
                 "inline": False,
-            },
+            }
+        )
+    fields.extend(
+        [
             {
                 "name": tr(mode, "Top Blitz Yields", "จุดฟาร์มคุ้มสุด"),
                 "value": yields_text[:1020],
@@ -650,9 +834,17 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
                 "value": "\n".join(badges_lines)[:1020],
                 "inline": True,
             },
-        ],
+        ]
+    )
+
+    slot_tag = f"Slot #{selected_instance}" if selected_instance is not None else "Auto"
+    embed = {
+        "title": f"{UI_ICONS['swords']} {tr(mode, 'SPTS LIVE FLIGHT DECK', 'ข้อมูลสด SPTS จาก MuMu ADB')}",
+        "description": f"**{status_pill}** | {UI_ICONS['crown']} `{s.get('rank', 'Offline')}` | {stealth_badge}\n" + _ansi_block(flight_lines),
+        "color": color,
+        "fields": fields,
         "footer": {
-            "text": f"Serial: {s.get('serial') or 'none'} | Updated: {s.get('updated_at') or 'waiting'} | Lang: {mode.upper()}"
+            "text": f"Slot: {slot_tag} | Serial: {s.get('serial') or 'none'} | Updated: {s.get('updated_at') or 'waiting'} | Lang: {mode.upper()}"
         },
         "timestamp": _utc_iso_now(),
     }
@@ -698,6 +890,19 @@ def build_spts_board_payload(snap: dict | None, lang: str | None = "dual") -> di
             "components": [
                 {"type": 2, "style": 3, "label": tr(mode, "Audit & Sync", "ตรวจและซิงก์"), "custom_id": "cmd:spts_audit_sync", "emoji": _emoji("wrench")},
                 {"type": 2, "style": 2, "label": tr(mode, "Sync Bridge", "ซิงก์ Bridge"), "custom_id": "cmd:bridge_sync", "emoji": _emoji("sync")},
+            ],
+        },
+        {
+            "type": 1,
+            "components": [
+                {
+                    "type": 3,
+                    "custom_id": "sel:spts_instance",
+                    "placeholder": tr(mode, "Select MuMu instance slot...", "เลือกจอ MuMu เป้าหมาย...")[:100],
+                    "min_values": 1,
+                    "max_values": 1,
+                    "options": _build_spts_instance_options(mumu_devices, selected_instance),
+                }
             ],
         },
     ]
@@ -871,6 +1076,8 @@ def build_pc_console_payload(
     lang: str | None = "dual",
     theme: str | None = None,
     quiet_hours_enabled: bool = False,
+    quiet_hours_start: int = 23,
+    quiet_hours_end: int = 7,
 ) -> dict:
     mode = normalize_lang(lang)
     preset = get_theme_preset(theme)
@@ -909,6 +1116,7 @@ def build_pc_console_payload(
     btc_line = f"`${mk['btc_usd']:,.0f}`" if mk.get("ok") else "`Offline`"
 
     qh_label = "ON" if quiet_hours_enabled else "OFF"
+    qh_window = f"{int(quiet_hours_start) % 24:02d}:00-{int(quiet_hours_end) % 24:02d}:00"
     embed = {
         "title": f"{UI_ICONS['console']} {tr(mode, 'PC CONSOLE & OPTIMIZER', 'แผงควบคุมพีซีและบำรุงรักษา')}",
         "description": f"**{UI_ICONS['green']} ONLINE** | Auto Clean: `{'ON' if auto_on else 'OFF'}` | Quiet Hours: `{qh_label}`\n" + panel,
@@ -917,7 +1125,7 @@ def build_pc_console_payload(
             {
                 "name": tr(mode, "Quick Summary", "สรุประบบ"),
                 "value": (
-                    f"Auto Clean: `{'ON' if auto_on else 'OFF'}` (`{auto_hour:02d}:00`) | Quiet Hours (23:00-07:00): `{qh_label}`\n"
+                    f"Auto Clean: `{'ON' if auto_on else 'OFF'}` (`{auto_hour:02d}:00`) | Quiet Hours ({qh_window}): `{qh_label}`\n"
                     f"Ingress: `{tunnel_url}`\n"
                     f"Bangkok: {bkk_line} | BTC: {btc_line}"
                 ),
@@ -933,7 +1141,7 @@ def build_pc_console_payload(
                 "inline": False,
             },
         ],
-        "footer": {"text": f"{preset['guild_name']} | Ephemeral-First Console | v5.3 | Lang: {mode.upper()}"},
+        "footer": {"text": f"{preset['guild_name']} | Ephemeral-First Console | v5.4 | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
 
@@ -1092,12 +1300,12 @@ def build_server_blueprint_markdown(state: dict | None = None, slash_commands: l
     qh_state = "ON (23:00-07:00)" if bool(st.get("quiet_hours_enabled", False)) else "OFF"
 
     lines: list[str] = [
-        f"# {preset['guild_name']} - Portfolio Blueprint (v5.3 / Topology v{TOPOLOGY_VERSION})",
+        f"# {preset['guild_name']} - Portfolio Blueprint (v5.4 / Topology v{TOPOLOGY_VERSION})",
         "",
         "Generated automatically from the active Genesis Discord architecture.",
         "",
         "## 1. Architecture Summary",
-        "- Edition: Portfolio Sellable 100/100 Edition (v5.3)",
+        "- Edition: Portfolio Sellable 100/100 Edition (v5.4)",
         f"- Topology Version: `{TOPOLOGY_VERSION}`",
         f"- Active Theme Preset: `{preset['key']}` ({preset['label']})",
         f"- Available Theme Presets: {', '.join(f'`{k}`' for k in THEME_PRESETS)}",
