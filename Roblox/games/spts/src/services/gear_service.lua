@@ -707,10 +707,29 @@ local function getEquippedFunctionalAura(data, cfgItems)
     return nil
 end
 
+local function resolveSmartLoadoutContext()
+    if Config.get("rep_enabled") == true
+        or State.isCounterAttacking == true
+        or tostring(State.activeMode or "") == "Rep"
+        or tostring(State.activeMode or "") == "Counter"
+    then
+        return "PvP"
+    end
+    if State.isCombatEngaged == true or tostring(State.activeMode or "") == "Combat" then
+        return "Combat"
+    end
+    local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+    if FULL_STAT_NAMES[stat] then
+        return stat
+    end
+    return "FS"
+end
+
 local function findBestPresenceAuraForStat(statCode, items, cfgItems, dualStatCode)
-    local fullStatName = FULL_STAT_NAMES[tostring(statCode or "")]
-    local dualFullName = dualStatCode and FULL_STAT_NAMES[tostring(dualStatCode)] or nil
-    if not fullStatName or type(items) ~= "table" or type(cfgItems) ~= "table" then
+    local isPvp = (tostring(statCode or "") == "PvP")
+    local fullStatName = (not isPvp) and FULL_STAT_NAMES[tostring(statCode or "")] or nil
+    local dualFullName = (not isPvp) and dualStatCode and FULL_STAT_NAMES[tostring(dualStatCode)] or nil
+    if ((not isPvp) and (not fullStatName)) or type(items) ~= "table" or type(cfgItems) ~= "table" then
         return nil, -1, ""
     end
     local bestUid = nil
@@ -725,11 +744,23 @@ local function findBestPresenceAuraForStat(statCode, items, cfgItems, dualStatCo
             local meta = cfgItems[itemId]
             if type(meta) == "table" and meta.Type == "Aura" then
                 local st = type(meta.Stat) == "table" and meta.Stat or {}
-                local primaryBonus = tonumber(st[fullStatName]) or tonumber(st[statCode]) or 0
-                local dualBonus = (dualFullName and dualFullName ~= fullStatName)
-                    and (tonumber(st[dualFullName]) or tonumber(st[dualStatCode]) or 0)
-                    or 0
-                local score = primaryBonus + (dualBonus * 0.45)
+                local primaryBonus = 0
+                local score = 0
+                if isPvp then
+                    local dmg = tonumber(st.Damage) or 0
+                    local hp = tonumber(st.MaxHealth) or 0
+                    local fs = tonumber(st.FistStrength) or 0
+                    local pp = tonumber(st.PsychicPower) or 0
+                    local bt = tonumber(st.BodyToughness) or 0
+                    primaryBonus = math.max(dmg, hp, fs, pp)
+                    score = (dmg * 1200) + (hp * 4) + ((fs + pp) * 0.5) + (bt * 0.5)
+                else
+                    primaryBonus = tonumber(st[fullStatName]) or tonumber(st[statCode]) or 0
+                    local dualBonus = (dualFullName and dualFullName ~= fullStatName)
+                        and (tonumber(st[dualFullName]) or tonumber(st[dualStatCode]) or 0)
+                        or 0
+                    score = primaryBonus + (dualBonus * 0.45)
+                end
                 local totalBonus = (tonumber(st.FistStrength) or 0)
                     + (tonumber(st.BodyToughness) or 0)
                     + (tonumber(st.PsychicPower) or 0)
@@ -751,7 +782,8 @@ local function findBestPresenceAuraForStat(statCode, items, cfgItems, dualStatCo
 end
 
 local function equipBestPresenceForStat(statCode)
-    if not FULL_STAT_NAMES[tostring(statCode or "")] then
+    local sCode = tostring(statCode or "")
+    if sCode ~= "PvP" and not FULL_STAT_NAMES[sCode] then
         return nil
     end
     if State.getStat("PP") < 1e9 then
@@ -796,7 +828,7 @@ function GearService.getActivePresenceInfo()
     local itemCfg = Registry.getItemConfig()
     local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
     local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
-    local activeStat = State.activeTrainStat or Config.get("tr_stat") or "FS"
+    local activeStat = (resolveSmartLoadoutContext() == "PvP") and "PvP" or (State.activeTrainStat or Config.get("tr_stat") or "FS")
     local bestUid, bestPrimary = findBestPresenceAuraForStat(activeStat, items, cfgItems, State.activeTrainDualStat)
     local canWearAura = (State.getStat("PP") >= 1e9)
 
@@ -833,7 +865,14 @@ function GearService.getActivePresenceInfo()
         or (equippedAura ~= nil and tostring(equippedAura) or "None")
     local eqSt = (type(eqMeta) == "table" and type(eqMeta.Stat) == "table") and eqMeta.Stat or {}
     local fullStatName = FULL_STAT_NAMES[tostring(activeStat)]
-    local primaryBonus = fullStatName and (tonumber(eqSt[fullStatName]) or tonumber(eqSt[activeStat]) or 0) or 0
+    local primaryBonus = (activeStat == "PvP")
+        and math.max(
+            tonumber(eqSt.Damage) or 0,
+            tonumber(eqSt.MaxHealth) or 0,
+            tonumber(eqSt.FistStrength) or 0,
+            tonumber(eqSt.PsychicPower) or 0
+        )
+        or (fullStatName and (tonumber(eqSt[fullStatName]) or tonumber(eqSt[activeStat]) or 0) or 0)
     if primaryBonus == 0 and type(lastEquippedPresence) == "table"
         and tostring(lastEquippedPresence.uid) == tostring(equippedAura)
         and tostring(lastEquippedPresence.stat) == tostring(activeStat)
@@ -862,17 +901,6 @@ function GearService.getActivePresenceInfo()
 end
 
 -- --- Smart Context Gear Optimizer (v1672 verified) ---
-local function resolveSmartLoadoutContext()
-    if State.isCombatEngaged == true or tostring(State.activeMode or "") == "Combat" then
-        return "Combat"
-    end
-    local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
-    if FULL_STAT_NAMES[stat] then
-        return stat
-    end
-    return "FS"
-end
-
 local function scoreItemForContext(meta, context)
     if type(meta) ~= "table" or type(meta.Stat) ~= "table" then
         return 0
@@ -885,7 +913,9 @@ local function scoreItemForContext(meta, context)
     local pp = tonumber(st.PsychicPower) or 0
     local ms = tonumber(st.MovementSpeed) or 0
     local jf = tonumber(st.JumpForce) or 0
-    if context == "Combat" then
+    if context == "PvP" then
+        return (dmg * 1200) + (hp * 4) + ((fs + pp) * 0.5) + (bt * 0.5)
+    elseif context == "Combat" then
         return (dmg * 1000) + ((fs + pp) * 0.5) + (hp * 0.05)
     elseif context == "BT" then
         return bt + hp
@@ -900,6 +930,9 @@ local function scoreItemForContext(meta, context)
     end
     return dmg + bt + fs + pp
 end
+
+GearService.resolveSmartLoadoutContext = resolveSmartLoadoutContext
+GearService.scoreItemForContext = scoreItemForContext
 
 local function resolveDynamicSmartSlots(cfgItems)
     if type(cfgItems) ~= "table" or next(cfgItems) == nil then
@@ -1124,12 +1157,15 @@ function GearService.stepAuto()
         lastInvCount = curInvCount
     end
 
-    if Config.get("gear_auto_best_on_stat_switch") == true and State.activeTrainStat ~= nil and (not State.isDead) and (not State.isEvading) then
-        if State.activeTrainStat ~= lastSeenTrainStat then
-            lastSeenTrainStat = State.activeTrainStat
+    local desiredPresenceStat = (resolveSmartLoadoutContext() == "PvP") and "PvP" or State.activeTrainStat
+    if Config.get("gear_auto_best_on_stat_switch") == true and desiredPresenceStat ~= nil and (not State.isDead) and (not State.isEvading) then
+        if desiredPresenceStat ~= lastSeenTrainStat then
+            lastSeenTrainStat = desiredPresenceStat
             trainStatChangedAt = now
         end
-        if (now - trainStatChangedAt) >= 1.5 and lastPresenceSyncStat ~= lastSeenTrainStat and (now - lastEquipBestAt) >= 5.0 then
+        local settleSec = (desiredPresenceStat == "PvP") and 0.4 or 1.5
+        local equipCd = (desiredPresenceStat == "PvP") and 1.5 or 5.0
+        if (now - trainStatChangedAt) >= settleSec and lastPresenceSyncStat ~= lastSeenTrainStat and (now - lastEquipBestAt) >= equipCd then
             local presenceRes = equipBestPresenceForStat(lastSeenTrainStat)
             if presenceRes == nil then
                 if GearService.equipBestNow() then

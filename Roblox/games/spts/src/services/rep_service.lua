@@ -1434,6 +1434,45 @@ function RepService.recordTankPlayer(plr, reason)
     blacklistPlayer(plr, reason or "tank")
 end
 
+function RepService.notifyThreatEvaded(attackerPlr, reason)
+    local pvpBusy = (Config.get("rep_enabled") == true)
+        or (activeTarget ~= nil)
+        or (heroOppState.active == true)
+        or (counter.target ~= nil)
+        or (State.isCounterAttacking == true)
+    if not pvpBusy then
+        return false
+    end
+    local evReason = "dodge_abort:" .. tostring(reason or "Threat")
+    if attackerPlr ~= nil and attackerPlr ~= LocalPlayer then
+        RepService.recordTankPlayer(attackerPlr, evReason)
+    end
+    if activeTarget ~= nil then
+        if attackerPlr == nil or attackerPlr == activeTarget then
+            RepService.recordTankPlayer(activeTarget, evReason)
+        end
+        clearEngagement()
+    end
+    if heroOppState.active == true then
+        if heroOppState.target ~= nil and (attackerPlr == nil or attackerPlr == heroOppState.target) then
+            RepService.recordTankPlayer(heroOppState.target, evReason)
+        end
+        endHeroOpp(false)
+    end
+    if counter.target ~= nil then
+        endCounter(false)
+    end
+    assassinState.stats.dodgeAborts = (tonumber(assassinState.stats.dodgeAborts) or 0) + 1
+    if type(TrainService.requestImmediateRecloak) == "function" then
+        pcall(TrainService.requestImmediateRecloak)
+    end
+    Watcher.recordAction(
+        "REP_DODGE",
+        "Dodge aborted PvP threat (" .. tostring(attackerPlr and attackerPlr.Name or "Unknown") .. ": " .. tostring(reason or "Threat") .. ")"
+    )
+    return true
+end
+
 function RepService.getPvpHunterStats()
     local st = assassinState.stats
     return {

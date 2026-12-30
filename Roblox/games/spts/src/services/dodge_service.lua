@@ -104,6 +104,7 @@ local remoteBindState = {
     lastNpcBeamDir = nil,
     lastNpcBeamNpc = nil,
     skillLooksConns = {},
+    repThreatEvadedHandler = nil,
 }
 local trackedProjectiles = {}
 
@@ -513,6 +514,10 @@ function DodgeService.setCampHoldHandler(fn)
     campHoldHandler = type(fn) == "function" and fn or nil
 end
 
+function DodgeService.setRepThreatEvadedHandler(fn)
+    remoteBindState.repThreatEvadedHandler = type(fn) == "function" and fn or nil
+end
+
 local function isRepOrCounterActive()
     return State.isCounterAttacking == true or State.activeMode == "Rep" or Config.get("rep_enabled") == true
 end
@@ -600,7 +605,7 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
     Movement.tpTo(evadeCf, { skyPlatform = true, emergency = true })
 end
 
-local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
+local function triggerPlayerSkyBlink(threatPart, attackerName, reason, attackerPlr)
     if State.paused or State.isQuestTalking then
         return
     end
@@ -618,12 +623,19 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
     local returnDelay = math.clamp(tonumber(Config.get("surv_ui_return_delay")) or 1.8, 0.5, 5.0)
     lastReason = string.format("%s:%s", tostring(attackerName or "Unknown"), tostring(reason or "Attack"))
 
+    local repActive = isRepOrCounterActive()
+    local repAborted = false
+    if repActive and type(remoteBindState.repThreatEvadedHandler) == "function" then
+        local okEv, resEv = pcall(remoteBindState.repThreatEvadedHandler, attackerPlr, reason)
+        repAborted = (okEv and resEv == true)
+    end
+
     local isFarm = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
     local proxAction = tostring(Config.get(isFarm and "surv_prox_farm_action" or "surv_prox_train_action") or "")
     local isKnownAttacker = type(attackerName) == "string" and #attackerName > 0 and attackerName ~= "Unknown"
     local hasPlayerThreat = isKnownAttacker or remoteBindState.hasNearbyDangerousPlayer(myHrp.Position, 750, true)
     local wantHop = hasPlayerThreat
-        and (not isRepOrCounterActive())
+        and (not repActive)
         and (proxAction == "Server Hop")
         and (not State.isDeltaKeyLocked())
     if wantHop then
@@ -631,11 +643,15 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
         State.uiDodgeHopReason = "UI Dodge Hop (" .. tostring(attackerName or "Unknown") .. ")"
     end
 
+    local suppressReturn = wantHop or repActive or repAborted
+    local effReturnDelay = repAborted and 0.35 or returnDelay
+    local effHardCap = repAborted and 0.80 or math.max(returnDelay + 1.5, 3.5)
+
     if not State.isUltraInstinctDodging then
-        savedReturnCFrame = wantHop and nil or myHrp.CFrame
+        savedReturnCFrame = suppressReturn and nil or myHrp.CFrame
         State.isUltraInstinctDodging = true
-        dodgeReturnAt = now + returnDelay
-        dodgeHardCapAt = now + math.max(returnDelay + 1.5, 3.5)
+        dodgeReturnAt = now + effReturnDelay
+        dodgeHardCapAt = now + effHardCap
         trackedThreatPart = threatPart
         State.recordUiDodge()
         Watcher.recordAction("UI_DODGE", lastReason)
@@ -653,13 +669,19 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
         if threatPart then
             trackedThreatPart = threatPart
         end
-        if wantHop then
+        if suppressReturn then
             savedReturnCFrame = nil
+        end
+        if wantHop then
             if not Movement.isAtSkyPerch(80) then
                 Movement.tpToSkyPerch({ emergency = true })
             end
         end
         dodgeReturnAt = math.min(dodgeHardCapAt, math.max(dodgeReturnAt, now + returnDelay * 0.5))
+        if repAborted then
+            dodgeReturnAt = math.min(dodgeReturnAt, now + 0.35)
+            dodgeHardCapAt = math.min(dodgeHardCapAt, now + 0.80)
+        end
     end
 end
 
@@ -681,7 +703,7 @@ local function tryCounterOrDodgePlayer(attackerPlr, threatPart, reason, projSize
                     return false
                 end
             end
-            triggerPlayerSkyBlink(threatPart, "Unknown", reason)
+            triggerPlayerSkyBlink(threatPart, "Unknown", reason, nil)
             return true
         end
         return false
@@ -699,7 +721,7 @@ local function tryCounterOrDodgePlayer(attackerPlr, threatPart, reason, projSize
         end
     end
     if Config.get("surv_ui_dodge") == true and not canEndurePlayerAttack(attackerPlr, projSizeMag, reason) then
-        triggerPlayerSkyBlink(threatPart, attackerPlr.Name, reason)
+        triggerPlayerSkyBlink(threatPart, attackerPlr.Name, reason, attackerPlr)
         return true
     end
     return false
@@ -1936,6 +1958,7 @@ function DodgeService.destroy()
     end
     counterHandler = nil
     campHoldHandler = nil
+    remoteBindState.repThreatEvadedHandler = nil
     if remoteBindState.conn then
         pcall(function()
             remoteBindState.conn:Disconnect()

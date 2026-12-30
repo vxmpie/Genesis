@@ -86,6 +86,11 @@ DodgeService.setCampHoldHandler(function(durationSec, reason)
         TrainService.setProxDodgeHold(durationSec, reason)
     end
 end)
+if type(DodgeService.setRepThreatEvadedHandler) == "function" then
+    DodgeService.setRepThreatEvadedHandler(function(attackerPlr, reason)
+        return RepService.notifyThreatEvaded(attackerPlr, reason)
+    end)
+end
 TrainService.ensureWarnWatcher()
 TrainService.setFarmZoneSidestepHandler(CombatService.sidestepCurrentZone)
 TrainService.setZonePushProvider(CombatService.getNextLockedZoneInfo)
@@ -455,7 +460,10 @@ task.spawn(function()
         end
         local engaged = State.isCombatEngaged == true or State.isCounterAttacking == true
         local tickDelay = 0.35
-        if State.isCombatEngaged == true and CombatService.hasLiveTarget() then
+        if (State.isCombatEngaged == true and CombatService.hasLiveTarget())
+            or (State.activeMode == "Rep" and engaged)
+            or (State.isCounterAttacking == true)
+        then
             tickDelay = 0.05
         elseif State.activeMode == "Combat" or engaged then
             tickDelay = State.hasFastSkillSpeed() and 0.06 or 0.08

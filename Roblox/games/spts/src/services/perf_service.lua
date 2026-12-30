@@ -100,6 +100,7 @@ local cpuKillState = {
     adaptiveFpsMode = "OFF",
     adaptiveFpsTarget = 0,
     adaptiveFpsHighUntil = 0,
+    adaptiveFpsPvpUntil = 0,
     lastAdaptiveFpsAt = 0,
 }
 
@@ -1867,19 +1868,34 @@ function cpuKillState.stepAdaptiveFps(now)
         end
         return
     end
-    local isHighDemand = (State.isCombatEngaged == true)
+    local isPvpDemand = (Config.get("rep_enabled") == true)
         or (State.isCounterAttacking == true)
+        or (State.activeMode == "Rep")
+        or (State.activeMode == "Counter")
+    local isHighDemand = isPvpDemand
+        or (State.isCombatEngaged == true)
         or (State.isUltraInstinctDodging == true)
         or (State.isBtRetreating == true)
         or (State.isQuestTalking == true)
         or (State.activeMode == "Combat")
-        or (State.activeMode == "Rep")
-    if isHighDemand then
-        cpuKillState.adaptiveFpsHighUntil = now + 5.0
+    if isPvpDemand then
+        cpuKillState.adaptiveFpsPvpUntil = now + 6.0
     end
-    local wantFps = (now < (cpuKillState.adaptiveFpsHighUntil or 0)) and 30 or 15
-    local wantMode = (wantFps == 30) and "HIGH_30" or "AFK_15"
-    if wantFps ~= cpuKillState.adaptiveFpsTarget and (now - (cpuKillState.lastAdaptiveFpsAt or 0)) >= 1.0 then
+    if isHighDemand then
+        cpuKillState.adaptiveFpsHighUntil = math.max(tonumber(cpuKillState.adaptiveFpsHighUntil) or 0, now + 5.0)
+    end
+    local wantFps = 15
+    local wantMode = "AFK_15"
+    if now < (cpuKillState.adaptiveFpsPvpUntil or 0) then
+        wantFps = 60
+        wantMode = "PVP_60"
+    elseif now < (cpuKillState.adaptiveFpsHighUntil or 0) then
+        wantFps = 30
+        wantMode = "HIGH_30"
+    end
+    local curTarget = tonumber(cpuKillState.adaptiveFpsTarget) or 0
+    local isUpshift = wantFps > curTarget
+    if wantFps ~= curTarget and (isUpshift or (now - (cpuKillState.lastAdaptiveFpsAt or 0)) >= 1.0) then
         cpuKillState.adaptiveFpsTarget = wantFps
         cpuKillState.adaptiveFpsMode = wantMode
         cpuKillState.lastAdaptiveFpsAt = now
@@ -2015,6 +2031,7 @@ function PerfService.destroy()
     cpuKillState.adaptiveFpsMode = "OFF"
     cpuKillState.adaptiveFpsTarget = 0
     cpuKillState.adaptiveFpsHighUntil = 0
+    cpuKillState.adaptiveFpsPvpUntil = 0
     cpuKillState.lastAdaptiveFpsAt = 0
 end
 

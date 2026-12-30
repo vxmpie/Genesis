@@ -900,7 +900,7 @@ def test_spts_contracts() -> None:
         and "hasNearbyThreatPlayer" in dodge_src
         and "uiDodgeHopRequested" in dodge_src
         and 'Config.get("cb_hover_height")' in dodge_src
-        and 'triggerPlayerSkyBlink(threatPart, "Unknown", reason)' in dodge_src
+        and 'triggerPlayerSkyBlink(threatPart, "Unknown", reason, nil)' in dodge_src
         and "local activeHopHold = (nowSurv < hopShieldUntil) or (isHopping == true and tsState.activeHopIsCrowd ~= true)" in train_src
         and "if State.uiDodgeHopRequested == true then" in train_src
         and "criticalBackstop" in train_src
@@ -2019,7 +2019,8 @@ def test_pvp_survival_regressions() -> None:
     )
     check(
         "PvP Survival: triggerPlayerSkyBlink keeps savedReturnCFrame = nil when wantHop is true",
-        "savedReturnCFrame = wantHop and nil or myHrp.CFrame" in sky_blink_src,
+        "local suppressReturn = wantHop or repActive or repAborted" in sky_blink_src
+        and "savedReturnCFrame = suppressReturn and nil or myHrp.CFrame" in sky_blink_src,
     )
     check(
         "Update 1.32 Dodge: resolveProjectileAttacker covers 620 studs & SpecialVFX includes InfernalChain/HellfrostReap",
@@ -12446,9 +12447,12 @@ def test_v9_0_phase5_contracts() -> None:
         and "State.isUltraInstinctDodging == true" in afps_fn
         and "State.isBtRetreating == true" in afps_fn
         and "State.isQuestTalking == true" in afps_fn
-        and "cpuKillState.adaptiveFpsHighUntil = now + 5.0" in afps_fn
-        and 'local wantFps = (now < (cpuKillState.adaptiveFpsHighUntil or 0)) and 30 or 15' in afps_fn
-        and 'local wantMode = (wantFps == 30) and "HIGH_30" or "AFK_15"' in afps_fn
+        and "cpuKillState.adaptiveFpsHighUntil = math.max(tonumber(cpuKillState.adaptiveFpsHighUntil) or 0, now + 5.0)" in afps_fn
+        and "wantFps = 60" in afps_fn
+        and 'wantMode = "PVP_60"' in afps_fn
+        and "wantFps = 30" in afps_fn
+        and 'wantMode = "HIGH_30"' in afps_fn
+        and 'local wantMode = "AFK_15"' in afps_fn
         and "pcall(setfpscap, wantFps)" in afps_fn
         and "cpuKillState.stepAdaptiveFps(now)" in pfast_fn
         and 'adaptiveFpsMode = tostring(cpuKillState.adaptiveFpsMode or "OFF")' in pstats_fn
@@ -14065,6 +14069,405 @@ def test_v9_2_phase2_contracts() -> None:
     )
 
 
+def test_v9_2_phase3_contracts() -> None:
+    dodge_path = SPTS_SRC / "services" / "dodge_service.lua"
+    rep_path = SPTS_SRC / "services" / "rep_service.lua"
+    gear_path = SPTS_SRC / "services" / "gear_service.lua"
+    perf_path = SPTS_SRC / "services" / "perf_service.lua"
+    init_path = SPTS_SRC / "init.lua"
+
+    dodge_src = dodge_path.read_text(encoding="utf-8")
+    rep_src = rep_path.read_text(encoding="utf-8")
+    gear_src = gear_path.read_text(encoding="utf-8")
+    perf_src = perf_path.read_text(encoding="utf-8")
+    init_src = init_path.read_text(encoding="utf-8")
+
+    # --- Test 1: DodgeService -> RepService.notifyThreatEvaded ---
+    notify_block = rep_src.split("function RepService.notifyThreatEvaded(attackerPlr, reason)", 1)[1].split(
+        "function RepService.getPvpHunterStats()", 1
+    )[0]
+    sky_blink_block = dodge_src.split("local function triggerPlayerSkyBlink(", 1)[1].split(
+        "local function tryCounterOrDodgePlayer(", 1
+    )[0]
+    try_dodge_block = dodge_src.split("local function tryCounterOrDodgePlayer(", 1)[1].split(
+        "local function handleSoulAttackBeam(", 1
+    )[0]
+    dodge_destroy = dodge_src.split("function DodgeService.destroy()", 1)[1]
+
+    class SimDodgeRepBridge:
+        def __init__(self) -> None:
+            self.now = 10.0
+            self.rep_enabled = True
+            self.is_counter = False
+            self.active_mode = "Rep"
+            self.active_target: dict | None = None
+            self.hero_opp_active = False
+            self.hero_opp_target: dict | None = None
+            self.counter_target: dict | None = None
+            self.tank_cache: set[int] = set()
+            self.dodge_aborts = 0
+            self.recloak_calls = 0
+            self.is_dodging = False
+            self.saved_return_cf: tuple[float, float, float] | None = None
+            self.dodge_return_at = 0.0
+            self.dodge_hard_cap_at = 0.0
+            self.my_pos = (100.0, 50.0, 100.0)
+            self.sky_blinks = 0
+            self.return_warps = 0
+            self.handler = None
+
+        def set_handler(self, fn) -> None:
+            self.handler = fn
+
+        def notify_threat_evaded(self, attacker: dict | None, reason: str) -> bool:
+            pvp_busy = (
+                self.rep_enabled
+                or (self.active_target is not None)
+                or self.hero_opp_active
+                or (self.counter_target is not None)
+                or self.is_counter
+            )
+            if not pvp_busy:
+                return False
+            if attacker is not None:
+                self.tank_cache.add(attacker["uid"])
+            if self.active_target is not None:
+                if attacker is None or attacker["uid"] == self.active_target["uid"]:
+                    self.tank_cache.add(self.active_target["uid"])
+                self.active_target = None
+            if self.hero_opp_active:
+                if self.hero_opp_target is not None and (attacker is None or attacker["uid"] == self.hero_opp_target["uid"]):
+                    self.tank_cache.add(self.hero_opp_target["uid"])
+                self.hero_opp_active = False
+                self.hero_opp_target = None
+            if self.counter_target is not None:
+                self.counter_target = None
+                self.is_counter = False
+            self.dodge_aborts += 1
+            self.recloak_calls += 1
+            return True
+
+        def trigger_sky_blink(self, attacker: dict | None, reason: str) -> None:
+            rep_active = self.is_counter or self.active_mode == "Rep" or self.rep_enabled
+            rep_aborted = bool(rep_active and self.handler and self.handler(attacker, reason))
+            suppress_return = rep_active or rep_aborted
+            eff_delay = 0.35 if rep_aborted else 1.8
+            eff_cap = 0.80 if rep_aborted else 3.5
+            if not self.is_dodging:
+                self.saved_return_cf = None if suppress_return else self.my_pos
+                self.is_dodging = True
+                self.dodge_return_at = self.now + eff_delay
+                self.dodge_hard_cap_at = self.now + eff_cap
+                self.sky_blinks += 1
+                self.my_pos = (-400.0, 4200.0, 200.0)
+            else:
+                if suppress_return:
+                    self.saved_return_cf = None
+                if rep_aborted:
+                    self.dodge_return_at = min(self.dodge_return_at, self.now + 0.35)
+                    self.dodge_hard_cap_at = min(self.dodge_hard_cap_at, self.now + 0.80)
+
+        def dodge_step(self) -> bool:
+            if not self.is_dodging:
+                return False
+            if self.now >= self.dodge_return_at or self.now >= self.dodge_hard_cap_at:
+                ret_cf = self.saved_return_cf
+                self.is_dodging = False
+                self.saved_return_cf = None
+                if ret_cf is not None:
+                    self.return_warps += 1
+                    self.my_pos = ret_cf
+                return False
+            return True
+
+    sim_dr = SimDodgeRepBridge()
+    sim_dr.set_handler(sim_dr.notify_threat_evaded)
+    apex_enemy = {"uid": 9001, "name": "ApexLethal"}
+    sim_dr.active_target = apex_enemy
+    sim_dr.trigger_sky_blink(apex_enemy, "SoulAttackBeam")
+    dodging_at_020 = True
+    sim_dr.now += 0.20
+    dodging_at_020 = sim_dr.dodge_step()
+    sim_dr.now += 0.20
+    dodging_at_040 = sim_dr.dodge_step()
+
+    sim_idle = SimDodgeRepBridge()
+    sim_idle.rep_enabled = False
+    sim_idle.active_mode = "Train"
+    idle_res = sim_idle.notify_threat_evaded(apex_enemy, "SoulAttackBeam")
+
+    check(
+        "v9.2.P3.DodgeToRepThreatEvadedAbort",
+        "function RepService.notifyThreatEvaded(attackerPlr, reason)" in rep_src
+        and "local pvpBusy =" in notify_block
+        and 'local evReason = "dodge_abort:" .. tostring(reason or "Threat")' in notify_block
+        and "RepService.recordTankPlayer(attackerPlr, evReason)" in notify_block
+        and "clearEngagement()" in notify_block
+        and "endHeroOpp(false)" in notify_block
+        and "endCounter(false)" in notify_block
+        and "assassinState.stats.dodgeAborts = (tonumber(assassinState.stats.dodgeAborts) or 0) + 1" in notify_block
+        and "TrainService.requestImmediateRecloak" in notify_block
+        and '"REP_DODGE"' in notify_block
+        and "repThreatEvadedHandler = nil," in dodge_src
+        and "function DodgeService.setRepThreatEvadedHandler(fn)" in dodge_src
+        and "threatPart, attackerName, reason, attackerPlr)" in sky_blink_block
+        and "local repActive = isRepOrCounterActive()" in sky_blink_block
+        and "pcall(remoteBindState.repThreatEvadedHandler, attackerPlr, reason)" in sky_blink_block
+        and "local suppressReturn = wantHop or repActive or repAborted" in sky_blink_block
+        and "local effReturnDelay = repAborted and 0.35 or returnDelay" in sky_blink_block
+        and "local effHardCap = repAborted and 0.80 or math.max(returnDelay + 1.5, 3.5)" in sky_blink_block
+        and "savedReturnCFrame = suppressReturn and nil or myHrp.CFrame" in sky_blink_block
+        and 'triggerPlayerSkyBlink(threatPart, "Unknown", reason, nil)' in try_dodge_block
+        and "triggerPlayerSkyBlink(threatPart, attackerPlr.Name, reason, attackerPlr)" in try_dodge_block
+        and "remoteBindState.repThreatEvadedHandler = nil" in dodge_destroy
+        and sim_dr.sky_blinks == 1
+        and (9001 in sim_dr.tank_cache)
+        and sim_dr.dodge_aborts == 1
+        and sim_dr.recloak_calls == 1
+        and sim_dr.active_target is None
+        and sim_dr.saved_return_cf is None
+        and dodging_at_020 is True
+        and dodging_at_040 is False
+        and sim_dr.is_dodging is False
+        and sim_dr.return_warps == 0
+        and sim_dr.my_pos == (-400.0, 4200.0, 200.0)
+        and idle_res is False
+        and sim_idle.dodge_aborts == 0,
+        f"tank_cached={9001 in sim_dr.tank_cache}, aborts={sim_dr.dodge_aborts}, return_warps={sim_dr.return_warps}",
+    )
+
+    # --- Test 2: GearService PvP Loadout & Presence Aura ---
+    ctx_fn = gear_src.split("local function resolveSmartLoadoutContext()", 1)[1].split(
+        "local function findBestPresenceAuraForStat(", 1
+    )[0]
+    aura_fn = gear_src.split("local function findBestPresenceAuraForStat(", 1)[1].split(
+        "local function equipBestPresenceForStat(", 1
+    )[0]
+    equip_pres_fn = gear_src.split("local function equipBestPresenceForStat(", 1)[1].split(
+        "function GearService.getActivePresenceInfo()", 1
+    )[0]
+    active_pres_fn = gear_src.split("function GearService.getActivePresenceInfo()", 1)[1].split(
+        "-- --- Smart Context Gear Optimizer", 1
+    )[0]
+    score_fn = gear_src.split("local function scoreItemForContext(meta, context)", 1)[1].split(
+        "local function resolveDynamicSmartSlots(", 1
+    )[0]
+    step_auto_fn = gear_src.split("function GearService.stepAuto()", 1)[1].split(
+        "function GearService.destroy()", 1
+    )[0]
+
+    def sim_resolve_ctx(rep_enabled: bool, is_counter: bool, active_mode: str, is_combat: bool, train_stat: str | None) -> str:
+        if rep_enabled or is_counter or active_mode in ("Rep", "Counter"):
+            return "PvP"
+        if is_combat or active_mode == "Combat":
+            return "Combat"
+        return train_stat if train_stat in ("FS", "BT", "PP", "MS", "JF") else "FS"
+
+    def sim_score_item(st: dict, context: str) -> float:
+        dmg = float(st.get("Damage", 0))
+        bt = float(st.get("BodyToughness", 0))
+        hp = float(st.get("MaxHealth", 0))
+        fs = float(st.get("FistStrength", 0))
+        pp = float(st.get("PsychicPower", 0))
+        if context == "PvP":
+            return (dmg * 1200.0) + (hp * 4.0) + ((fs + pp) * 0.5) + (bt * 0.5)
+        if context == "Combat":
+            return (dmg * 1000.0) + ((fs + pp) * 0.5) + (hp * 0.05)
+        if context == "PP":
+            return pp + (dmg * 0.01)
+        return dmg + bt + fs + pp
+
+    pvp_item = {"Damage": 15, "MaxHealth": 800, "FistStrength": 20}
+    pp_train_item = {"PsychicPower": 12000, "Damage": 0, "MaxHealth": 0}
+    pvp_ctx = sim_resolve_ctx(True, False, "Idle", False, None)
+    pvp_score = sim_score_item(pvp_item, "PvP")
+    pp_score_in_pvp = sim_score_item(pp_train_item, "PvP")
+
+    auras = {
+        "aura_pp": {"Type": "Aura", "Name": "Psychic Halo", "Stat": {"PsychicPower": 5000}},
+        "aura_pvp": {"Type": "Aura", "Name": "Warlord Presence", "Stat": {"Damage": 12, "MaxHealth": 600}},
+    }
+
+    def sim_best_aura(stat_code: str) -> str | None:
+        is_pvp = stat_code == "PvP"
+        best_uid = None
+        best_sc = -1.0
+        for uid, meta in auras.items():
+            st = meta["Stat"]
+            sc = sim_score_item(st, "PvP") if is_pvp else float(st.get("PsychicPower", 0))
+            if sc > best_sc:
+                best_sc = sc
+                best_uid = uid
+        return best_uid
+
+    chosen_pvp_aura = None
+    last_seen = None
+    changed_at = 0.0
+    last_sync = None
+    last_eq_at = -10.0
+    pp_stat = 5e9
+    for t_now in (0.0, 0.25, 0.45):
+        desired = "PvP" if sim_resolve_ctx(True, False, "Rep", False, None) == "PvP" else None
+        if desired is not None:
+            if desired != last_seen:
+                last_seen = desired
+                changed_at = t_now
+            settle = 0.4 if desired == "PvP" else 1.5
+            cd = 1.5 if desired == "PvP" else 5.0
+            if (t_now - changed_at) >= settle and last_sync != last_seen and (t_now - last_eq_at) >= cd and pp_stat >= 1e9:
+                chosen_pvp_aura = sim_best_aura(last_seen)
+                last_sync = last_seen
+                last_eq_at = t_now
+
+    check(
+        "v9.2.P3.GearServicePvpLoadoutAndPresenceAura",
+        'Config.get("rep_enabled") == true' in ctx_fn
+        and "State.isCounterAttacking == true" in ctx_fn
+        and 'tostring(State.activeMode or "") == "Rep"' in ctx_fn
+        and 'tostring(State.activeMode or "") == "Counter"' in ctx_fn
+        and 'return "PvP"' in ctx_fn
+        and 'if context == "PvP" then' in score_fn
+        and "return (dmg * 1200) + (hp * 4) + ((fs + pp) * 0.5) + (bt * 0.5)" in score_fn
+        and "GearService.resolveSmartLoadoutContext = resolveSmartLoadoutContext" in gear_src
+        and "GearService.scoreItemForContext = scoreItemForContext" in gear_src
+        and 'local isPvp = (tostring(statCode or "") == "PvP")' in aura_fn
+        and "primaryBonus = math.max(dmg, hp, fs, pp)" in aura_fn
+        and "score = (dmg * 1200) + (hp * 4) + ((fs + pp) * 0.5) + (bt * 0.5)" in aura_fn
+        and 'if sCode ~= "PvP" and not FULL_STAT_NAMES[sCode] then' in equip_pres_fn
+        and 'local activeStat = (resolveSmartLoadoutContext() == "PvP") and "PvP"' in active_pres_fn
+        and 'local desiredPresenceStat = (resolveSmartLoadoutContext() == "PvP") and "PvP" or State.activeTrainStat' in step_auto_fn
+        and 'local settleSec = (desiredPresenceStat == "PvP") and 0.4 or 1.5' in step_auto_fn
+        and 'local equipCd = (desiredPresenceStat == "PvP") and 1.5 or 5.0' in step_auto_fn
+        and pvp_ctx == "PvP"
+        and pvp_score > pp_score_in_pvp
+        and chosen_pvp_aura == "aura_pvp",
+        f"ctx={pvp_ctx}, pvp_score={pvp_score:.0f}>{pp_score_in_pvp:.0f}, aura={chosen_pvp_aura}",
+    )
+
+    # --- Test 3: PerfService 3-Tier Adaptive FPS (AFK_15 -> HIGH_30 -> PVP_60) ---
+    afps_fn = perf_src.split("function cpuKillState.stepAdaptiveFps(now)", 1)[1].split(
+        "function PerfService.stepFast()", 1
+    )[0]
+    pdestroy_fn = perf_src.split("function PerfService.destroy()", 1)[1]
+
+    class SimAdaptiveFps:
+        def __init__(self) -> None:
+            self.mode = "OFF"
+            self.target = 0
+            self.high_until = 0.0
+            self.pvp_until = 0.0
+            self.last_at = -10.0
+            self.cap_calls: list[tuple[float, int]] = []
+
+        def step(self, now: float, rep_enabled: bool = False, active_mode: str = "Train", is_counter: bool = False, is_combat: bool = False) -> tuple[str, int]:
+            is_pvp = rep_enabled or is_counter or active_mode in ("Rep", "Counter")
+            is_high = is_pvp or is_combat or active_mode == "Combat"
+            if is_pvp:
+                self.pvp_until = now + 6.0
+            if is_high:
+                self.high_until = max(self.high_until, now + 5.0)
+            want_fps = 15
+            want_mode = "AFK_15"
+            if now < self.pvp_until:
+                want_fps = 60
+                want_mode = "PVP_60"
+            elif now < self.high_until:
+                want_fps = 30
+                want_mode = "HIGH_30"
+            is_upshift = want_fps > self.target
+            if want_fps != self.target and (is_upshift or (now - self.last_at) >= 1.0):
+                self.target = want_fps
+                self.mode = want_mode
+                self.last_at = now
+                self.cap_calls.append((now, want_fps))
+            else:
+                self.mode = want_mode
+            return self.mode, self.target
+
+    sim_fps = SimAdaptiveFps()
+    s_afk = sim_fps.step(10.0, active_mode="Train")
+    s_mob = sim_fps.step(11.0, active_mode="Combat")
+    s_pvp_instant = sim_fps.step(11.2, rep_enabled=True, active_mode="Rep")
+    s_pvp_hold = sim_fps.step(16.8, rep_enabled=False, active_mode="Train")
+    s_decay = sim_fps.step(17.5, rep_enabled=False, active_mode="Train")
+
+    check(
+        "v9.2.P3.PerfServiceThreeTierAdaptiveFps",
+        "adaptiveFpsPvpUntil = 0," in perf_src
+        and "local isPvpDemand =" in afps_fn
+        and "cpuKillState.adaptiveFpsPvpUntil = now + 6.0" in afps_fn
+        and "local isUpshift = wantFps > curTarget" in afps_fn
+        and "if wantFps ~= curTarget and (isUpshift or (now - (cpuKillState.lastAdaptiveFpsAt or 0)) >= 1.0) then" in afps_fn
+        and "cpuKillState.adaptiveFpsPvpUntil = 0" in pdestroy_fn
+        and s_afk == ("AFK_15", 15)
+        and s_mob == ("HIGH_30", 30)
+        and s_pvp_instant == ("PVP_60", 60)
+        and s_pvp_hold == ("PVP_60", 60)
+        and s_decay == ("AFK_15", 15),
+        f"afk={s_afk}, mob={s_mob}, pvp_0ms={s_pvp_instant}, decay={s_decay}",
+    )
+
+    # --- Test 4: init.lua Wiring, Zero Circular Requires & Zero New Top-Level Locals ---
+    req_graph: dict[str, set[str]] = {}
+    for p in sorted(SPTS_SRC.rglob("*.lua")):
+        mod_name = p.relative_to(SPTS_SRC).with_suffix("").as_posix()
+        raw_text = p.read_text(encoding="utf-8")
+        deps = set(re.findall(r'require\(\s*"([^"]+)"\s*\)', raw_text))
+        req_graph[mod_name] = deps
+
+    cycles: list[list[str]] = []
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def dfs(node: str, trail: list[str]) -> None:
+        visiting.add(node)
+        for nxt in sorted(req_graph.get(node, ())):
+            if nxt not in req_graph:
+                continue
+            if nxt in visiting:
+                idx = trail.index(nxt)
+                cycles.append(trail[idx:] + [nxt])
+            elif nxt not in visited:
+                dfs(nxt, trail + [nxt])
+        visiting.remove(node)
+        visited.add(node)
+
+    for mod in sorted(req_graph):
+        if mod not in visited:
+            dfs(mod, [mod])
+
+    local_counts: dict[str, tuple[int, int, int]] = {}
+    for label, path in (
+        ("dodge", dodge_path),
+        ("rep", rep_path),
+        ("gear", gear_path),
+        ("perf", perf_path),
+    ):
+        funcs = analyze_luau_function_locals(path)
+        chunk_cnt = dict(funcs).get("<chunk>", 999)
+        top_cnt = sum(1 for ln in path.read_text(encoding="utf-8").splitlines() if ln.startswith("local "))
+        max_cnt = max(cnt for _, cnt in funcs)
+        local_counts[label] = (chunk_cnt, top_cnt, max_cnt)
+
+    check(
+        "v9.2.P3.InitWiringZeroCyclesAndZeroNewLocals",
+        "DodgeService.setRepThreatEvadedHandler(" in init_src
+        and "RepService.notifyThreatEvaded(attackerPlr, reason)" in init_src
+        and '(State.activeMode == "Rep" and engaged)' in init_src
+        and "(State.isCounterAttacking == true)" in init_src
+        and "tickDelay = 0.05" in init_src
+        and 'require("services/rep_service")' not in dodge_src
+        and 'require("services/rep_service")' not in gear_src
+        and 'require("services/rep_service")' not in perf_src
+        and len(cycles) == 0
+        and local_counts["dodge"][0] == 59 and local_counts["dodge"][1] == 59 and local_counts["dodge"][2] < 160
+        and local_counts["rep"][0] == 61 and local_counts["rep"][1] == 61 and local_counts["rep"][2] < 160
+        and local_counts["gear"][0] == 54 and local_counts["gear"][1] == 54 and local_counts["gear"][2] < 160
+        and local_counts["perf"][0] == 99 and local_counts["perf"][1] == 99 and local_counts["perf"][2] < 160,
+        f"cycles={len(cycles)}, locals={local_counts}",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.1.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -14205,6 +14608,7 @@ def main() -> int:
     test_v9_1_phase5_contracts()
     test_v9_2_phase1_contracts()
     test_v9_2_phase2_contracts()
+    test_v9_2_phase3_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
