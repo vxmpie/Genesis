@@ -8148,15 +8148,18 @@ def test_v8_0_2_wave2_audit_fixes() -> None:
         and 'snap.weekendStatus == "Active (x2)"' in defer_block,
     )
 
+    m_base = re.search(r"function Registry\.computeTheoreticalBaseRate\(statCode[^)]*\)(.*?)\nend", reg_src, re.S)
+    base_body = m_base.group(1) if m_base else ""
     m_rate = re.search(r"function Registry\.estimateStatRatePerSec\(statCode[^)]*\)(.*?)\nend", reg_src, re.S)
     rate_body = m_rate.group(1) if m_rate else ""
     check(
         "v8.0.2 Registry: estimateStatRatePerSec factors in PassiveBonus and owned Aura gearMult",
-        "data.PassiveBonus" in rate_body
-        and 'meta.Type == "Aura"' in rate_body
-        and "gearMult" in rate_body
-        and "math.clamp(" in rate_body
-        and "curGive * mult * x2Mult * gearMult" in rate_body,
+        "data.PassiveBonus" in base_body
+        and 'meta.Type == "Aura"' in base_body
+        and "gearMult" in base_body
+        and "math.clamp(" in base_body
+        and "curGive * mult * x2Mult * gearMult" in base_body
+        and "Registry.computeTheoreticalBaseRate(stat)" in rate_body,
     )
 
     m_init = re.search(r"function State\.init\(\)(.*?)\nend", state_src, re.S)
@@ -8445,10 +8448,11 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
 
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
+    base_rate_block = reg_src.split("function Registry.computeTheoreticalBaseRate(", 1)[1].split("function Registry.getEmpiricalCadence(", 1)[0]
     check(
         "v8.1.0 Bugfix & Dead-Code Prune: meta.Stat aura cold rate, getRemoteController, State fallbacks, 7 pruned symbols",
-        "type(meta.Stat) == \"table\" and meta.Stat" in est_rate_block
-        and "1.0, 50.0" in est_rate_block
+        "type(meta.Stat) == \"table\" and meta.Stat" in base_rate_block
+        and "1.0, 50.0" in base_rate_block
         and "Registry.getRC" not in quest_src
         and "Registry.getRemoteController" in quest_src
         and "State.getMainQuestNo" not in combat_src
@@ -8784,11 +8788,12 @@ def test_v8_1_4_quest_eta_rank_and_dumper_guard() -> None:
         and "totalSkipped = dailySkipped + weeklySkipped" in quest_src,
     )
 
+    cad_fn = registry_src.split("function Registry.getEmpiricalCadence(", 1)[1].split("function Registry.recordEmpiricalCadence(", 1)[0]
     est_fn = registry_src.split("function Registry.estimateStatRatePerSec(", 1)[1].split("function Registry.estimatePiecewiseEta(", 1)[0]
     check(
         "v8.1.5 Registry: BT cadence 0.82 & rolling >= estRate * 0.20",
-        'if stat == "BT" then' in est_fn
-        and "cadence = 0.82" in est_fn
+        'if stat == "BT" then' in cad_fn
+        and "defaultCadence = 0.82" in cad_fn
         and "if rolling > 0 and rolling >= (estRate * 0.20) then" in est_fn,
     )
 
@@ -11706,6 +11711,139 @@ def test_v9_0_phase1_contracts() -> None:
     )
 
 
+def test_v9_0_phase2_contracts() -> None:
+    """v9.0 Phase 2: Self-Learning Empirical Tick-Cadence Calibrator."""
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+
+    # 1. Registry exports, cache table storage, refresh preservation, and estimateStatRatePerSec wiring
+    refresh_fn = reg_src.split("function Registry.refresh()", 1)[1].split("function Registry.invalidateSkillCache()", 1)[0]
+    est_fn = reg_src.split("function Registry.estimateStatRatePerSec(", 1)[1].split("function Registry.estimatePiecewiseEta(", 1)[0]
+    rec_fn = reg_src.split("function Registry.recordEmpiricalCadence(", 1)[1].split("function Registry.getEmpiricalCadenceSnapshot()", 1)[0]
+    get_fn = reg_src.split("function Registry.getEmpiricalCadence(", 1)[1].split("function Registry.recordEmpiricalCadence(", 1)[0]
+    save_fn = reg_src.split("function Registry.saveEmpiricalCadence(", 1)[1].split("function Registry.computeTheoreticalBaseRate(", 1)[0]
+
+    check(
+        "v9.0.P2.RegistryExportsAndPersistence",
+        "empiricalCadence = {" in reg_src
+        and 'path = "GenesisHub/cache/empirical_cadence.json"' in reg_src
+        and "function Registry.loadEmpiricalCadence()" in reg_src
+        and "function Registry.saveEmpiricalCadence(force)" in reg_src
+        and "function Registry.computeTheoreticalBaseRate(statCode)" in reg_src
+        and "function Registry.getEmpiricalCadence(statCode, useAfkPadOverride)" in reg_src
+        and "function Registry.recordEmpiricalCadence(statCode, actualRatePerSec)" in reg_src
+        and "function Registry.getEmpiricalCadenceSnapshot()" in reg_src
+        and "empiricalCadence" not in refresh_fn
+        and 'game:GetService("HttpService")' in save_fn
+        and 'ec.path .. ".tmp"' in save_fn
+        and "Registry.getEmpiricalCadence(stat, useAfkPad)" in est_fn
+        and "math.floor(cadence * 1000 + 0.5)" in est_fn
+        and "Registry.computeTheoreticalBaseRate(stat)" in est_fn
+        and "math.max(1, baseRate * cadence)" in est_fn
+        and "obs < 0.25 or obs > 2.5" in rec_fn
+        and "(tonumber(entry.samples) or 0) >= 2" in get_fn,
+        "registry.lua missing empirical cadence exports, persistence, or estimateStatRatePerSec wiring",
+    )
+
+    # 2. Behavioral verification of outlier rejection, 1st-sample uncalibrated hold, EMA calibration, and cold estimate
+    entries: dict[str, dict[str, float]] = {}
+
+    def sim_get_cadence(stat: str) -> tuple[float, bool, int]:
+        default = 0.82 if stat == "BT" else 1.0
+        entry = entries.get(stat)
+        if entry and entry["samples"] >= 2 and 0.25 <= entry["cadence"] <= 2.5:
+            return entry["cadence"], True, int(entry["samples"])
+        return default, False, int(entry["samples"]) if entry else 0
+
+    def sim_record(stat: str, actual: float, base_rate: float) -> tuple[bool, float | None]:
+        if actual <= 0 or base_rate <= 0:
+            return False, None
+        obs = actual / base_rate
+        if obs < 0.25 or obs > 2.5:
+            return False, None
+        prev = entries.get(stat)
+        if not prev or prev["samples"] <= 0:
+            entries[stat] = {"cadence": obs, "samples": 1}
+            return True, obs
+        prev_cad = max(0.25, min(2.5, prev["cadence"]))
+        prev_samples = int(prev["samples"])
+        alpha = 0.30 if prev_samples < 5 else 0.15
+        new_cad = max(0.25, min(2.5, alpha * obs + (1.0 - alpha) * prev_cad))
+        prev["cadence"] = new_cad
+        prev["samples"] = min(1000, prev_samples + 1)
+        return True, new_cad
+
+    base_pp = 1000.0
+    ok_low, _ = sim_record("PP", 200.0, base_pp)
+    ok_high, _ = sim_record("PP", 3000.0, base_pp)
+    ok_s1, c1 = sim_record("PP", 650.0, base_pp)
+    cad_after_1, cal_after_1, samp_after_1 = sim_get_cadence("PP")
+    ok_s2, c2 = sim_record("PP", 650.0, base_pp)
+    cad_after_2, cal_after_2, samp_after_2 = sim_get_cadence("PP")
+    est_after_2 = max(1.0, base_pp * cad_after_2)
+
+    check(
+        "v9.0.P2.CadenceEmaAndOutlierGuards",
+        ok_low is False
+        and ok_high is False
+        and ok_s1 is True
+        and c1 is not None
+        and abs(c1 - 0.65) < 1e-6
+        and cad_after_1 == 1.0
+        and cal_after_1 is False
+        and samp_after_1 == 1
+        and ok_s2 is True
+        and c2 is not None
+        and abs(c2 - 0.65) < 1e-6
+        and abs(cad_after_2 - 0.65) < 1e-6
+        and cal_after_2 is True
+        and samp_after_2 == 2
+        and abs(est_after_2 - 650.0) < 1e-6,
+        f"Unexpected cadence simulation: s1=({cad_after_1},{cal_after_1},{samp_after_1}) s2=({cad_after_2},{cal_after_2},{samp_after_2})",
+    )
+
+    # 3. Watcher steady-state gating, stability resets, efficiency telemetry, dumpNow, and destroy flush
+    wd_fn = watcher_src.split("function Watcher.stepRateWatchdog()", 1)[1].split("local function computeEfficiencyTelemetry()", 1)[0]
+    eff_fn = watcher_src.split("local function computeEfficiencyTelemetry()", 1)[1].split("function Watcher.dumpNow()", 1)[0]
+    dump_fn = watcher_src.split("function Watcher.dumpNow()", 1)[1].split("local function sampleTrendHistory()", 1)[0]
+    destroy_fn = watcher_src.split("function Watcher.destroy()", 1)[1]
+
+    check(
+        "v9.0.P2.WatcherSteadyStateGatingAndExports",
+        "lastCadenceSampleAt = 0," in watcher_src
+        and "statStableSinceAt = 0," in watcher_src
+        and 'lastCadenceZone = "",' in watcher_src
+        and "lastCadenceGive = 0," in watcher_src
+        and wd_fn.count("rateWatchdog.statStableSinceAt = now") >= 6
+        and "curZoneStr ~= rateWatchdog.lastCadenceZone" in wd_fn
+        and "curGive ~= rateWatchdog.lastCadenceGive" in wd_fn
+        and "(now - (rateWatchdog.statStableSinceAt or now)) >= 35.0" in wd_fn
+        and "(now - (rateWatchdog.lastCadenceSampleAt or 0)) >= 30.0" in wd_fn
+        and '(activeStat == "FS" or State.isCombatEngaged ~= true)' in wd_fn
+        and 'if st == "DIRECT" or st == "SAFE" then' in wd_fn
+        and "pcall(Registry.recordEmpiricalCadence, activeStat, curRate)" in wd_fn
+        and "cadence = cadVal," in eff_fn
+        and "calibrated = isCalibrated," in eff_fn
+        and "empiricalCadence = (type(Registry.getEmpiricalCadenceSnapshot) == \"function\") and Registry.getEmpiricalCadenceSnapshot() or nil," in dump_fn
+        and "pcall(Registry.saveEmpiricalCadence, true)" in destroy_fn
+        and "rateWatchdog.lastCadenceSampleAt = 0" in destroy_fn
+        and "rateWatchdog.statStableSinceAt = 0" in destroy_fn,
+        "watcher.lua missing steady-state cadence gating, resets, telemetry enrichment, or destroy flush",
+    )
+
+    # 4. Zero new top-level locals in registry.lua and watcher.lua
+    reg_funcs = dict(analyze_luau_function_locals(SPTS_SRC / "registry.lua"))
+    watcher_funcs = dict(analyze_luau_function_locals(SPTS_SRC / "watcher.lua"))
+    reg_top = reg_funcs.get("<chunk>", 999)
+    watcher_top = watcher_funcs.get("<chunk>", 999)
+    check(
+        "v9.0.P2.ZeroNewTopLevelLocals",
+        reg_top <= 160 and watcher_top <= 160
+        and "local HttpService" not in reg_src,
+        f"reg_top={reg_top}, watcher_top={watcher_top}",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v8.9.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -11835,6 +11973,7 @@ def main() -> int:
     test_v8_8_0_contracts()
     test_v8_9_0_contracts()
     test_v9_0_phase1_contracts()
+    test_v9_0_phase2_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

@@ -82,6 +82,10 @@ local rateWatchdog = {
     hopRecoveryGraceUntil = 0,
     btStepLabel = "",
     lastKeyLockLogAt = 0,
+    lastCadenceSampleAt = 0,
+    statStableSinceAt = 0,
+    lastCadenceZone = "",
+    lastCadenceGive = 0,
     status = "OK",
     currentRatePerSec = 0,
     ratioPct = 100,
@@ -569,6 +573,7 @@ function Watcher.stepRateWatchdog()
     if ((not trEnabled) and (not pureCombat)) or State.paused == true then
         rateWatchdog.degradedSinceAt = 0
         rateWatchdog.stalledSec = 0
+        rateWatchdog.statStableSinceAt = now
         rateWatchdog.status = "OK"
         rateWatchdog.reason = State.paused == true and "Paused" or "Training Off"
         return
@@ -596,6 +601,7 @@ function Watcher.stepRateWatchdog()
     if nonTrainReason then
         rateWatchdog.degradedSinceAt = 0
         rateWatchdog.stalledSec = 0
+        rateWatchdog.statStableSinceAt = now
         rateWatchdog.status = "OK"
         rateWatchdog.reason = nonTrainReason
         return
@@ -613,6 +619,9 @@ function Watcher.stepRateWatchdog()
         rateWatchdog.degradedSinceAt = 0
         rateWatchdog.softHealAttemptedAt = 0
         rateWatchdog.stalledSec = 0
+        rateWatchdog.statStableSinceAt = now
+        rateWatchdog.lastCadenceZone = tostring(State.currentZone or "")
+        rateWatchdog.lastCadenceGive = 0
         rateWatchdog.status = "OK"
         rateWatchdog.currentRatePerSec = 0
         rateWatchdog.ratioPct = 100
@@ -628,11 +637,29 @@ function Watcher.stepRateWatchdog()
             rateWatchdog.lastSampleAt = 0
             rateWatchdog.degradedSinceAt = 0
             rateWatchdog.stalledSec = 0
+            rateWatchdog.statStableSinceAt = now
         elseif rateWatchdog.btStepLabel == "" then
             rateWatchdog.btStepLabel = curBtStep
         end
     else
         rateWatchdog.btStepLabel = ""
+    end
+    if activeStat == "FS" or activeStat == "BT" or activeStat == "PP" then
+        if (rateWatchdog.statStableSinceAt or 0) <= 0 then
+            rateWatchdog.statStableSinceAt = now
+        end
+        local curZoneStr = tostring(State.currentZone or "")
+        if curZoneStr ~= rateWatchdog.lastCadenceZone then
+            rateWatchdog.lastCadenceZone = curZoneStr
+            rateWatchdog.statStableSinceAt = now
+        end
+        if type(Registry.computeTheoreticalBaseRate) == "function" then
+            local _, curGive = Registry.computeTheoreticalBaseRate(activeStat)
+            if curGive and curGive > 0 and rateWatchdog.lastCadenceGive > 0 and curGive ~= rateWatchdog.lastCadenceGive then
+                rateWatchdog.statStableSinceAt = now
+            end
+            rateWatchdog.lastCadenceGive = curGive or 0
+        end
     end
 
     local curRate = tonumber(State.getRollingRatePerSec(activeStat, true)) or 0
@@ -869,6 +896,38 @@ function Watcher.stepRateWatchdog()
         rateWatchdog.status = "OK"
         rateWatchdog.reason = killsShiftedHealthy and "Kills shifted (Shards healthy)" or "Healthy"
     end
+
+    if rateWatchdog.status == "OK"
+        and (activeStat == "FS" or activeStat == "BT" or activeStat == "PP")
+        and curRate > 0
+        and State.isBtRetreating ~= true
+        and State.isEvading ~= true
+        and State.isDead ~= true
+        and State.isCombatRetreating ~= true
+        and (activeStat == "FS" or State.isCombatEngaged ~= true)
+        and (now - (rateWatchdog.statStableSinceAt or now)) >= 35.0
+        and (now - (rateWatchdog.lastCadenceSampleAt or 0)) >= 30.0
+        and type(Registry.recordEmpiricalCadence) == "function"
+    then
+        local btModeClean = true
+        if activeStat == "BT" then
+            btModeClean = false
+            local okTs, ts = pcall(require, "services/train_service")
+            if okTs and type(ts) == "table" and type(ts.getBtLadderTelemetry) == "function" then
+                local okLad, lad = pcall(ts.getBtLadderTelemetry)
+                if okLad and type(lad) == "table" then
+                    local st = tostring(lad.overclockState or "")
+                    if st == "DIRECT" or st == "SAFE" then
+                        btModeClean = true
+                    end
+                end
+            end
+        end
+        if btModeClean then
+            rateWatchdog.lastCadenceSampleAt = now
+            pcall(Registry.recordEmpiricalCadence, activeStat, curRate)
+        end
+    end
 end
 
 local function computeEfficiencyTelemetry()
@@ -880,12 +939,24 @@ local function computeEfficiencyTelemetry()
             local rawTheo = Registry.estimateStatRatePerSec(stat, { useColdEstimate = true })
             theo = tonumber(rawTheo) or 0
         end
+        local cadVal = nil
+        local isCalibrated = false
+        if type(Registry.getEmpiricalCadence) == "function" then
+            local rawCad, rawCal = Registry.getEmpiricalCadence(stat)
+            local numCad = tonumber(rawCad)
+            if numCad and numCad == numCad then
+                cadVal = math.floor(numCad * 1000 + 0.5) / 1000
+            end
+            isCalibrated = rawCal == true
+        end
         local ratio = (theo > 0) and math.min(200, math.floor((actual / theo) * 1000 + 0.5) / 10) or nil
         return {
             stat = stat,
             actualRatePerSec = actual,
             theoreticalRatePerSec = theo,
             ratioPct = ratio,
+            cadence = cadVal,
+            calibrated = isCalibrated,
         }
     end
     return nil
@@ -1142,6 +1213,7 @@ function Watcher.dumpNow()
             return nil
         end)(),
         efficiency = computeEfficiencyTelemetry(),
+        empiricalCadence = (type(Registry.getEmpiricalCadenceSnapshot) == "function") and Registry.getEmpiricalCadenceSnapshot() or nil,
     }
     local okEnc, json = pcall(function()
         return HttpService:JSONEncode(payload)
@@ -1772,11 +1844,18 @@ function Watcher.destroy()
     remoteCmdState.asyncInFlight = false
     perfMetaProvider = nil
     recoveryHandlers = nil
+    if type(Registry.saveEmpiricalCadence) == "function" then
+        pcall(Registry.saveEmpiricalCadence, true)
+    end
     rateWatchdog.peakWindow = {}
     rateWatchdog.degradedSinceAt = 0
     rateWatchdog.softHealAttemptedAt = 0
     rateWatchdog.lastHopRecoveryAt = 0
     rateWatchdog.hopRecoveryGraceUntil = 0
+    rateWatchdog.lastCadenceSampleAt = 0
+    rateWatchdog.statStableSinceAt = 0
+    rateWatchdog.lastCadenceZone = ""
+    rateWatchdog.lastCadenceGive = 0
 end
 
 return Watcher
