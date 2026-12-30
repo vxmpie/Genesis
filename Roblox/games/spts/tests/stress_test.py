@@ -8983,8 +8983,8 @@ def test_v8_2_0_peak_efficiency_overdrive() -> None:
 
     check(
         "v8.2.0.TopLevelLocalsUnchanged",
-        tr_locals <= 141 and dodge_locals <= 59 and cb_locals <= 139 and rep_locals <= 60,
-        f"train={tr_locals}/141 dodge={dodge_locals}/59 combat={cb_locals}/139 rep={rep_locals}/60",
+        tr_locals <= 141 and dodge_locals <= 59 and cb_locals <= 139 and rep_locals <= 61,
+        f"train={tr_locals}/141 dodge={dodge_locals}/59 combat={cb_locals}/139 rep={rep_locals}/61",
     )
 
     snap_fn = cmd_src.split("function TabCommand.getLiveGoalSnapshot(opts)", 1)[1].split("local function resolveHeroState(", 1)[0]
@@ -9539,8 +9539,8 @@ def test_v8_2_3_phase3_regressions() -> None:
         and 'string.find(statusLow, "hero", 1, true) then\n        inferredTier = 3' in tier_fn
         and sim_rep_tier("Hero") == 3
         and sim_rep_tier("Superhero") == 4
-        and "if plr and unlocked and unlocked.SoulAttack == true then" in safe_fn
-        and "if not enemyCanMeltUs then" in safe_fn
+        and "RepService.classifyPvpTarget(plr, unlocked)" in safe_fn
+        and "local senseWeak = (senseAlpha ~= nil and senseAlpha > 0 and not enemyCanMeltUs)" in rep_src
         and sim_safe_engage(100, 1000, 0.8, False, False) is False
         and sim_safe_engage(100, 1000, 0.8, True, False) is True
         and sim_safe_engage(100, 1000, 0.8, True, True) is False
@@ -12309,7 +12309,7 @@ def test_v9_0_phase4_contracts() -> None:
         'if side == "All Players (Rampage)" then\n        return true' in rep_src
         and 'applyDamageSwitches(true, true, true)' in rep_src
         and 'PvP Rampage: targeting ALL players (Heroes, Innocents, Villains)' in rep_src
-        and 'State.getStat("PP") >= (invisAttr * 111)' in rep_src
+        and 'rawPP >= (enemyInvisPP * 111)' in rep_src
         and rep_src.count('(isRampage or not isOnRepKillCooldown(plr.UserId))') == 2
         and 'TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "Any" })' in rep_src,
     )
@@ -12599,7 +12599,7 @@ def test_v9_1_phase1_contracts() -> None:
 
     check(
         "v9.1.P1.ConfigDefaultsSchemaAndKeys",
-        "config_schema_version = 910," in cfg_src
+        re.search(r"config_schema_version\s*=\s*(?:910|920),", cfg_src) is not None
         and "tr_ms_jf_smart_pacing = true," in cfg_src
         and "brain_super_domino_enabled = true," in cfg_src
         and "surv_nemesis_guard = true," in cfg_src
@@ -13164,7 +13164,7 @@ def test_v9_1_phase3_contracts() -> None:
     expected_chunks = {
         kl_path: (45, 45),
         ts_path: (141, 141),
-        rs_path: (60, 60),
+        rs_path: (61, 61),
         wt_path: (67, 60),
         tc_path: (20, 20),
     }
@@ -13288,6 +13288,303 @@ def test_v9_1_phase5_contracts() -> None:
         "v9.1.P5.VerifyV135LocalBudget",
         v_chunk <= 52 and v_max_cnt < 160,
         f"chunk={v_chunk}, max={v_max_fn}:{v_max_cnt}",
+    )
+
+
+def test_v9_2_phase1_contracts() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    rs_path = SPTS_SRC / "services" / "rep_service.lua"
+    rs_src = rs_path.read_text(encoding="utf-8")
+
+    v92_defaults = {
+        "rep_oneshot_mult": 5.0,
+        "rep_burst_probe_sec": 0.9,
+        "rep_burst_stall_sec": 1.8,
+        "rep_burst_ttk_sec": 3.5,
+        "rep_abort_hp_pct": 55,
+        "rep_ghost_escape": True,
+        "rep_apex_bystander_veto": True,
+        "rep_bystander_radius": 300,
+        "up_smart_detour_enabled": True,
+    }
+    def_literals = [
+        "rep_oneshot_mult = 5.0,",
+        "rep_burst_probe_sec = 0.9,",
+        "rep_burst_stall_sec = 1.8,",
+        "rep_burst_ttk_sec = 3.5,",
+        "rep_abort_hp_pct = 55,",
+        "rep_ghost_escape = true,",
+        "rep_apex_bystander_veto = true,",
+        "rep_bystander_radius = 300,",
+        "up_smart_detour_enabled = true,",
+        "config_schema_version = 920,",
+    ]
+    mig_920 = ""
+    if "if loadedSchemaVer < 920 then" in cfg_src:
+        mig_920 = cfg_src.split("if loadedSchemaVer < 920 then", 1)[1].split("return values", 1)[0]
+
+    def sim_migrate_910_to_920(decoded: dict) -> dict:
+        values = dict(v92_defaults)
+        values["config_schema_version"] = 920
+        for k, v in decoded.items():
+            values[k] = v
+        loaded_ver = int(decoded.get("config_schema_version") or 0)
+        if loaded_ver < 920:
+            for k, dv in v92_defaults.items():
+                if decoded.get(k) is None:
+                    values[k] = dv
+            values["config_schema_version"] = 920
+        return values
+
+    migrated = sim_migrate_910_to_920({
+        "config_schema_version": 910,
+        "rep_oneshot_mult": 7.5,
+        "rep_ghost_escape": False,
+        "rep_safe_only": False,
+    })
+    check(
+        "v9.2.P1.ConfigSchema920AndMigration",
+        all(lit in cfg_src for lit in def_literals)
+        and "if loadedSchemaVer < 910 then" in cfg_src
+        and "if loadedSchemaVer < 920 then" in cfg_src
+        and all(f"decoded.{k} == nil" in mig_920 and f"values.{k} = DEFAULTS.{k}" in mig_920 for k in v92_defaults)
+        and "values.config_schema_version = 920" in mig_920
+        and migrated["config_schema_version"] == 920
+        and migrated["rep_oneshot_mult"] == 7.5
+        and migrated["rep_ghost_escape"] is False
+        and migrated["rep_safe_only"] is False
+        and migrated["rep_bystander_radius"] == 300
+        and migrated["up_smart_detour_enabled"] is True,
+        "all 9 v9.2.0 defaults and nil-safe 910->920 migration verified",
+    )
+
+    tank_cache: set[int] = set()
+
+    def sim_classify(
+        plr: dict,
+        my_fs: float,
+        raw_pp: float,
+        my_max_hp: float = 1000.0,
+        unlocked: dict | None = None,
+        safe_only: bool = True,
+        safety_mult: float = 1.5,
+        oneshot_mult: float = 5.0,
+        bystander_veto: bool = True,
+        bystander_radius: float = 300.0,
+        bystanders: list[dict] | None = None,
+        skip_bystander: bool = False,
+    ) -> dict:
+        unlocked = unlocked or {"SoulAttack": True, "SwordRain": True}
+        if not plr or plr.get("invalid"):
+            return {"tier": "HARD_SKIP", "reason": "invalid", "canOneShot": False, "attackMode": "NONE", "maxHp": 0}
+        if plr.get("protected"):
+            return {"tier": "HARD_SKIP", "reason": "protected", "canOneShot": False, "attackMode": "NONE", "maxHp": 0}
+        if plr.get("guardianTrap"):
+            return {"tier": "HARD_SKIP", "reason": "guardian_trap", "canOneShot": False, "attackMode": "NONE", "maxHp": 0}
+        if plr.get("uid") in tank_cache:
+            return {"tier": "HARD_SKIP", "reason": "tank_cache", "canOneShot": False, "attackMode": "NONE", "maxHp": 0}
+        max_hp = float(plr.get("maxHp", 0))
+        if plr.get("dead"):
+            return {"tier": "HARD_SKIP", "reason": "dead_or_missing", "canOneShot": False, "attackMode": "NONE", "maxHp": 0}
+
+        has_soul = unlocked.get("SoulAttack") is True
+        has_sword_or_soul = unlocked.get("SwordRain") is True or has_soul
+        enemy_invis_pp = plr.get("invisPP")
+        enemy_can_melt = (enemy_invis_pp is not None and raw_pp > 0 and enemy_invis_pp >= raw_pp * 10)
+        p_ratio = plr.get("pRatio")
+        lb_place = plr.get("lbPlace", 9999)
+        s_mult = max(1.0, safety_mult)
+        os_mult = max(s_mult, oneshot_mult)
+        fs_oneshot = (max_hp > 0) and (my_fs >= max_hp * os_mult)
+        pp_oneshot = has_soul and (enemy_invis_pp is not None) and (raw_pp >= enemy_invis_pp * 250)
+        fs_safe = (max_hp > 0) and (my_fs >= max_hp * s_mult)
+        pp_melt = has_sword_or_soul and (enemy_invis_pp is not None) and (raw_pp >= enemy_invis_pp * 111)
+        sense_alpha = plr.get("senseAlpha") if has_soul else None
+        sense_weak = (sense_alpha is not None and sense_alpha > 0 and not enemy_can_melt)
+
+        if safe_only:
+            if enemy_can_melt:
+                return {"tier": "HARD_SKIP", "reason": "enemy_soul_melt", "canOneShot": False, "attackMode": "NONE", "maxHp": max_hp}
+            if max_hp <= 0 and not sense_weak:
+                return {"tier": "HARD_SKIP", "reason": "unknown_hp", "canOneShot": False, "attackMode": "NONE", "maxHp": max_hp}
+            if p_ratio is not None and p_ratio >= 1.25 and (not fs_oneshot) and (not pp_oneshot):
+                return {"tier": "HARD_SKIP", "reason": "high_power_ratio", "canOneShot": False, "attackMode": "NONE", "maxHp": max_hp}
+            if lb_place <= 100 and (not fs_oneshot) and (not pp_oneshot):
+                return {"tier": "HARD_SKIP", "reason": "top100_lb", "canOneShot": False, "attackMode": "NONE", "maxHp": max_hp}
+            if (not fs_safe) and (not pp_melt) and (not sense_weak):
+                return {"tier": "HARD_SKIP", "reason": "unsafe_reflect", "canOneShot": False, "attackMode": "NONE", "maxHp": max_hp}
+            if not skip_bystander and bystander_veto and bystanders:
+                for b in bystanders:
+                    if b.get("dist", 9999) <= bystander_radius and not b.get("safe") and not b.get("skip"):
+                        is_apex = (
+                            (b.get("pRatio") is not None and b["pRatio"] >= 1.25)
+                            or (raw_pp > 0 and (b.get("invisPP") or 0) >= raw_pp * 10)
+                            or (b.get("lbPlace", 9999) <= 100)
+                            or (my_max_hp > 0 and (b.get("maxHp") or 0) >= my_max_hp * 0.85)
+                        )
+                        if is_apex:
+                            return {
+                                "tier": "HARD_SKIP",
+                                "reason": f"apex_bystander:{b.get('name', 'APEX')}",
+                                "canOneShot": False,
+                                "attackMode": "NONE",
+                                "maxHp": max_hp,
+                            }
+
+        if fs_oneshot or pp_oneshot:
+            return {
+                "tier": "ONE_SHOT",
+                "reason": "fs_oneshot" if fs_oneshot else "pp_oneshot",
+                "canOneShot": True,
+                "attackMode": "FS_FAST" if fs_oneshot else "PP_FAST",
+                "maxHp": max_hp,
+            }
+        return {
+            "tier": "FULL_BURST",
+            "reason": "fs_burst" if fs_safe else ("pp_melt" if pp_melt else ("power_sense" if sense_weak else "unsafe_override")),
+            "canOneShot": False,
+            "attackMode": "FULL_MIXED" if (fs_safe or not safe_only) else "PP_MELT",
+            "maxHp": max_hp,
+        }
+
+    c_oneshot = sim_classify({"uid": 1, "maxHp": 100}, my_fs=500, raw_pp=100)
+    c_burst = sim_classify({"uid": 2, "maxHp": 100}, my_fs=200, raw_pp=100)
+    c_reflect = sim_classify({"uid": 3, "maxHp": 100}, my_fs=80, raw_pp=100)
+    c_glass = sim_classify({"uid": 4, "maxHp": 100, "invisPP": 1200}, my_fs=1000, raw_pp=100)
+    c_lb_skip = sim_classify({"uid": 5, "maxHp": 100, "lbPlace": 50}, my_fs=200, raw_pp=100)
+    c_lb_os = sim_classify({"uid": 6, "maxHp": 100, "lbPlace": 50}, my_fs=600, raw_pp=100)
+    c_ratio = sim_classify({"uid": 7, "maxHp": 100, "pRatio": 1.5}, my_fs=200, raw_pp=100)
+    c_byst_near = sim_classify(
+        {"uid": 8, "maxHp": 100},
+        my_fs=600,
+        raw_pp=100,
+        bystanders=[{"name": "ApexWatcher", "dist": 250, "pRatio": 1.5}],
+    )
+    c_byst_far = sim_classify(
+        {"uid": 8, "maxHp": 100},
+        my_fs=600,
+        raw_pp=100,
+        bystanders=[{"name": "ApexWatcher", "dist": 360, "pRatio": 1.5}],
+    )
+    tank_cache.add(9)
+    c_tank = sim_classify({"uid": 9, "maxHp": 100}, my_fs=1000, raw_pp=100)
+    c_unsafe_os = sim_classify({"uid": 10, "maxHp": 100, "invisPP": 1200, "lbPlace": 10}, my_fs=600, raw_pp=100, safe_only=False)
+    c_unsafe_burst = sim_classify({"uid": 11, "maxHp": 100, "pRatio": 2.0}, my_fs=80, raw_pp=100, safe_only=False)
+
+    check(
+        "v9.2.P1.ClassifyPvpTargetTiersAndVetoes",
+        "function RepService.classifyPvpTarget(plr, unlocked, opts)" in rs_src
+        and "assassinState.hasApexBystander = function(targetPlr, targetPos, radius)" in rs_src
+        and 'reason = "enemy_soul_melt"' in rs_src
+        and 'reason = "high_power_ratio"' in rs_src
+        and 'reason = "top100_lb"' in rs_src
+        and 'reason = "unsafe_reflect"' in rs_src
+        and 'reason = "tank_cache"' in rs_src
+        and 'reason = "guardian_trap"' in rs_src
+        and 'reason = "apex_bystander:"' in rs_src
+        and c_oneshot["tier"] == "ONE_SHOT" and c_oneshot["attackMode"] == "FS_FAST"
+        and c_burst["tier"] == "FULL_BURST" and c_burst["attackMode"] == "FULL_MIXED"
+        and c_reflect["tier"] == "HARD_SKIP" and c_reflect["reason"] == "unsafe_reflect"
+        and c_glass["tier"] == "HARD_SKIP" and c_glass["reason"] == "enemy_soul_melt"
+        and c_lb_skip["tier"] == "HARD_SKIP" and c_lb_skip["reason"] == "top100_lb"
+        and c_lb_os["tier"] == "ONE_SHOT"
+        and c_ratio["tier"] == "HARD_SKIP" and c_ratio["reason"] == "high_power_ratio"
+        and c_byst_near["tier"] == "HARD_SKIP" and c_byst_near["reason"].startswith("apex_bystander:")
+        and c_byst_far["tier"] == "ONE_SHOT"
+        and c_tank["tier"] == "HARD_SKIP" and c_tank["reason"] == "tank_cache" and (9 in tank_cache)
+        and c_unsafe_os["tier"] == "ONE_SHOT"
+        and c_unsafe_burst["tier"] == "FULL_BURST",
+        "all 3 tiers, safety vetoes, bystander radius, tank cache, and safe_only override verified",
+    )
+
+    def sim_select_best(candidates: list[dict], prioritize_revenge: bool = True) -> dict | None:
+        best = None
+        best_rev = False
+        best_rank = 99
+        best_score = float("inf")
+        for c in candidates:
+            if c["tier"] == "HARD_SKIP":
+                continue
+            rank = 1 if c["tier"] == "ONE_SHOT" else 2
+            score = c["maxHp"] + c["dist"] * 0.25
+            is_rev = prioritize_revenge and bool(c.get("revenge"))
+            if (
+                (is_rev and not best_rev)
+                or (is_rev == best_rev and rank < best_rank)
+                or (is_rev == best_rev and rank == best_rank and score < best_score)
+            ):
+                best = c
+                best_rev = is_rev
+                best_rank = rank
+                best_score = score
+        return best
+
+    pick_os = sim_select_best([
+        {"name": "CloseBurst", "tier": "FULL_BURST", "maxHp": 100, "dist": 20, "revenge": False},
+        {"name": "FarOneShot", "tier": "ONE_SHOT", "maxHp": 100, "dist": 400, "revenge": False},
+    ])
+    pick_rev = sim_select_best([
+        {"name": "CloseBurstRev", "tier": "FULL_BURST", "maxHp": 100, "dist": 200, "revenge": True},
+        {"name": "FarOneShot", "tier": "ONE_SHOT", "maxHp": 100, "dist": 10, "revenge": False},
+    ], prioritize_revenge=True)
+
+    sel_fn = rs_src.split("local function selectBestTarget(unlocked)", 1)[1].split(
+        "-- --- PvP Positioning & Attack ---", 1
+    )[0]
+    check(
+        "v9.2.P1.TargetSelectionPriority",
+        'local tierRank = (cls.tier == "ONE_SHOT") and 1 or 2' in sel_fn
+        and "local bestTierRank = 99" in sel_fn
+        and "return bestPlr, bestCls" in sel_fn
+        and pick_os is not None and pick_os["name"] == "FarOneShot"
+        and pick_rev is not None and pick_rev["name"] == "CloseBurstRev",
+        f"pick_os={pick_os and pick_os['name']}, pick_rev={pick_rev and pick_rev['name']}",
+    )
+
+    dest_fn = rs_src.split("function RepService.destroy()", 1)[1]
+    sum_fn = rs_src.split("function RepService.getServerSummary()", 1)[1].split(
+        "function RepService.getTelemetryText()", 1
+    )[0]
+    stats_fn = rs_src.split("function RepService.getPvpHunterStats()", 1)[1].split(
+        "function RepService.getServerSummary()", 1
+    )[0]
+    rs_funcs = analyze_luau_function_locals(rs_path)
+    rs_chunk = dict(rs_funcs).get("<chunk>", 999)
+    rs_top_lines = sum(1 for ln in rs_src.splitlines() if ln.startswith("local "))
+    rs_max_fn, rs_max_cnt = max(rs_funcs, key=lambda x: x[1])
+    check(
+        "v9.2.P1.TankCacheStatsSummaryDestroyAndLocalBudget",
+        'tankCachePath = "GenesisHub/cache/pvp_tank_cache.json"' in rs_src
+        and "tankCacheTtlSec = 1800" in rs_src
+        and "function RepService.isPlayerOnTankCache(userId)" in rs_src
+        and "function RepService.recordTankPlayer(plr, reason)" in rs_src
+        and "function RepService.getPvpHunterStats()" in rs_src
+        and all(
+            k in stats_fn
+            for k in (
+                "activeTier",
+                "lastTarget",
+                "oneShotKills",
+                "burstKills",
+                "abortedTanks",
+                "ghostEscapes",
+                "emptyHops",
+                "dodgeAborts",
+                "tankCacheCount",
+            )
+        )
+        and "oneShotTargets = oneShotTargets," in sum_fn
+        and "burstTargets = burstTargets," in sum_fn
+        and "tankCached = assassinState.getTankCacheCount()," in sum_fn
+        and "assassinState.tankCacheLoaded = false" in dest_fn
+        and "assassinState.tankCache = {}" in dest_fn
+        and 'assassinState.activeTier = "IDLE"' in dest_fn
+        and "assassinState.stats.oneShotKills = 0" in dest_fn
+        and "assassinState.stats.dodgeAborts = 0" in dest_fn
+        and rs_chunk == 61
+        and rs_top_lines == 61
+        and rs_max_cnt < 160,
+        f"rep_service=(chunk={rs_chunk},top={rs_top_lines},max={rs_max_fn}:{rs_max_cnt})",
     )
 
 
@@ -13429,6 +13726,7 @@ def main() -> int:
     test_v9_1_phase2_contracts()
     test_v9_1_phase3_contracts()
     test_v9_1_phase5_contracts()
+    test_v9_2_phase1_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

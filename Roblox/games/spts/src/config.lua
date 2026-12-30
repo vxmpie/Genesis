@@ -192,6 +192,14 @@ local DEFAULTS = {
     rep_hero_opportunist = false,
     rep_hero_target_tier = 5,
     rep_hero_opp_wait_alive_rank = true,
+    rep_oneshot_mult = 5.0,
+    rep_burst_probe_sec = 0.9,
+    rep_burst_stall_sec = 1.8,
+    rep_burst_ttk_sec = 3.5,
+    rep_abort_hp_pct = 55,
+    rep_ghost_escape = true,
+    rep_apex_bystander_veto = true,
+    rep_bystander_radius = 300,
 
     -- --- Quests & Upgrades ---
     q_auto_main = true,
@@ -226,6 +234,7 @@ local DEFAULTS = {
     up_auto_buy_event_gear = false,
     up_buy_mode = "Match Active Training",
     up_strict_priority = true,
+    up_smart_detour_enabled = true,
     up_priority_1 = "PP",
     up_priority_2 = "BT",
     up_priority_3 = "FS",
@@ -264,7 +273,7 @@ local DEFAULTS = {
     _v811_instant_tp_restored = true,
     _v861_clean_travel_migrated = true,
     _v862_restore_xp_popups_migrated = true,
-    config_schema_version = 910,
+    config_schema_version = 920,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -489,6 +498,38 @@ function Config.load()
             values.surv_nemesis_guard = true
         end
         values.config_schema_version = 910
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if loadedSchemaVer < 920 then
+        if decoded.rep_oneshot_mult == nil then
+            values.rep_oneshot_mult = DEFAULTS.rep_oneshot_mult
+        end
+        if decoded.rep_burst_probe_sec == nil then
+            values.rep_burst_probe_sec = DEFAULTS.rep_burst_probe_sec
+        end
+        if decoded.rep_burst_stall_sec == nil then
+            values.rep_burst_stall_sec = DEFAULTS.rep_burst_stall_sec
+        end
+        if decoded.rep_burst_ttk_sec == nil then
+            values.rep_burst_ttk_sec = DEFAULTS.rep_burst_ttk_sec
+        end
+        if decoded.rep_abort_hp_pct == nil then
+            values.rep_abort_hp_pct = DEFAULTS.rep_abort_hp_pct
+        end
+        if decoded.rep_ghost_escape == nil then
+            values.rep_ghost_escape = DEFAULTS.rep_ghost_escape
+        end
+        if decoded.rep_apex_bystander_veto == nil then
+            values.rep_apex_bystander_veto = DEFAULTS.rep_apex_bystander_veto
+        end
+        if decoded.rep_bystander_radius == nil then
+            values.rep_bystander_radius = DEFAULTS.rep_bystander_radius
+        end
+        if decoded.up_smart_detour_enabled == nil then
+            values.up_smart_detour_enabled = DEFAULTS.up_smart_detour_enabled
+        end
+        values.config_schema_version = 920
         dirty = true
         lastChangeAt = os.clock()
     end
