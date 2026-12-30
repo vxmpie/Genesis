@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v8.9.0",
-    commit = "ff018fc",
-    builtAt = "2026-12-30 14:24",
+    commit = "1afa55b",
+    builtAt = "2026-12-30 14:42",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "1afa55b", date = "2026-12-30", message = "feat(spts): add Grandmaster Brain service with domino lookahead, quest-loan ROI, and decision journal" },
+        { hash = "420cb9a", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from ff018fc" },
         { hash = "ff018fc", date = "2026-12-30", message = "feat(spts): add self-learning empirical cadence calibrator for exact ETA and efficiency" },
         { hash = "2a24986", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from 5a05794" },
         { hash = "5a05794", date = "2026-12-30", message = "fix(spts): enable high-ev periodic MK blitz, pre-reset sprint preemption, and training yield memory" },
         { hash = "89e18bf", date = "2026-12-30", message = "fix(dashboard): prevent spts dump sync race and polish phase 4 defaults" },
         { hash = "6459aa1", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from 185359b" },
         { hash = "185359b", date = "2026-12-30", message = "feat(spts): ship v8.9.0 BT thermal net-rate governor and smart server-hop yield memory" },
-        { hash = "13bf36b", date = "2026-12-30", message = "build(spts): bundle v8.8.0 main.lua from 2b00a61" },
-        { hash = "2b00a61", date = "2026-12-30", message = "feat(spts): ship v8.8.0 endgame macro brain, TP visibility, and 15-FPS verify fix" },
     },
 }
 end
@@ -13127,6 +13127,7 @@ local DEFAULTS = {
     q_periodic_reset_gate = true,
     q_periodic_ev_routing = true,
     q_pre_reset_sprint = true,
+    brain_domino_enabled = true,
     q_daily_max_eta_min = 120,
     q_weekly_max_eta_min = 720,
     q_auto_periodic_mob = false,
@@ -13496,6 +13497,12 @@ local function unload()
     KillLogService.destroy()
     RadarService.destroy()
     PerfService.destroy()
+    pcall(function()
+        local bs = require("services/brain_service")
+        if type(bs) == "table" and type(bs.destroy) == "function" then
+            bs.destroy()
+        end
+    end)
     Watcher.destroy()
     Movement.cleanup()
     UI.destroy()
@@ -17922,6 +17929,415 @@ function AutoBest.apply(hub, ctx, profileName)
 end
 
 return AutoBest
+end
+
+-- ================= MODULE: services/brain_service =================
+__modules["services/brain_service"] = function(require)
+-- --- Modules ---
+local Config = require("config")
+local Registry = require("registry")
+local State = require("state")
+local Watcher = require("watcher")
+
+-- --- Module ---
+local BrainService = {}
+
+local brainState = {
+    lastDecision = {
+        kind = "IDLE",
+        stat = nil,
+        label = nil,
+        rationale = "Standby",
+        dominoSavedSec = 0,
+        overlapCount = 0,
+        overlapTokens = 0,
+        score = 0,
+        updatedAt = 0,
+    },
+    lastLoggedSig = "",
+    lastLoggedAt = 0,
+    dominoCache = {
+        at = 0,
+        key = "",
+        result = nil,
+    },
+}
+
+-- --- Helpers ---
+local function statLogBucket(statCode)
+    local v = tonumber(State.getStat(statCode)) or 0
+    if v <= 0 or v ~= v or v == math.huge then
+        return "0"
+    end
+    return tostring(math.floor(math.log10(v) * 20 + 0.5))
+end
+
+local function isFinitePositive(v)
+    return type(v) == "number" and v == v and v > 0 and v < math.huge
+end
+
+-- --- Domino Breakpoint Evaluator ---
+function BrainService.evaluateDominoSnipe(opts)
+    local o = type(opts) == "table" and opts or {}
+    if Config.get("brain_domino_enabled") == false and o.bypassConfig ~= true then
+        return nil
+    end
+
+    local dailyTargets = type(o.dailyTargets) == "table" and o.dailyTargets or {}
+    local weeklyTargets = type(o.weeklyTargets) == "table" and o.weeklyTargets or {}
+    local now = os.clock()
+    local cacheKey = statLogBucket("FS")
+        .. "|" .. statLogBucket("BT")
+        .. "|" .. statLogBucket("PP")
+        .. "|" .. (o.hasDumbbellMobSync == true and "1" or "0")
+        .. "|" .. (o.concurrentMsJf == true and "1" or "0")
+        .. "|" .. tostring(#dailyTargets) .. ":" .. tostring(#weeklyTargets)
+
+    if o.bypassCache ~= true
+        and brainState.dominoCache.key == cacheKey
+        and (now - (tonumber(brainState.dominoCache.at) or 0)) < 1.0
+    then
+        return brainState.dominoCache.result
+    end
+
+    if type(Registry.getNextTrainingBreakpoint) ~= "function" then
+        if o.bypassCache ~= true then
+            brainState.dominoCache = { at = now, key = cacheKey, result = nil }
+        end
+        return nil
+    end
+
+    local best = nil
+    for _, stat in ipairs({ "FS", "BT", "PP" }) do
+        local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
+        if okBp and type(bp) == "table" and bp.unlocked ~= false then
+            local req = tonumber(bp.req) or 0
+            local cur = tonumber(bp.current) or (tonumber(State.getStat(stat)) or 0)
+            local jm = tonumber(bp.jumpMult) or 1
+            local pct = tonumber(bp.progressPct) or 0
+            local label = tostring(bp.label or (stat .. " Next Tier"))
+
+            local areaOk = true
+            if type(o.isAreaUnlocked) == "function" then
+                local okUnl, unl = pcall(o.isAreaUnlocked, stat)
+                areaOk = okUnl and (unl == true)
+            end
+
+            if req > cur and jm >= 2 and areaOk then
+                local curRate = 0
+                if type(o.getStatRate) == "function" then
+                    local okR, r = pcall(o.getStatRate, stat)
+                    curRate = (okR and tonumber(r)) or 0
+                elseif type(Registry.estimateStatRatePerSec) == "function" then
+                    local okR, r = pcall(Registry.estimateStatRatePerSec, stat, { useColdEstimate = true })
+                    curRate = (okR and tonumber(r)) or 0
+                end
+                if not isFinitePositive(curRate) then
+                    curRate = 0
+                end
+
+                local investSec = nil
+                if type(o.getPwEta) == "function" then
+                    local okPw, pw = pcall(o.getPwEta, stat, req)
+                    if okPw then
+                        investSec = tonumber(pw)
+                    end
+                else
+                    local estRate = curRate
+                    if estRate <= 0 and type(Registry.estimateStatRatePerSec) == "function" then
+                        local okR, r = pcall(Registry.estimateStatRatePerSec, stat, { useColdEstimate = true })
+                        estRate = (okR and tonumber(r)) or 0
+                    end
+                    if isFinitePositive(estRate) then
+                        if type(Registry.estimatePiecewiseEta) == "function" then
+                            local okPw, pw = pcall(Registry.estimatePiecewiseEta, stat, req, estRate)
+                            if okPw and type(pw) == "number" and pw == pw and pw >= 0 then
+                                investSec = pw
+                            end
+                        end
+                        if investSec == nil then
+                            investSec = math.max(0, (req - cur) / estRate)
+                        end
+                    end
+                end
+
+                if isFinitePositive(investSec) and investSec <= 14400 then
+                    local needDelta = math.max(0, req - cur)
+                    local dominoSavedSec = 0
+                    local overlapCount = 0
+                    local overlapTokens = 0
+
+                    for _, list in ipairs({ dailyTargets, weeklyTargets }) do
+                        if type(list) == "table" then
+                            for _, q in ipairs(list) do
+                                if type(q) == "table"
+                                    and q.kind == "stat"
+                                    and q.statCode == stat
+                                    and q.met ~= true
+                                    and (tonumber(q.remaining) or 0) > 0
+                                then
+                                    local rem = tonumber(q.remaining) or 0
+                                    local rSec = tonumber(q.resetSec) or math.huge
+                                    if curRate > 0 then
+                                        local qBefore = rem / curRate
+                                        local qAfter = rem / (curRate * jm)
+                                        if (investSec + qAfter) <= (rSec * 0.92) then
+                                            dominoSavedSec = math.min(
+                                                48 * 3600,
+                                                dominoSavedSec + math.min(24 * 3600, math.max(0, qBefore - qAfter))
+                                            )
+                                        end
+                                    end
+                                    if rem <= (needDelta * 1.15) and investSec <= (rSec * 0.92) then
+                                        overlapCount = overlapCount + 1
+                                        overlapTokens = overlapTokens + (tonumber(q.rewardTokens) or 0)
+                                    end
+                                end
+                            end
+                        end
+                    end
+
+                    local synergyMult = 1.0
+                    if stat == "FS" and o.hasDumbbellMobSync == true then
+                        synergyMult = synergyMult * 1.25
+                    end
+                    if stat == "PP" and o.concurrentMsJf == true and jm < 10 then
+                        synergyMult = synergyMult * 0.85
+                    end
+                    if overlapCount > 0 then
+                        synergyMult = synergyMult + math.min(0.40, overlapCount * 0.15)
+                    end
+
+                    local isQuickCliff = (jm >= 2 and investSec <= 1200 and pct >= 75)
+                    local isMegaCliff = (jm >= 20 and investSec <= 14400 and pct >= 20)
+                    local isDominoWin = (jm >= 5 and investSec <= 10800 and dominoSavedSec >= (investSec * 1.25))
+
+                    if isQuickCliff or isMegaCliff or isDominoWin then
+                        local score = ((jm + (dominoSavedSec / 1800)) * synergyMult) / math.max(investSec / 60, 1)
+                        local origCap = isMegaCliff and 14400 or (isDominoWin and 10800 or 1200)
+                        local rationale = string.format(
+                            "Snipe %s %s (x%s): %s invest",
+                            stat,
+                            label,
+                            State.formatNumber(jm),
+                            State.formatDuration(investSec)
+                        )
+                        if dominoSavedSec >= 300 then
+                            rationale = rationale .. string.format(" saves %s", State.formatDuration(dominoSavedSec))
+                        end
+                        if overlapCount > 0 then
+                            rationale = rationale .. string.format(" +%dQ overlap", overlapCount)
+                        end
+
+                        local better = false
+                        if best == nil then
+                            better = true
+                        elseif score ~= best.score then
+                            better = score > best.score
+                        elseif dominoSavedSec ~= best.dominoSavedSec then
+                            better = dominoSavedSec > best.dominoSavedSec
+                        elseif jm ~= best.jumpMult then
+                            better = jm > best.jumpMult
+                        else
+                            better = stat < best.stat
+                        end
+
+                        if better then
+                            best = {
+                                stat = stat,
+                                targetReq = req,
+                                label = label,
+                                jumpMult = jm,
+                                pct = pct,
+                                etaSec = investSec,
+                                origCap = origCap,
+                                dominoSavedSec = dominoSavedSec,
+                                overlapCount = overlapCount,
+                                overlapTokens = overlapTokens,
+                                synergyMult = synergyMult,
+                                score = score,
+                                rationale = rationale,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if o.bypassCache ~= true then
+        brainState.dominoCache = {
+            at = now,
+            key = cacheKey,
+            result = best,
+        }
+    end
+    return best
+end
+
+-- --- Quest-Funded Token Loan Evaluator ---
+function BrainService.evaluateQuestLoanUpgrade(anchorStat, activePrice, candidates, tokens, reserve, tokenRatePerSec, weeklyTargets, getUpgradeInfoFn)
+    if Config.get("brain_domino_enabled") == false then
+        return nil
+    end
+    local aPrice = tonumber(activePrice) or 0
+    local tok = tonumber(tokens)
+    local res = tonumber(reserve)
+    if aPrice <= 0 or tok == nil or res == nil then
+        return nil
+    end
+    if type(candidates) ~= "table" or type(weeklyTargets) ~= "table" or type(getUpgradeInfoFn) ~= "function" then
+        return nil
+    end
+    if aPrice <= (tok - res) then
+        return nil
+    end
+
+    local rate = math.max(0, tonumber(tokenRatePerSec) or 0)
+    local best = nil
+    local seen = {}
+    for _, c in ipairs(candidates) do
+        local code = (type(c) == "table") and tostring(c.code or "") or tostring(c or "")
+        if code ~= anchorStat and (code == "FS" or code == "BT" or code == "PP") and not seen[code] then
+            seen[code] = true
+            local okInfo, rawPrice, rawNextMulti = pcall(getUpgradeInfoFn, code)
+            local secPrice = (okInfo and tonumber(rawPrice)) or 0
+            local secNextMulti = (okInfo and tonumber(rawNextMulti)) or 0
+            if secPrice > 0 and (tok - secPrice) >= res and secPrice <= (aPrice * 0.35) then
+                local curMulti = tonumber(State.getMultiplier(code)) or 0
+                local factor = (curMulti > 0 and secNextMulti > curMulti) and (secNextMulti / curMulti) or 2
+                if factor > 1.01 then
+                    for _, q in ipairs(weeklyTargets) do
+                        if type(q) == "table"
+                            and q.kind == "stat"
+                            and q.statCode == code
+                            and q.met ~= true
+                            and q.eligible == true
+                        then
+                            local rewardTokens = tonumber(q.rewardTokens) or 0
+                            local qEtaSec = tonumber(q.etaSec) or math.huge
+                            local resetSec = tonumber(q.resetSec) or math.huge
+                            if rewardTokens >= (secPrice * 1.5) and qEtaSec > 0 and qEtaSec <= 14400 then
+                                local qNewEtaSec = qEtaSec / factor
+                                local qSavedSec = qEtaSec - qNewEtaSec
+                                if qSavedSec >= 300
+                                    and qNewEtaSec <= (resetSec * 0.92)
+                                    and ((qSavedSec * rate) + rewardTokens) >= (secPrice * 1.4)
+                                then
+                                    local score = (rewardTokens - secPrice) / math.max(qNewEtaSec / 60, 1)
+                                    local questKey = tostring(q.questKey or q.name or (code .. "_Weekly"))
+                                    if best == nil
+                                        or score > best.score
+                                        or (score == best.score and qSavedSec > best.savedSec)
+                                        or (score == best.score and qSavedSec == best.savedSec and code < best.code)
+                                    then
+                                        best = {
+                                            code = code,
+                                            questKey = questKey,
+                                            rewardTokens = rewardTokens,
+                                            price = secPrice,
+                                            savedSec = qSavedSec,
+                                            score = score,
+                                        }
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if best ~= nil then
+        return {
+            decision = "QUEST_LOAN_BUY",
+            detourStat = best.code,
+            questKey = best.questKey,
+            rewardTokens = best.rewardTokens,
+            price = best.price,
+            savedSec = best.savedSec,
+            reason = string.format(
+                "loan %s (%s Tok -> %s +%s)",
+                best.code,
+                State.formatNumber(best.price),
+                tostring(best.questKey),
+                State.formatNumber(best.rewardTokens)
+            ),
+        }
+    end
+    return nil
+end
+
+-- --- Explainability Journal ---
+function BrainService.recordDecision(kind, stat, rationale, meta)
+    local m = type(meta) == "table" and meta or {}
+    local kindStr = tostring(kind or "IDLE")
+    local statStr = stat ~= nil and tostring(stat) or nil
+    local labelStr = m.label ~= nil and tostring(m.label) or nil
+    local rationaleStr = tostring(rationale or kindStr)
+
+    brainState.lastDecision = {
+        kind = kindStr,
+        stat = statStr,
+        label = labelStr,
+        rationale = rationaleStr,
+        dominoSavedSec = tonumber(m.dominoSavedSec) or 0,
+        overlapCount = tonumber(m.overlapCount) or 0,
+        overlapTokens = tonumber(m.overlapTokens) or 0,
+        score = tonumber(m.score) or 0,
+        updatedAt = os.time(),
+    }
+
+    local sig = tostring(kind or "")
+        .. "|" .. tostring(stat or "")
+        .. "|" .. tostring((type(meta) == "table" and meta.label) or rationale or "")
+    local now = os.clock()
+    if sig ~= "" and (sig ~= brainState.lastLoggedSig or (now - (tonumber(brainState.lastLoggedAt) or 0)) >= 600.0) then
+        brainState.lastLoggedSig = sig
+        brainState.lastLoggedAt = now
+        Watcher.recordAction("BRAIN", string.sub(tostring(rationale or kind), 1, 140))
+    end
+end
+
+function BrainService.getDecisionSummary()
+    local d = brainState.lastDecision
+    return {
+        kind = tostring(d.kind or "IDLE"),
+        stat = d.stat ~= nil and tostring(d.stat) or nil,
+        label = d.label ~= nil and tostring(d.label) or nil,
+        rationale = tostring(d.rationale or "Standby"),
+        dominoSavedSec = tonumber(d.dominoSavedSec) or 0,
+        overlapCount = tonumber(d.overlapCount) or 0,
+        overlapTokens = tonumber(d.overlapTokens) or 0,
+        score = tonumber(d.score) or 0,
+        updatedAt = tonumber(d.updatedAt) or 0,
+    }
+end
+
+-- --- Lifecycle ---
+function BrainService.destroy()
+    brainState.lastDecision = {
+        kind = "IDLE",
+        stat = nil,
+        label = nil,
+        rationale = "Standby",
+        dominoSavedSec = 0,
+        overlapCount = 0,
+        overlapTokens = 0,
+        score = 0,
+        updatedAt = 0,
+    }
+    brainState.lastLoggedSig = ""
+    brainState.lastLoggedAt = 0
+    brainState.dominoCache = {
+        at = 0,
+        key = "",
+        result = nil,
+    }
+end
+
+return BrainService
 end
 
 -- ================= MODULE: services/combat_service =================
@@ -34965,9 +35381,23 @@ local tsState = {
     lastGuardSquadCheckAt = 0,
     lastGuardSquadFireAt = 0,
     breakpointSnipe = nil,
+    brainSvc = nil,
     unknownHopTimestamps = {},
     unknownHopCircuitUntil = 0,
 }
+
+tsState.getBrainService = function()
+    if tsState.brainSvc ~= nil then
+        return tsState.brainSvc or nil
+    end
+    local okB, bs = pcall(require, "services/brain_service")
+    if okB and type(bs) == "table" then
+        tsState.brainSvc = bs
+        return bs
+    end
+    tsState.brainSvc = false
+    return nil
+end
 local isHopping = false
 local hopShieldUntil = 0
 local lastRespawnAt = 0
@@ -36861,6 +37291,12 @@ function TrainService.getActiveZonePushEta()
 end
 
 function TrainService.resolveTargetStat()
+    local function recordBrain(kind, stat, rationale, meta)
+        local brain = tsState.getBrainService()
+        if brain and type(brain.recordDecision) == "function" then
+            pcall(brain.recordDecision, kind, stat, rationale, meta)
+        end
+    end
     local mode = tostring(Config.get("tr_mode") or "Single Stat")
     local preTarget = nil
     if mode == "Quest Priority Auto" or mode == "Main Quest Auto" then
@@ -36871,16 +37307,38 @@ function TrainService.resolveTargetStat()
                 zonePushState.activeInfo = nil
                 tsState.breakpointSnipe = nil
                 if preTarget.statCode then
+                    recordBrain(
+                        "PRIORITY",
+                        preTarget.statCode,
+                        string.format("%s Quest: %s (%s)", qType, tostring(preTarget.name or preTarget.questKey or preTarget.statCode), preTarget.statCode),
+                        { label = preTarget.name or qType }
+                    )
                     return preTarget.statCode, "priority_" .. string.lower(qType)
                 elseif preTarget.kind == "extra" then
+                    local evVal = tonumber(preTarget.evTokensPerHr) or 0
+                    local mobRat = evVal > 0
+                        and string.format("%s Mob Quest: %s (%s Tok/hr)", qType, tostring(preTarget.name or preTarget.questKey or "MK"), State.formatNumber(evVal))
+                        or string.format("%s Mob Quest: %s", qType, tostring(preTarget.name or preTarget.questKey or "MK"))
+                    recordBrain("MOB_EV", "Mobs", mobRat, { label = preTarget.name or preTarget.questKey or "MK" })
                     return nil, "quest_mob"
                 end
             elseif preTarget.preResetSprint == true then
                 zonePushState.activeInfo = nil
                 tsState.breakpointSnipe = nil
                 if preTarget.statCode then
+                    recordBrain(
+                        "SPRINT",
+                        preTarget.statCode,
+                        string.format("Pre-Reset Sprint: %s (%s left)", tostring(preTarget.name or preTarget.statCode), State.formatDuration(tonumber(preTarget.resetSec) or 0)),
+                        { label = preTarget.name or preTarget.questKey or "Sprint" }
+                    )
                     return preTarget.statCode, "priority_sprint"
                 elseif preTarget.kind == "extra" then
+                    local evVal = tonumber(preTarget.evTokensPerHr) or 0
+                    local spRat = evVal > 0
+                        and string.format("Pre-Reset Mob Sprint: %s (%s Tok/hr)", tostring(preTarget.name or preTarget.questKey or "MK"), State.formatNumber(evVal))
+                        or string.format("Pre-Reset Mob Sprint: %s", tostring(preTarget.name or preTarget.questKey or "MK"))
+                    recordBrain("SPRINT", "Mobs", spRat, { label = preTarget.name or preTarget.questKey or "SprintMK" })
                     return nil, "quest_mob"
                 end
             elseif qType == "Daily"
@@ -36890,6 +37348,12 @@ function TrainService.resolveTargetStat()
             then
                 zonePushState.activeInfo = nil
                 tsState.breakpointSnipe = nil
+                recordBrain(
+                    "SPRINT",
+                    preTarget.statCode,
+                    string.format("Urgent Daily: %s (%s left)", tostring(preTarget.name or preTarget.statCode), State.formatDuration(tonumber(preTarget.resetSec) or 0)),
+                    { label = preTarget.name or preTarget.questKey or "UrgentDaily" }
+                )
                 return preTarget.statCode, "priority_daily"
             end
         end
@@ -36966,15 +37430,37 @@ function TrainService.resolveTargetStat()
                         current = cur,
                         req = targetReq,
                         etaSec = refreshedPw,
+                        rationale = active.rationale,
+                        dominoSavedSec = active.dominoSavedSec,
+                        overlapCount = active.overlapCount,
                     }
+                    recordBrain(
+                        "SNIPE",
+                        active.stat,
+                        active.rationale or string.format("Hold Snipe %s %s (x%s)", tostring(active.stat), tostring(active.label), State.formatNumber(active.jumpMult or 1)),
+                        active
+                    )
                     return active.stat
                 end
                 tsState.breakpointSnipe = nil
             end
         end
         local best = nil
-        local bestScore = -1
-        if type(Registry.getNextTrainingBreakpoint) == "function" then
+        local brain = (Config.get("brain_domino_enabled") ~= false) and tsState.getBrainService() or nil
+        if brain and type(brain.evaluateDominoSnipe) == "function" then
+            local okDom, domBest = pcall(brain.evaluateDominoSnipe, {
+                getPwEta = getPwEta,
+                isAreaUnlocked = isStatAreaUnlocked,
+                dailyTargets = QuestService.getDailyQuestTargets(),
+                weeklyTargets = QuestService.getWeeklyQuestTargets(),
+                hasDumbbellMobSync = (Config.get("tr_dumbbell_farm_mobs") == true and TrainService.hasUnlockedDumbbell() == true),
+                concurrentMsJf = (Config.get("tr_concurrent_ms_jf") == true),
+            })
+            if okDom and type(domBest) == "table" and domBest.stat then
+                best = domBest
+            end
+        elseif type(Registry.getNextTrainingBreakpoint) == "function" then
+            local bestScore = -1
             for _, stat in ipairs({ "FS", "BT", "PP" }) do
                 local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
                 if okBp and type(bp) == "table" and bp.unlocked ~= false then
@@ -37016,7 +37502,16 @@ function TrainService.resolveTargetStat()
                 current = tonumber(State.getStat(best.stat)) or 0,
                 req = best.targetReq,
                 etaSec = best.etaSec,
+                dominoSavedSec = best.dominoSavedSec,
+                overlapCount = best.overlapCount,
+                rationale = best.rationale,
             }
+            recordBrain(
+                "SNIPE",
+                best.stat,
+                best.rationale or string.format("Snipe %s %s (x%s): %s invest", tostring(best.stat), tostring(best.label), State.formatNumber(best.jumpMult or 1), State.formatDuration(best.etaSec or 0)),
+                best
+            )
             return best.stat
         end
         return nil
@@ -37108,15 +37603,27 @@ function TrainService.resolveTargetStat()
         local target = preTarget or QuestService.getNextPrioritizedTarget()
         if target then
             if target.statCode then
+                local evVal = tonumber(target.evTokensPerHr) or 0
+                local qRat = evVal > 0
+                    and string.format("%s (%s): %s Tok/hr", tostring(target.name or target.questType or "Quest"), target.statCode, State.formatNumber(evVal))
+                    or string.format("%s (%s)", tostring(target.name or target.questType or "Quest"), target.statCode)
+                recordBrain("QUEST_EV", target.statCode, qRat, { label = target.name or target.questKey or target.statCode })
                 return target.statCode, "priority_" .. string.lower(tostring(target.questType or "quest"))
             elseif target.kind == "extra" then
+                local evVal = tonumber(target.evTokensPerHr) or 0
+                local mobRat = evVal > 0
+                    and string.format("%s Mob Quest: %s (%s Tok/hr)", tostring(target.questType or "Quest"), tostring(target.name or target.questKey or "MK"), State.formatNumber(evVal))
+                    or string.format("%s Mob Quest: %s", tostring(target.questType or "Quest"), tostring(target.name or target.questKey or "MK"))
+                recordBrain("MOB_EV", "Mobs", mobRat, { label = target.name or target.questKey or "MK" })
                 return nil, "quest_mob"
             end
         end
         if State.getStat("MainQuestNo") == 0 and Config.get("q_auto_main") == true and not State.isDataDesynced() then
             return nil, "quest_ready"
         end
-        return tostring(Config.get("tr_fallback_stat") or "BT"), "quest_ready"
+        local fbStat = tostring(Config.get("tr_fallback_stat") or "BT")
+        recordBrain("FALLBACK", fbStat, "Quest goals met -> Fallback " .. fbStat, { label = "Fallback:" .. fbStat })
+        return fbStat, "quest_ready"
     elseif mode == "Target Queue" then
         local queue = {
             { stat = "FS", key = "tr_target_fs" },
@@ -40649,6 +41156,7 @@ function TrainService.destroy()
     badServerState.yieldMem.lastFlushAt = 0
     tsState.unknownHopTimestamps = {}
     tsState.unknownHopCircuitUntil = 0
+    tsState.brainSvc = nil
     proxDodgeUntil = 0
     State.isProxDodgeActive = false
     proxWaitStartedAt = 0
@@ -40920,6 +41428,35 @@ function UpgradeService.evaluateMultiBuyCliff(activeStat, candidates, tokens, re
                 State.formatDuration(best.delaySec)
             ),
         }
+    end
+    if Config.get("brain_domino_enabled") ~= false then
+        local okB, brain = pcall(require, "services/brain_service")
+        if okB and type(brain) == "table" and type(brain.evaluateQuestLoanUpgrade) == "function" then
+            local weeklyTargets = {}
+            if lazyQuestSvc and type(lazyQuestSvc.getWeeklyQuestTargets) == "function" then
+                local okWt, wt = pcall(lazyQuestSvc.getWeeklyQuestTargets)
+                if okWt and type(wt) == "table" then
+                    weeklyTargets = wt
+                end
+            end
+            local loan = brain.evaluateQuestLoanUpgrade(
+                anchorStat,
+                activePrice,
+                pool,
+                tok,
+                res,
+                rate,
+                weeklyTargets,
+                UpgradeService.getUpgradeInfo
+            )
+            if type(loan) == "table" and loan.decision == "QUEST_LOAN_BUY" and VALID_STAT_SET[loan.detourStat] then
+                return {
+                    decision = "DETOUR_BUY",
+                    detourStat = loan.detourStat,
+                    reason = loan.reason,
+                }
+            end
+        end
     end
     return {
         decision = "HOLD_ACTIVE",
@@ -46920,6 +47457,17 @@ local function resolveHeroState(sharedSnap)
         dkLine,
         traceTxt
     )
+    local okB, bs = pcall(require, "services/brain_service")
+    if okB and type(bs) == "table" and type(bs.getDecisionSummary) == "function" then
+        local okBd, bd = pcall(bs.getDecisionSummary)
+        if okBd and type(bd) == "table" and type(bd.rationale) == "string" and #bd.rationale > 0 and bd.kind ~= "IDLE" then
+            local rat = bd.rationale
+            if #rat > 84 then
+                rat = string.sub(rat, 1, 81) .. "..."
+            end
+            metrics = metrics .. string.format('\n<font color="#38BDF8">Brain: %s</font>', Theme.escapeRichText(rat))
+        end
+    end
     local heroTitle = mode
     if string.find(doing, "Blitz", 1, true) then
         heroTitle = "Shard Blitz"
@@ -59215,6 +59763,16 @@ function Watcher.dumpNow()
         end)(),
         efficiency = computeEfficiencyTelemetry(),
         empiricalCadence = (type(Registry.getEmpiricalCadenceSnapshot) == "function") and Registry.getEmpiricalCadenceSnapshot() or nil,
+        brainDecision = (function()
+            local okBs, bs = pcall(require, "services/brain_service")
+            if okBs and type(bs) == "table" and type(bs.getDecisionSummary) == "function" then
+                local okBd, bd = pcall(bs.getDecisionSummary)
+                if okBd then
+                    return bd
+                end
+            end
+            return nil
+        end)(),
     }
     local okEnc, json = pcall(function()
         return HttpService:JSONEncode(payload)
