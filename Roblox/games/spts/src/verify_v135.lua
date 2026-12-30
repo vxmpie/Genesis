@@ -470,8 +470,14 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.0.0"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.1.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
+    if type(report.v910) == "table" then
+        record("v910SchemaMigrated", report.v910.schemaMigrated == true, report.v910.schemaVersion)
+        record("v910SmartMsJfPacingReady", report.v910.smartMsJfPacingReady == true, report.v910.msJfPacing)
+        record("v910SuperDominoReady", report.v910.superDominoReady == true, report.v910.superDominoReady)
+        record("v910NemesisGuardReady", report.v910.nemesisGuardReady == true, report.v910.nemesisGuard)
+    end
     if type(report.v900) == "table" then
         record("v900EmpiricalCadenceReady", report.v900.empiricalCadenceReady == true, report.v900.empiricalCadence)
         record("v900GrandmasterBrainReady", report.v900.grandmasterBrainReady == true, report.v900.brainDecision)
@@ -1782,7 +1788,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.0.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.1.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -2026,9 +2032,66 @@ local function collectV900Audit(svc, trainSvc, combatSvc, perfSvc, gearSvc)
     }
 end
 
+local function collectV910Audit(svc, trainSvc)
+    local killLogSvc = resolveService(svc, "KillLogService", "services/killlog_service")
+    local repSvc = resolveService(svc, "RepService", "services/rep_service")
+    local okBrain, brainSvc = pcall(require, "services/brain_service")
+
+    local schemaVersion = tonumber(Config.get("config_schema_version")) or 0
+    local schemaMigrated = (schemaVersion >= 910)
+
+    local msJfPacing = (trainSvc and type(trainSvc.getConcurrentMsJfPacingInfo) == "function")
+        and safeCall(trainSvc.getConcurrentMsJfPacingInfo)
+        or nil
+    local smartMsJfPacingReady = false
+    if trainSvc ~= nil and type(trainSvc.computeConcurrentMsJfInterval) == "function" and type(msJfPacing) == "table" then
+        local fastInt = safeCall(trainSvc.computeConcurrentMsJfInterval, "MS", true)
+        local ecoInt = safeCall(trainSvc.computeConcurrentMsJfInterval, "MS", false)
+        if isFiniteNumber(fastInt) and isFiniteNumber(ecoInt) then
+            if Config.get("tr_ms_jf_smart_pacing") ~= false then
+                smartMsJfPacingReady = (fastInt < 3.0) and (ecoInt >= 6.0)
+            else
+                smartMsJfPacingReady = true
+            end
+        end
+    end
+
+    local brainDecision = (okBrain and type(brainSvc) == "table" and type(brainSvc.getDecisionSummary) == "function")
+        and safeCall(brainSvc.getDecisionSummary)
+        or nil
+    local superDominoReady = okBrain
+        and type(brainSvc) == "table"
+        and type(brainSvc.evaluateDominoSnipe) == "function"
+        and type(brainSvc.getDecisionSummary) == "function"
+        and Config.get("brain_super_domino_enabled") ~= nil
+        and type(brainDecision) == "table"
+        and brainDecision.superDomino ~= nil
+
+    local nemesisGuard = (trainSvc and type(trainSvc.getNemesisGuardStatus) == "function")
+        and safeCall(trainSvc.getNemesisGuardStatus)
+        or nil
+    local nemesisGuardReady = killLogSvc ~= nil
+        and type(killLogSvc.isNemesis) == "function"
+        and type(killLogSvc.getOnlineNemeses) == "function"
+        and repSvc ~= nil
+        and trainSvc ~= nil
+        and type(trainSvc.evaluateNemesisRisk) == "function"
+        and type(nemesisGuard) == "table"
+
+    return {
+        schemaVersion = schemaVersion,
+        schemaMigrated = schemaMigrated,
+        smartMsJfPacingReady = smartMsJfPacingReady,
+        msJfPacing = msJfPacing,
+        superDominoReady = superDominoReady,
+        nemesisGuardReady = nemesisGuardReady,
+        nemesisGuard = nemesisGuard,
+    }
+end
+
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v9.0.0 already running", nil
+        return false, "Verify v9.1.0 already running", nil
     end
     verifyState.running = true
 
@@ -2049,7 +2112,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.0.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.1.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -2327,6 +2390,7 @@ function VerifyV135.run(services)
             v880 = collectV880Audit(svc, upgradeSvc, questSvc),
             v890 = collectV890Audit(trainSvc),
             v900 = collectV900Audit(svc, trainSvc, combatSvc, perfSvc, gearSvc),
+            v910 = collectV910Audit(svc, trainSvc),
             v137 = v137Audit,
             v138 = v138Audit,
             v139 = v139Audit,
@@ -2353,7 +2417,7 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v9.0.0: %d/%d passed (%d failed)%s",
+            "Verify v9.1.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
@@ -2365,7 +2429,7 @@ function VerifyV135.run(services)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v9.0.0 error: " .. tostring(okOut)
+        local errMsg = "Verify v9.1.0 error: " .. tostring(okOut)
         Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
