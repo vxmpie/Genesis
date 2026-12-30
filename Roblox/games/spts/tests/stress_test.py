@@ -12423,6 +12423,7 @@ def test_v9_0_phase5_contracts() -> None:
     )
 
     # 3. PerfService Adaptive FPS Gearshift (30 high-demand / 15 AFK after 5s / never overrides 3D off)
+    set3d_fn = perf_src.split("function PerfService.set3dRenderDisabled(disabled)", 1)[1].split("-- --- Extreme AFK / Potato Mode ---", 1)[0]
     afps_fn = perf_src.split("function cpuKillState.stepAdaptiveFps(now)", 1)[1].split("function PerfService.stepFast()", 1)[0]
     pfast_fn = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
     pstats_fn = perf_src.split("function PerfService.getStats()", 1)[1].split("function PerfService.destroy()", 1)[0]
@@ -12454,6 +12455,27 @@ def test_v9_0_phase5_contracts() -> None:
         and "cpuKillState.adaptiveFpsTarget = 0" in pdestroy_fn
         and "cpuKillState.adaptiveFpsHighUntil = 0" in pdestroy_fn
         and "cpuKillState.lastAdaptiveFpsAt = 0" in pdestroy_fn,
+    )
+    afps_off_block = afps_fn.split('if Config.get("perf_adaptive_fps") ~= true then', 1)[1].split("return", 1)[0]
+    afps_3doff_branch = (
+        afps_off_block.split('if cpuKillState.adaptiveFpsMode == "3D_OFF_15" then', 1)[1].split('elseif cpuKillState.adaptiveFpsMode ~= "OFF" then', 1)[0]
+        if 'if cpuKillState.adaptiveFpsMode == "3D_OFF_15" then' in afps_off_block
+        and 'elseif cpuKillState.adaptiveFpsMode ~= "OFF" then' in afps_off_block
+        else ""
+    )
+    check(
+        "v9.0.P5.AdaptiveFps3dOffResetTransition",
+        "if renderDisabled == true then" in set3d_fn
+        and 'cpuKillState.adaptiveFpsMode = "3D_OFF_15"' in set3d_fn
+        and "cpuKillState.adaptiveFpsTarget = 15" in set3d_fn
+        and 'elseif Config.get("perf_adaptive_fps") ~= true then' in set3d_fn
+        and 'cpuKillState.adaptiveFpsMode = "OFF"' in set3d_fn
+        and "cpuKillState.adaptiveFpsTarget = 0" in set3d_fn
+        and 'cpuKillState.adaptiveFpsMode = "OFF"' in afps_3doff_branch
+        and "cpuKillState.adaptiveFpsTarget = 0" in afps_3doff_branch
+        and "applyFpsCapFor3d(false)" not in afps_3doff_branch
+        and 'elseif cpuKillState.adaptiveFpsMode ~= "OFF" then' in afps_off_block
+        and "applyFpsCapFor3d(false)" in afps_off_block,
     )
 
     # 4. GearService Shop Collection Harvester + Oracle card/execute + TabProgression UI

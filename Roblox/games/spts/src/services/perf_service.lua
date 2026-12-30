@@ -1235,6 +1235,13 @@ function PerfService.set3dRenderDisabled(disabled)
         RunService:Set3dRenderingEnabled(not renderDisabled)
     end)
     applyFpsCapFor3d(renderDisabled)
+    if renderDisabled == true then
+        cpuKillState.adaptiveFpsMode = "3D_OFF_15"
+        cpuKillState.adaptiveFpsTarget = 15
+    elseif Config.get("perf_adaptive_fps") ~= true then
+        cpuKillState.adaptiveFpsMode = "OFF"
+        cpuKillState.adaptiveFpsTarget = 0
+    end
     if type(toggleSyncFn) == "function" then
         pcall(toggleSyncFn, "perf_3d_disabled", renderDisabled)
     end
@@ -1850,7 +1857,10 @@ function cpuKillState.stepAdaptiveFps(now)
         return
     end
     if Config.get("perf_adaptive_fps") ~= true then
-        if cpuKillState.adaptiveFpsMode ~= "OFF" and cpuKillState.adaptiveFpsMode ~= "3D_OFF_15" then
+        if cpuKillState.adaptiveFpsMode == "3D_OFF_15" then
+            cpuKillState.adaptiveFpsMode = "OFF"
+            cpuKillState.adaptiveFpsTarget = 0
+        elseif cpuKillState.adaptiveFpsMode ~= "OFF" then
             cpuKillState.adaptiveFpsMode = "OFF"
             cpuKillState.adaptiveFpsTarget = 0
             applyFpsCapFor3d(false)
