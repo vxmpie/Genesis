@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v8.9.0",
-    commit = "1afa55b",
-    builtAt = "2026-12-30 14:42",
+    commit = "fa3fae4",
+    builtAt = "2026-12-30 18:02",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "fa3fae4", date = "2026-12-30", message = "feat(spts): add threat-tiered 620-stud proximity, AliveTime DEFCON, update handover, and 1-click PvP modes" },
+        { hash = "388957c", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from 1afa55b" },
         { hash = "1afa55b", date = "2026-12-30", message = "feat(spts): add Grandmaster Brain service with domino lookahead, quest-loan ROI, and decision journal" },
         { hash = "420cb9a", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from ff018fc" },
         { hash = "ff018fc", date = "2026-12-30", message = "feat(spts): add self-learning empirical cadence calibrator for exact ETA and efficiency" },
         { hash = "2a24986", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from 5a05794" },
         { hash = "5a05794", date = "2026-12-30", message = "fix(spts): enable high-ev periodic MK blitz, pre-reset sprint preemption, and training yield memory" },
         { hash = "89e18bf", date = "2026-12-30", message = "fix(dashboard): prevent spts dump sync race and polish phase 4 defaults" },
-        { hash = "6459aa1", date = "2026-12-30", message = "build(spts): bundle v8.9.0 main.lua from 185359b" },
-        { hash = "185359b", date = "2026-12-30", message = "feat(spts): ship v8.9.0 BT thermal net-rate governor and smart server-hop yield memory" },
     },
 }
 end
@@ -13014,6 +13014,8 @@ local DEFAULTS = {
     surv_prox_farm_smart_only = true,
     surv_prox_farm_zone_sidestep = true,
     surv_prox_hop_grace_sec = 30,
+    surv_threat_tiered_prox = true,
+    surv_alive_insurance = true,
     surv_ui_dodge = true,
     surv_ui_endurance_pct = 50,
     surv_ui_return_delay = 1.8,
@@ -17638,6 +17640,8 @@ local VALID_PROFILES = {
     auto_optimal = true,
     max_shards = true,
     ultra_stealth = true,
+    hero_hunter = true,
+    pvp_rampage = true,
 }
 
 -- --- Helpers ---
@@ -17716,6 +17720,7 @@ local function buildOptimalBasePatch(isPrivate)
         q_periodic_reset_gate = true,
         q_periodic_ev_routing = true,
         q_auto_periodic_mob = true,
+        rep_enabled = false,
         rep_hero_opportunist = true,
         rep_hero_opp_wait_alive_rank = true,
         event_auto_accept_enabled = true,
@@ -17761,6 +17766,8 @@ local function buildOptimalBasePatch(isPrivate)
         surv_prox_farm_allow_squad = true,
         surv_prox_farm_zone_sidestep = true,
         surv_prox_hop_grace_sec = 30,
+        surv_threat_tiered_prox = true,
+        surv_alive_insurance = true,
         surv_low_pop_hop = true,
         surv_hop_max_players = 6,
         surv_crowd_hop_enabled = true,
@@ -17850,6 +17857,58 @@ function AutoBest.computeBestPatch(profileName)
         patch.perf_extreme_afk = true
         patch.cb_stealth_mode = true
         patch.surv_strict_stealth = true
+    elseif canonical == "hero_hunter" then
+        patch.tr_enabled = false
+        patch.cb_enabled = false
+        patch.cb_hunt_index_enabled = false
+        patch.event_xmas_auto_enabled = false
+        patch.rep_enabled = true
+        patch.rep_side = "Hero Farm"
+        patch.rep_include_innocent = false
+        patch.rep_skip_friends = true
+        patch.rep_skip_allies = true
+        patch.rep_prioritize_revenge = true
+        patch.rep_safe_only = true
+        patch.rep_fs_safety_mult = 1.5
+        patch.rep_position_mode = "Stick Behind"
+        patch.rep_train_when_empty = false
+        patch.rep_hop_when_empty = true
+        patch.rep_hop_cooldown = 20
+        patch.surv_prox_train_enabled = false
+        patch.surv_prox_farm_enabled = false
+        patch.surv_crowd_hop_enabled = false
+        patch.surv_low_pop_hop = false
+        patch.surv_threat_alert_action = "Alert Only"
+        patch.surv_ui_dodge = true
+        patch.surv_low_hp_evade = true
+        patch.surv_admin_guard = true
+        patch.surv_auto_respawn = true
+    elseif canonical == "pvp_rampage" then
+        patch.tr_enabled = false
+        patch.cb_enabled = false
+        patch.cb_hunt_index_enabled = false
+        patch.event_xmas_auto_enabled = false
+        patch.rep_enabled = true
+        patch.rep_side = "All Players (Rampage)"
+        patch.rep_include_innocent = true
+        patch.rep_skip_friends = true
+        patch.rep_skip_allies = true
+        patch.rep_prioritize_revenge = true
+        patch.rep_safe_only = true
+        patch.rep_fs_safety_mult = 1.2
+        patch.rep_position_mode = "Stick Behind"
+        patch.rep_train_when_empty = false
+        patch.rep_hop_when_empty = true
+        patch.rep_hop_cooldown = 15
+        patch.surv_prox_train_enabled = false
+        patch.surv_prox_farm_enabled = false
+        patch.surv_crowd_hop_enabled = false
+        patch.surv_low_pop_hop = false
+        patch.surv_threat_alert_action = "Alert Only"
+        patch.surv_ui_dodge = true
+        patch.surv_low_hp_evade = true
+        patch.surv_admin_guard = true
+        patch.surv_auto_respawn = true
     end
 
     return patch, {
@@ -25238,7 +25297,7 @@ function DodgeService.setCampHoldHandler(fn)
 end
 
 local function isRepOrCounterActive()
-    return State.isCounterAttacking == true or State.activeMode == "Rep"
+    return State.isCounterAttacking == true or State.activeMode == "Rep" or Config.get("rep_enabled") == true
 end
 
 local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
@@ -26580,7 +26639,7 @@ function DodgeService.step()
             trackedThreatPart = nil
             local isFarmCamp = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
             local campProxAction = tostring(Config.get(isFarmCamp and "surv_prox_farm_action" or "surv_prox_train_action") or "Server Hop")
-            if campProxAction == "Server Hop" and (not State.isDeltaKeyLocked()) then
+            if campProxAction == "Server Hop" and (not State.isDeltaKeyLocked()) and (not isRepOrCounterActive()) then
                 State.uiDodgeHopRequested = true
                 State.uiDodgeHopReason = "UI Dodge Spot Camped"
             else
@@ -34333,6 +34392,12 @@ local function isSafeToEngage(hum, unlocked, plr)
     if myFS >= (maxHp * safetyMult) then
         return true
     end
+    if plr and unlocked and (unlocked.SwordRain == true or unlocked.SoulAttack == true) then
+        local invisAttr = plr:GetAttribute("SPTS_Invisible")
+        if type(invisAttr) == "number" and invisAttr > 0 and State.getStat("PP") >= (invisAttr * 111) then
+            return true
+        end
+    end
     return false
 end
 
@@ -34495,6 +34560,9 @@ end
 
 local function matchesSide(rep)
     local side = tostring(Config.get("rep_side") or "Villain Farm")
+    if side == "All Players (Rampage)" then
+        return true
+    end
     if side == "Hero Farm" then
         return rep < 0
     end
@@ -34554,7 +34622,10 @@ local function syncDamageFilterSettings()
         return
     end
     lastSettingKey = key
-    if side == "Hero Farm" then
+    if side == "All Players (Rampage)" then
+        applyDamageSwitches(true, true, true)
+        Watcher.recordAction("REP", "PvP Rampage: targeting ALL players (Heroes, Innocents, Villains)")
+    elseif side == "Hero Farm" then
         applyDamageSwitches(false, true, false)
         Watcher.recordAction("REP", "Enabled DmgVillains only for Hero Farm")
     elseif includeInnocent then
@@ -34734,6 +34805,7 @@ local function selectBestTarget(unlocked)
     local skipFriends = Config.get("rep_skip_friends") ~= false
     local skipAllies = Config.get("rep_skip_allies") ~= false
     local prioritizeRevenge = Config.get("rep_prioritize_revenge") == true
+    local isRampage = (tostring(Config.get("rep_side") or "") == "All Players (Rampage)")
     local bestPlr = nil
     local bestScore = math.huge
     local bestIsRevenge = false
@@ -34742,7 +34814,7 @@ local function selectBestTarget(unlocked)
         if plr ~= LocalPlayer then
             local blUntil = blacklistUntil[plr.UserId]
             local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
-            if (not blUntil or now >= blUntil) and (not isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and (not isAlly) then
+            if (not blUntil or now >= blUntil) and (isRampage or not isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and (not isAlly) then
                 local rep = RepService.getPlayerReputation(plr)
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local char = plr.Character
@@ -34961,6 +35033,7 @@ function RepService.getServerSummary()
     local now = os.clock()
     local skipFriends = Config.get("rep_skip_friends") ~= false
     local skipAllies = Config.get("rep_skip_allies") ~= false
+    local isRampage = (tostring(Config.get("rep_side") or "") == "All Players (Rampage)")
     local heroes, innocents, villains, valid = 0, 0, 0, 0
     local blacklisted = 0
     local cooldown24h = 0
@@ -34991,7 +35064,7 @@ function RepService.getServerSummary()
             end
             local blUntil = blacklistUntil[plr.UserId]
             local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
-            if (not blUntil or now >= blUntil) and (not isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and not isAlly then
+            if (not blUntil or now >= blUntil) and (isRampage or not isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and not isAlly then
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
                     if hum and isSafeToEngage(hum, unlocked, plr) then
@@ -35184,7 +35257,7 @@ function RepService.step()
             local hopCd = tonumber(Config.get("rep_hop_cooldown")) or 45
             if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= hopCd then
                 emptySinceAt = now
-                TrainService.triggerServerHop("Rep Hunter: no targets")
+                TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "Any" })
                 return true
             end
             if Config.get("rep_train_when_empty") == true then
@@ -35341,6 +35414,7 @@ local tsState = {
     lastThreatHopAt = 0,
     lastIntroSkipAt = 0,
     lastRestartClaimAt = 0,
+    lastUpdateNoticeAt = 0,
     lastHopAt = 0,
     hopScanCooldownUntil = 0,
     crowdOverSince = 0,
@@ -38041,6 +38115,7 @@ local function trainBT()
     end
 
     currentDeathTrainActive = isDeath
+    local aliveDefcon = (TrainService.getAliveInsuranceStatus().defcon == 1) and 1 or 2
 
     if bestArea then
         State.isBtDamaging = (tonumber(bestArea.damage) or 0) > 0
@@ -38053,6 +38128,10 @@ local function trainBT()
                 local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
                 local minHyst = (btMode == "Death-Train") and 10 or 5
                 local returnPct = math.max(retreatPct + minHyst, tonumber(Config.get("tr_bt_hp_return_pct")) or 85)
+                if aliveDefcon == 1 then
+                    retreatPct = math.max(retreatPct, 45)
+                    returnPct = math.max(returnPct, 90)
+                end
                 if not btRetreatActive and hpPct <= retreatPct then
                     btRetreatActive = true
                     State.isBtRetreating = true
@@ -38105,7 +38184,13 @@ local function trainBT()
             TrainService.unequipDumbbellIfNeeded(false)
             local hpPct = State.getHpPercent()
             local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
+            if aliveDefcon == 1 then
+                retreatPct = math.max(retreatPct, 45)
+            end
             local deepPct = math.min(retreatPct - 1, tonumber(Config.get("tr_bt_hp_deep_retreat_pct")) or 25)
+            if aliveDefcon == 1 then
+                deepPct = math.min(retreatPct - 1, math.max(deepPct, 30))
+            end
             local emergPct = math.min(deepPct - 1, tonumber(Config.get("tr_bt_hp_emergency_pct")) or 15)
             local floorIdx = activeTargetIdx
             local hpBtRatio = State.getEffectiveMaxHp() / math.max(bt, 1)
@@ -38538,10 +38623,12 @@ local function appendHopHistory(entry)
     end)
 end
 
-local function fetchPublicServersPage(cursor)
+local function fetchPublicServersPage(cursor, sortOrder)
+    local orderStr = (sortOrder == "Desc") and "Desc" or "Asc"
     local url = string.format(
-        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
+        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&limit=100%s",
         game.PlaceId,
+        orderStr,
         cursor and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
     )
     local req = (syn and syn.request) or (http and http.request) or http_request or request
@@ -39238,7 +39325,8 @@ function TrainService.triggerServerHop(reason, opts)
     task.spawn(function()
         local initiatedTeleport = false
         pcall(function()
-            local preferLowPop = Config.get("surv_low_pop_hop") == true
+            local preferHighPop = (opts.preferHighPop == true)
+            local preferLowPop = (not preferHighPop) and (Config.get("surv_low_pop_hop") == true)
             local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
             local fallbackMode = opts.fallbackMode or Config.get("surv_crowd_hop_fallback") or "Smart (Lower Only)"
             local currentPlayerCount = #Players:GetPlayers()
@@ -39248,7 +39336,7 @@ function TrainService.triggerServerHop(reason, opts)
             local candidates = {}
             local cursor = nil
             for _ = 1, 4 do
-                local decoded = fetchPublicServersPage(cursor)
+                local decoded = fetchPublicServersPage(cursor, preferHighPop and "Desc" or "Asc")
                 if not decoded or type(decoded.data) ~= "table" then
                     break
                 end
@@ -39276,7 +39364,7 @@ function TrainService.triggerServerHop(reason, opts)
                     end
                 end
                 cursor = decoded.nextPageCursor
-                if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) then
+                if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) or (preferHighPop and #candidates >= 12) then
                     break
                 end
             end
@@ -39288,19 +39376,44 @@ function TrainService.triggerServerHop(reason, opts)
                 candidates = excludedBad
             end
 
-            local yieldMemMap = badServerState.ensureYieldMemLoaded()
-            local nowHopSec = os.time()
-            table.sort(candidates, function(a, b)
-                local sa = TrainService.computeServerCandidateScore(a, yieldMemMap, nowHopSec)
-                local sb = TrainService.computeServerCandidateScore(b, yieldMemMap, nowHopSec)
-                if sa ~= sb then
-                    return sa < sb
-                end
-                return a.playing < b.playing
-            end)
+            if preferHighPop then
+                table.sort(candidates, function(a, b)
+                    local aOpen = (a.playing < a.maxPlayers) and 1 or 0
+                    local bOpen = (b.playing < b.maxPlayers) and 1 or 0
+                    if aOpen ~= bOpen then
+                        return aOpen > bOpen
+                    end
+                    local sa = a.playing - (a.ping > 300 and 4 or 0)
+                    local sb = b.playing - (b.ping > 300 and 4 or 0)
+                    if sa ~= sb then
+                        return sa > sb
+                    end
+                    return a.ping < b.ping
+                end)
+            else
+                local yieldMemMap = badServerState.ensureYieldMemLoaded()
+                local nowHopSec = os.time()
+                table.sort(candidates, function(a, b)
+                    local sa = TrainService.computeServerCandidateScore(a, yieldMemMap, nowHopSec)
+                    local sb = TrainService.computeServerCandidateScore(b, yieldMemMap, nowHopSec)
+                    if sa ~= sb then
+                        return sa < sb
+                    end
+                    return a.playing < b.playing
+                end)
+            end
 
             local selectedList = {}
-            if preferLowPop then
+            if preferHighPop then
+                for _, srv in ipairs(candidates) do
+                    if srv.playing >= 4 then
+                        table.insert(selectedList, srv)
+                    end
+                end
+                if #selectedList == 0 then
+                    selectedList = candidates
+                end
+            elseif preferLowPop then
                 for _, srv in ipairs(candidates) do
                     if srv.playing <= maxPlayersCap then
                         table.insert(selectedList, srv)
@@ -39413,11 +39526,67 @@ function TrainService.panicSafeZone()
     notify("Panic SafeZone", "Automation paused & warped to SafeZone", 3, "shield")
 end
 
+function TrainService.classifyPlayerThreat(plr)
+    if (not plr) or plr == LocalPlayer or State.isFriendCached(plr, false) or KillLogService.isAllySquadMember(plr) then
+        return "ALLY"
+    end
+    local isVillain = (State.getPlayerReputation(plr) < 0)
+    local isBlackListed = KillLogService.isBlackListed(plr)
+    local isEnemySquad = KillLogService.isEnemySquadMember(plr)
+    local isRevenge = KillLogService.isRevengeTarget(plr)
+    local isHostile = isVillain or isBlackListed or isEnemySquad or isRevenge
+    local myPP = tonumber(State.getStat("PP")) or 0
+    local myMaxHp = tonumber(State.getEffectiveMaxHp()) or 0
+    local theirMaxHp = State.getPlayerRealMaxHp(plr.Character or plr)
+    local rawInvis = plr:GetAttribute("SPTS_Invisible")
+    local enemyInvisPP = (type(rawInvis) == "number" and rawInvis > 0) and rawInvis or 0
+    local pRatio = State.getPlayerPowerRatio(plr)
+    local lbTag = State.getPlayerLeaderboardTag(plr)
+    local lbPlace = (type(lbTag) == "table" and tonumber(lbTag.place)) or 9999
+
+    if (myPP > 0 and enemyInvisPP >= (myPP * 10))
+        or (pRatio ~= nil and pRatio >= 0.80)
+        or (myMaxHp > 0 and theirMaxHp >= (myMaxHp * 0.80))
+        or isBlackListed
+        or isEnemySquad
+        or isRevenge
+        or (lbPlace <= 100 and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.25)))
+    then
+        return "APEX"
+    end
+    if (not isHostile)
+        and theirMaxHp > 0
+        and myMaxHp > 0
+        and theirMaxHp < (myMaxHp * 0.10)
+        and (pRatio == nil or pRatio < 0.10)
+        and (enemyInvisPP <= 0 or myPP > (enemyInvisPP * 100))
+        and lbPlace > 250
+    then
+        return "HARMLESS"
+    end
+    return "PEER"
+end
+
+function TrainService.getAliveInsuranceStatus()
+    local enabled = (Config.get("surv_alive_insurance") ~= false)
+    local prog = (type(State.getNextRankProgress) == "function") and State.getNextRankProgress() or nil
+    local alivePct = (type(prog) == "table" and tonumber(prog.alivePct)) or 0
+    local waitingRank = (type(prog) == "table" and prog.waitingAliveOnly == true) and tostring(prog.nickname or "") or nil
+    local isDefcon1 = enabled and type(prog) == "table" and prog.waitingAliveOnly == true and alivePct >= 50
+    return {
+        enabled = enabled,
+        defcon = isDefcon1 and 1 or 2,
+        label = isDefcon1 and "PROTECT" or "NORMAL",
+        alivePct = math.floor(alivePct * 10 + 0.5) / 10,
+        waitingRank = waitingRank,
+    }
+end
+
 local function checkProximityThreat()
     if Movement.isInSafeZone() then
         return false
     end
-    if State.isCounterAttacking == true or State.activeMode == "Rep" then
+    if State.isCounterAttacking == true or State.activeMode == "Rep" or Config.get("rep_enabled") == true then
         return false
     end
     local myHrp = State.getHRP()
@@ -39448,7 +39617,10 @@ local function checkProximityThreat()
     if prof.action == "High Sky" or prof.action == "SafeZone" then
         prof.action = "Sky Perch (In-Bounds)"
     end
-    local myMaxHp = prof.smartOnly and State.getEffectiveMaxHp() or 0
+    local tieredEnabled = (Config.get("surv_threat_tiered_prox") ~= false)
+    local ins = TrainService.getAliveInsuranceStatus()
+    local myMaxHpNow = State.getEffectiveMaxHp()
+    local myMaxHp = prof.smartOnly and myMaxHpNow or 0
     local stealthActive = isFarming and Config.get("cb_stealth_mode") == true
     local witnessRadius = tonumber(Config.get("cb_stealth_witness_radius")) or 450
     local villainRadius = stealthActive
@@ -39465,90 +39637,120 @@ local function checkProximityThreat()
             local char = plr.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if hrp then
-                local distExact = (hrp.Position - myHrp.Position).Magnitude
-                local hasSafeShield = char:FindFirstChild("SafeZoneShield") ~= nil or char:FindFirstChildOfClass("ForceField") ~= nil
-                local isVillain = (State.getPlayerReputation(plr) < 0)
-                    and (not State.isFriendCached(plr, false))
-                    and (not KillLogService.isAllySquadMember(plr))
-                local isHostile = isVillain
-                    or KillLogService.isBlackListed(plr)
-                    or KillLogService.isEnemySquadMember(plr)
-                    or KillLogService.isRevengeTarget(plr)
-                local effRadius = isVillain and villainRadius or ((stealthActive and not hasSafeShield) and stealthWarnRadius or prof.radius)
-                if distExact <= effRadius then
-                    local isThreat = true
-                    local theirMaxHp = 0
-                    if prof.smartOnly or (stealthActive and not isVillain and not hasSafeShield and distExact > prof.radius) then
-                        theirMaxHp = State.getPlayerRealMaxHp(char)
+                local tierTag = ""
+                local tier = nil
+                local skipTier = false
+                if tieredEnabled then
+                    tier = TrainService.classifyPlayerThreat(plr)
+                    if tier == "ALLY" then
+                        skipTier = true
+                    elseif tier == "HARMLESS" then
+                        local theirHpCheck = State.getPlayerRealMaxHp(char)
+                        if State.isLocalInvisible() == true or (myMaxHpNow > 0 and theirHpCheck > 0 and myMaxHpNow >= (theirHpCheck * 10)) then
+                            skipTier = true
+                        end
                     end
-                    local enemyInvisPP = plr:GetAttribute("SPTS_Invisible")
-                    local myRawPP = tonumber(State.getStat("PP")) or 0
-                    local soulThreat = type(enemyInvisPP) == "number" and myRawPP > 0 and enemyInvisPP >= (myRawPP * 10)
-                    if soulThreat then
-                        isThreat = true
-                    elseif distExact > prof.radius and (not isVillain) then
-                        isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5) or (State.getPlayerPowerRatio(plr) or 0) >= 0.5)
-                    elseif prof.smartOnly then
-                        if not isHostile then
-                            if State.getPlayerReputation(plr) >= 0 and theirMaxHp <= 0 and State.getPlayerPowerRatio(plr) == nil then
+                    if not skipTier then
+                        tierTag = "[" .. tier .. "] "
+                    end
+                end
+                if not skipTier then
+                    local distExact = (hrp.Position - myHrp.Position).Magnitude
+                    local hasSafeShield = char:FindFirstChild("SafeZoneShield") ~= nil or char:FindFirstChildOfClass("ForceField") ~= nil
+                    local isVillain = (State.getPlayerReputation(plr) < 0)
+                        and (not State.isFriendCached(plr, false))
+                        and (not KillLogService.isAllySquadMember(plr))
+                    local isHostile = isVillain
+                        or KillLogService.isBlackListed(plr)
+                        or KillLogService.isEnemySquadMember(plr)
+                        or KillLogService.isRevengeTarget(plr)
+                    local effRadius = isVillain and villainRadius or ((stealthActive and not hasSafeShield) and stealthWarnRadius or prof.radius)
+                    if tieredEnabled and tier == "APEX" then
+                        effRadius = (ins.defcon == 1 and isVillain) and 700 or 620
+                    end
+                    if distExact <= effRadius then
+                        local isThreat = true
+                        if tieredEnabled and tierTag == "[APEX] " then
+                            if distExact > prof.radius and hasSafeShield then
                                 isThreat = false
-                            elseif isFarming and (not hasSafeShield) and distExact <= 100 then
-                                isThreat = true
-                            elseif theirMaxHp <= 0 or myMaxHp <= 0 then
-                                isThreat = true
                             else
-                                isThreat = (theirMaxHp >= (myMaxHp * 0.5)) or ((State.getPlayerPowerRatio(plr) or 0) >= 0.5)
-                            end
-                        end
-                    end
-                    if isThreat then
-                        local dist = math.floor(distExact)
-                        local now = os.clock()
-                        local skipZoneSidestep = isHostile
-                            or (prof.action == "Server Hop" and (not hasSafeShield) and (distExact <= 120 or proxLoopCount >= 1))
-                        if isFarming == true
-                            and Config.get("surv_prox_farm_zone_sidestep") == true
-                            and (not skipZoneSidestep)
-                            and type(farmZoneSidestepHandler) == "function"
-                        then
-                            local okSide, sidestepped = pcall(farmZoneSidestepHandler, 45)
-                            if okSide and sidestepped == true then
-                                Watcher.recordAction("PROX", string.format("[Farm] %s within %dm -> Sidestep zone (45s)", plr.Name, dist))
-                                State.setDoing("Zone Sidestep (" .. plr.Name .. ")", "Combat")
-                                return false
-                            end
-                        end
-                        if (now - proxLoopWindowStart) > 90 then
-                            proxLoopWindowStart = now
-                            proxLoopCount = 0
-                        end
-                        proxLoopCount = proxLoopCount + 1
-                        tsState.proxLastThreatPlr = plr
-                        State.recordProxDodge()
-                        if prof.action == "Server Hop" then
-                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> Instant %s", prof.tag, plr.Name, dist, prof.action))
-                            local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
-                                isCrowdHop = false,
-                                fallbackMode = "Any Low-Pop",
-                            })
-                            if hopped == true then
-                                proxDodgeUntil = 0
-                                proxWaitStartedAt = 0
-                            else
-                                if not Movement.isAtSkyPerch(80) then
-                                    Movement.tpToSkyPerch({ emergency = true })
-                                end
-                                proxDodgeUntil = os.clock() + 4.0
-                                if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                                isThreat = true
                             end
                         else
-                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> Sky Perch (In-Bounds)", prof.tag, plr.Name, dist))
-                            Movement.tpToSkyPerch({ emergency = true })
-                            proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-                            if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                            local theirMaxHp = 0
+                            if prof.smartOnly or (stealthActive and not isVillain and not hasSafeShield and distExact > prof.radius) then
+                                theirMaxHp = State.getPlayerRealMaxHp(char)
+                            end
+                            local enemyInvisPP = plr:GetAttribute("SPTS_Invisible")
+                            local myRawPP = tonumber(State.getStat("PP")) or 0
+                            local soulThreat = type(enemyInvisPP) == "number" and myRawPP > 0 and enemyInvisPP >= (myRawPP * 10)
+                            if soulThreat then
+                                isThreat = true
+                            elseif distExact > prof.radius and (not isVillain) then
+                                isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5) or (State.getPlayerPowerRatio(plr) or 0) >= 0.5)
+                            elseif prof.smartOnly then
+                                if not isHostile then
+                                    if State.getPlayerReputation(plr) >= 0 and theirMaxHp <= 0 and State.getPlayerPowerRatio(plr) == nil then
+                                        isThreat = false
+                                    elseif isFarming and (not hasSafeShield) and distExact <= 100 then
+                                        isThreat = true
+                                    elseif theirMaxHp <= 0 or myMaxHp <= 0 then
+                                        isThreat = true
+                                    else
+                                        isThreat = (theirMaxHp >= (myMaxHp * 0.5)) or ((State.getPlayerPowerRatio(plr) or 0) >= 0.5)
+                                    end
+                                end
+                            end
                         end
-                        State.setDoing("Proximity Dodge [" .. prof.tag .. "] (" .. plr.Name .. ")", "Evade")
-                        return true
+                        if isThreat then
+                            local dist = math.floor(distExact)
+                            local now = os.clock()
+                            local skipZoneSidestep = isHostile
+                                or (prof.action == "Server Hop" and (not hasSafeShield) and (distExact <= 120 or proxLoopCount >= 1))
+                            if isFarming == true
+                                and Config.get("surv_prox_farm_zone_sidestep") == true
+                                and (not skipZoneSidestep)
+                                and type(farmZoneSidestepHandler) == "function"
+                            then
+                                local okSide, sidestepped = pcall(farmZoneSidestepHandler, 45)
+                                if okSide and sidestepped == true then
+                                    Watcher.recordAction("PROX", string.format("[Farm] %s%s within %dm -> Sidestep zone (45s)", tierTag, plr.Name, dist))
+                                    State.setDoing("Zone Sidestep (" .. plr.Name .. ")", "Combat")
+                                    return false
+                                end
+                            end
+                            if (now - proxLoopWindowStart) > 90 then
+                                proxLoopWindowStart = now
+                                proxLoopCount = 0
+                            end
+                            proxLoopCount = proxLoopCount + 1
+                            tsState.proxLastThreatPlr = plr
+                            State.recordProxDodge()
+                            if prof.action == "Server Hop" then
+                                Watcher.recordAction("PROX", string.format("[%s] %s%s within %dm -> Instant %s", prof.tag, tierTag, plr.Name, dist, prof.action))
+                                local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
+                                    isCrowdHop = false,
+                                    fallbackMode = "Any Low-Pop",
+                                })
+                                if hopped == true then
+                                    proxDodgeUntil = 0
+                                    proxWaitStartedAt = 0
+                                else
+                                    if not Movement.isAtSkyPerch(80) then
+                                        Movement.tpToSkyPerch({ emergency = true })
+                                    end
+                                    proxDodgeUntil = os.clock() + 4.0
+                                    if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                                end
+                            else
+                                Watcher.recordAction("PROX", string.format("[%s] %s%s within %dm -> Sky Perch (In-Bounds)", prof.tag, tierTag, plr.Name, dist))
+                                Movement.tpToSkyPerch({ emergency = true })
+                                proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                                if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                            end
+                            State.setDoing("Proximity Dodge [" .. prof.tag .. "] (" .. plr.Name .. ")", "Evade")
+                            return true
+                        end
                     end
                 end
             end
@@ -39571,6 +39773,7 @@ function TrainService.stepBootAndNotices()
         local btnTxtLower = (okBtn and okBtn:IsA("TextButton")) and string.lower(tostring(okBtn.Text or "")) or ""
         local isWaitText = string.find(btnTxtLower, "wait", 1, true) ~= nil
             or string.find(btnTxtLower, "loading", 1, true) ~= nil
+        local isUpdateCountdown = false
         if not isWaitText then
             for _, desc in ipairs(restartGui:GetDescendants()) do
                 if desc:IsA("TextLabel") then
@@ -39583,8 +39786,25 @@ function TrainService.stepBootAndNotices()
                         isWaitText = true
                         break
                     end
+                    local hasUpdateWord = string.find(t, "update", 1, true) ~= nil
+                        or string.find(t, "restart", 1, true) ~= nil
+                        or string.find(t, "restarting", 1, true) ~= nil
+                    local hasTimeWord = string.find(t, "minute", 1, true) ~= nil
+                        or string.find(t, "min", 1, true) ~= nil
+                        or string.find(t, "sec", 1, true) ~= nil
+                        or string.find(t, "soon", 1, true) ~= nil
+                        or string.find(t, "server", 1, true) ~= nil
+                    if hasUpdateWord and hasTimeWord then
+                        isUpdateCountdown = true
+                    end
                 end
             end
+        end
+        if isUpdateCountdown and (not isWaitText) and (os.clock() - (tsState.lastUpdateNoticeAt or 0)) >= 300 then
+            tsState.lastUpdateNoticeAt = os.clock()
+            Watcher.recordAction("UPDATE_NOTICE", "Server update countdown detected: flushing config & diag")
+            Config.flushIfDirty(true)
+            task.spawn(Watcher.dumpNow)
         end
         if (not State.isSaveLoaded()) or okBtn == nil or okBtn.Visible ~= true or isWaitText then
             State.setDoing("Waiting for Save Data...", "Boot")
@@ -40048,6 +40268,10 @@ local function checkAdminGuard()
 end
 
 local function stepCrowdAutoHop()
+    if Config.get("rep_enabled") == true then
+        tsState.crowdOverSince = 0
+        return false
+    end
     if State.isDeltaKeyLocked() then
         tsState.crowdOverSince = 0
         return false
@@ -40168,6 +40392,9 @@ local function stepSptsTimerReset()
 end
 
 local function checkKillLogThreat()
+    if Config.get("rep_enabled") == true then
+        return false
+    end
     local summary = KillLogService.getThreatSummary()
     local totalThreats = (summary.blackListCount or 0) + (summary.enemyCount or 0) + (summary.revengeCount or 0)
     if totalThreats <= 0 then
@@ -41175,6 +41402,7 @@ function TrainService.destroy()
     tsState.respawnWalkedChar = nil
     tsState.respawnWalkUntil = 0
     tsState.lastKeyLockLogAt = 0
+    tsState.lastUpdateNoticeAt = 0
     gearState.chainUnequippedAt = 0
     v7State.weekendPivotActive = false
     v7State.skillLvl = {
@@ -46402,12 +46630,34 @@ local function buildPvpRepSubTab(ctx, box)
         Text = repInitText,
         DoesWrap = true,
     })
+    hub:addPairedButtons(box, {
+        Text = "Hero Hunter",
+        Tooltip = "1-click: hunt Villains (+Rep), disable prox/crowd hop, hop High-Pop when empty",
+        Func = function()
+            local okAb, ab = pcall(require, "services/auto_best")
+            if okAb and ab then
+                local res = ab.apply(hub, ctx, "hero_hunter")
+                hub:notify("Hero Hunter", tostring(res.summary or "Active"), 3, "crosshair")
+            end
+        end,
+    }, {
+        Text = "PvP Rampage",
+        Risky = true,
+        Tooltip = "1-click: hunt ALL players (safe anti-reflect), disable prox/crowd hop, hop High-Pop when empty",
+        Func = function()
+            local okAb, ab = pcall(require, "services/auto_best")
+            if okAb and ab then
+                local res = ab.apply(hub, ctx, "pvp_rampage")
+                hub:notify("PvP Rampage", tostring(res.summary or "Active"), 3, "crosshair")
+            end
+        end,
+    })
     Theme.addToggle(box, "rep_enabled", "Enable Auto Rep Farm", "Hunt Villain or Hero players automatically with safety checks")
     box:AddDropdown("rep_side", {
-        Values = { "Villain Farm", "Hero Farm" },
+        Values = { "Villain Farm", "Hero Farm", "All Players (Rampage)" },
         Default = Config.get("rep_side"),
         Text = "Reputation Side",
-        Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with DmgVillains only",
+        Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with DmgVillains only; All Players (Rampage) hunts everyone",
         Callback = function(val)
             Config.set("rep_side", tostring(val))
         end,
@@ -46975,6 +47225,11 @@ local function resolveDecisionTraceBase()
     local doing = tostring(State.doing or "")
     if mode == "Evade" then
         return "Evading / Instant Hop"
+    end
+    if mode == "Rep" or Config.get("rep_enabled") == true then
+        return (tostring(Config.get("rep_side") or "") == "All Players (Rampage)")
+            and "PvP Rampage > Hunting All"
+            or ("PvP Rep > " .. tostring(Config.get("rep_side") or "Hunt"))
     end
     if State.isDumbbellMobSync == true then
         return string.find(doing, "Blitz", 1, true)
@@ -48373,6 +48628,7 @@ local PRESET_PATCHES = {
         icon = "zap",
         patch = {
             pause_all = false,
+            rep_enabled = false,
             tr_enabled = true,
             cb_enabled = false,
             cb_hunt_index_enabled = false,
@@ -48395,6 +48651,7 @@ local PRESET_PATCHES = {
         icon = "swords",
         patch = {
             pause_all = false,
+            rep_enabled = false,
             cb_enabled = true,
             tr_enabled = false,
             cb_hunt_index_enabled = false,
@@ -48418,6 +48675,7 @@ local PRESET_PATCHES = {
         icon = "shield",
         patch = {
             pause_all = false,
+            rep_enabled = false,
             tr_enabled = true,
             cb_enabled = false,
             cb_hunt_index_enabled = false,
@@ -48438,6 +48696,7 @@ local PRESET_PATCHES = {
         icon = "trophy",
         patch = {
             pause_all = false,
+            rep_enabled = false,
             tr_enabled = false,
             cb_enabled = false,
             cb_glass_cannon_sniper = false,
@@ -48454,6 +48713,7 @@ local PRESET_PATCHES = {
         icon = "flame",
         patch = {
             pause_all = false,
+            rep_enabled = false,
             tr_enabled = false,
             cb_enabled = false,
             cb_hunt_index_enabled = false,
@@ -48467,6 +48727,7 @@ local PRESET_PATCHES = {
         icon = "crosshair",
         patch = {
             pause_all = false,
+            rep_enabled = false,
             tr_enabled = false,
             cb_enabled = false,
             event_xmas_auto_enabled = false,
@@ -48503,6 +48764,9 @@ local PRESET_PATCHES = {
 local function detectActiveBasePreset()
     if Config.get("event_xmas_auto_enabled") == true then
         return "christmas_event"
+    end
+    if Config.get("rep_enabled") == true then
+        return (tostring(Config.get("rep_side") or "") == "All Players (Rampage)") and "pvp_rampage" or "hero_hunter"
     end
     if Config.get("cb_hunt_index_enabled") == true then
         if Config.get("cb_glass_cannon_sniper") == true then
@@ -48543,6 +48807,21 @@ function TabCommand.applyPreset(hub, ctx, presetId)
         end
         if hub and type(hub.notify) == "function" then
             hub:notify("Best AFK Farm", tostring(res.summary or "Applied"), 4, res.ok and "check" or "alert-triangle")
+        end
+        return res.ok == true
+    end
+    if presetId == "hero_hunter" or presetId == "pvp_rampage" then
+        local res = AutoBest.apply(hub, ctx, presetId)
+        if ctx then
+            if ctx.cmdPresetGrid and type(ctx.cmdPresetGrid.setActive) == "function" then
+                ctx.cmdPresetGrid:setActive(nil)
+            end
+            if ctx.cmdSpecialPresetGrid and type(ctx.cmdSpecialPresetGrid.setActive) == "function" then
+                ctx.cmdSpecialPresetGrid:setActive(presetId)
+            end
+        end
+        if hub and type(hub.notify) == "function" then
+            hub:notify("PvP Mode", tostring(res.summary or "Active"), 4, res.ok and "crosshair" or "alert-triangle")
         end
         return res.ok == true
     end
@@ -48598,6 +48877,8 @@ local function buildPresetSwitcher(ctx, tab)
         { id = "christmas_event", label = "Christmas Event", accent = "blitz", onClick = function() TabCommand.applyPreset(hub, ctx, "christmas_event") end },
         { id = "zone10_sniper", label = "Zone 10 Sniper", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "zone10_sniper") end },
         { id = "potato_stealth", label = "Potato Stealth", accent = "muted", onClick = function() TabCommand.applyPreset(hub, ctx, "potato_stealth") end },
+        { id = "hero_hunter", label = "Hero Hunter", accent = "info", onClick = function() TabCommand.applyPreset(hub, ctx, "hero_hunter") end },
+        { id = "pvp_rampage", label = "PvP Rampage", accent = "danger", onClick = function() TabCommand.applyPreset(hub, ctx, "pvp_rampage") end },
     }
     ctx.cmdSpecialPresetGrid = hub:addPresetGrid(presetBox, specialPresets, { columns = 2, activeId = (not isCore) and activeBase or nil })
 end
@@ -59543,6 +59824,7 @@ function Watcher.dumpNow()
     local btRetreat = nil
     local btLadder = nil
     local serverYieldMemory = nil
+    local aliveInsurance = nil
     local okTs, ts = pcall(require, "services/train_service")
     if okTs and type(ts) == "table" then
         if type(ts.getBtRetreatState) == "function" then
@@ -59561,6 +59843,12 @@ function Watcher.dumpNow()
             local okYm, ymRes = pcall(ts.getServerYieldMemorySummary)
             if okYm then
                 serverYieldMemory = ymRes
+            end
+        end
+        if type(ts.getAliveInsuranceStatus) == "function" then
+            local okAi, aiRes = pcall(ts.getAliveInsuranceStatus)
+            if okAi then
+                aliveInsurance = aiRes
             end
         end
     end
@@ -59708,6 +59996,7 @@ function Watcher.dumpNow()
         btRetreat = btRetreat,
         btLadder = btLadder,
         serverYieldMemory = serverYieldMemory,
+        aliveInsurance = aliveInsurance,
         rateHealth = Watcher.getRateHealth(),
         presenceAura = presenceAura,
         tokenRoi = tokenRoi,
