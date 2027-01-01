@@ -4304,7 +4304,7 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
         and "dist <= 13" in atk_block
         and "SpecialCastOk" in rep_src
         and "SpecialCooldownWarn" in rep_src
-        and re.search(r"if not wasHandlingRep then\s+CombatService\.resetTransientState\(\)", init_src) is not None
+        and re.search(r"if (?:handledRep and )?not wasHandlingRep then\s+CombatService\.resetTransientState\(\)", init_src) is not None
         and "DodgeService.setCampHoldHandler(" in init_src,
     )
 
@@ -4369,7 +4369,7 @@ def test_v7_0_wave2_ram_fps_and_w1_fixes() -> None:
     check(
         "v7.0 Wave 2: 6 Wave 1 audit bug fixes",
         "local wasHandlingRep = false" in init_src
-        and "if not wasHandlingRep then" in init_src
+        and ("if handledRep and not wasHandlingRep then" in init_src or "if not wasHandlingRep then" in init_src)
         and "wasHandlingRep = handledRep" in init_src
         and "_G.GenesisReconnectStop" in init_src
         and "info.hasData = true" in train_src
@@ -10752,7 +10752,7 @@ def test_v8_6_1_contracts() -> None:
         and 'surv_travel_mode = "Instant (Fast)"' in auto_best_src
         and "surv_ghost_comet_sleigh = false" in auto_best_src
         and "up_auto_buy_x2_skill_speed = true" in auto_best_src
-        and "applyOptimalGameSettings" in auto_best_src
+        and "syncOptimalGameSettingsIfNeeded" in auto_best_src
         and "applyExtremeAfk" in auto_best_src
         and "runCometSleighCruise" not in mv_src
         and "Hybrid (Fast Short / Ghost Long)" not in mv_src
@@ -13937,7 +13937,7 @@ def test_v9_2_phase2_contracts() -> None:
 
     check(
         "v9.2.P2.OneShotEscalationVsTankAbort",
-        "if elapsedStrike >= 0.30 then" in main_rep_step
+        "if elapsedStrike >= 0.65 then" in main_rep_step
         and "if hpDropRatio >= 0.35 then" in main_rep_step
         and 'assassinState.activeTier = "FULL_BURST"' in main_rep_step
         and 'RepService.recordTankPlayer(activeTarget, "oneshot_failed_tank")' in main_rep_step
@@ -16029,6 +16029,147 @@ def test_v10_0_phase_2b_contracts() -> None:
     )
 
 
+def test_v10_0_phase_2c_contracts() -> None:
+    """v10.0 Phase 2C: PvP Ghost-Step JK=0, Update 1.41 DmgHeroes safety, Radar/KillLog/AutoBest & init loop fixes."""
+    rep_path = SPTS_SRC / "services" / "rep_service.lua"
+    radar_path = SPTS_SRC / "services" / "radar_service.lua"
+    killlog_path = SPTS_SRC / "services" / "killlog_service.lua"
+    auto_best_path = SPTS_SRC / "services" / "auto_best.lua"
+    init_path = SPTS_SRC / "init.lua"
+
+    rep_src = rep_path.read_text(encoding="utf-8")
+    radar_src = radar_path.read_text(encoding="utf-8")
+    killlog_src = killlog_path.read_text(encoding="utf-8")
+    auto_best_src = auto_best_path.read_text(encoding="utf-8")
+    init_src = init_path.read_text(encoding="utf-8")
+
+    # --- Test 1: Strict Top-Level Local Budget on rep_service.lua (<= 61) ---
+    r_funcs = analyze_luau_function_locals(rep_path)
+    r_chunk = dict(r_funcs).get("<chunk>", 999)
+    r_top = sum(1 for ln in rep_src.splitlines() if ln.startswith("local "))
+    r_max_fn, r_max_cnt = max(r_funcs, key=lambda x: x[1])
+    check(
+        "v10.0.P2C.RepLocalBudget",
+        r_chunk <= 61 and r_top <= 61 and r_max_cnt < 160,
+        f"rep_service chunk={r_chunk}/61, top={r_top}/61, max={r_max_fn}:{r_max_cnt}",
+    )
+
+    # --- Test 2: RepService Ghost-Step JK=0 + Update 1.41 DmgHeroes 1-RTT Safety ---
+    pos_fn = rep_src.split("local function positionForPvP(", 1)[1].split("local function getPvPAimPos(", 1)[0]
+    ghost_fn = rep_src.split("assassinState.performGhostEscape = function(", 1)[1].split("-- --- Alignment & Target Safety ---", 1)[0]
+    sw_fn = rep_src.split("local function applyDamageSwitches(", 1)[1].split("local function syncDamageFilterSettings(", 1)[0]
+    engage_fn = rep_src.split("function RepService.engageCounterTarget(", 1)[1].split("function RepService.hasActiveCounter(", 1)[0]
+    check(
+        "v10.0.P2C.RepGhostStepAndDmgSwitchSafety",
+        pos_fn.count("forceGhostStep = true") >= 2
+        and "Movement.hoverAbove(" not in pos_fn
+        and "forceGhostStep = true" in ghost_fn
+        and "State.getHpPercent() <= abortHpPct" in ghost_fn
+        and "os.clock() + 0.45" in sw_fn
+        and "curSettings.DmgHeroes == wantHeroes" in sw_fn
+        and "function RepService.restoreSafeDamageSwitches()" in rep_src
+        and "applyDamageSwitches(false, true, false)" in rep_src
+        and "if assassinState.wasRepEnabled == true then" in rep_src
+        and "if not counter.savedSwitches then" in engage_fn,
+        "forceGhostStep in positionForPvP/ghostEscape, 0.45s 1-RTT switch confirm, restoreSafeDamageSwitches, nested counter guard verified",
+    )
+
+    # --- Test 3: RepService Guardian, TankCache, Skill CD, Async I/O, 0.65s Abort, Empty Train ---
+    guard_fn = rep_src.split("local function isGuardianTrap(", 1)[1].split("function RepService.classifyPvpTarget(", 1)[0]
+    hero_fn = rep_src.split("local function findHeroOppCandidate(", 1)[1].split("heroOppState.findNemesisBountyCandidate =", 1)[0]
+    nem_fn = rep_src.split("heroOppState.findNemesisBountyCandidate =", 1)[1].split("local function matchesSide(", 1)[0]
+    atk_fn = rep_src.split("local function attackPlayer(", 1)[1].split("-- --- Telemetry & Diagnostics ---", 1)[0]
+    fire_pvp_fn = rep_src.split("local function firePvpRemote(", 1)[1].split("local function ensureSpecialRemoteBound(", 1)[0]
+    rec_cd_fn = rep_src.split("local function recordRepKillCooldown(", 1)[1].split("local pvpNetState =", 1)[0]
+    rec_tank_fn = rep_src.split("assassinState.recordTankCache = function(", 1)[1].split("assassinState.getTankCacheCount =", 1)[0]
+    step_fn = rep_src.split("function RepService.step()", 1)[1].split("function RepService.destroy()", 1)[0]
+    check(
+        "v10.0.P2C.RepTargetGuardianCdAndAsyncIo",
+        "enemyCanMeltUs" in guard_fn
+        and "gPowerRatio >= 1.25" in guard_fn
+        and "gLbTag.isPowerBoard ~= false" in guard_fn
+        and "assassinState.isOnTankCache(plr.UserId)" in hero_fn
+        and "assassinState.isOnTankCache(plr.UserId)" in nem_fn
+        and "assassinState.hasApexBystander(plr, hrp.Position)" in nem_fn
+        and "lastSkillAt[skillId]" in atk_fn
+        and "lastSkillAt[cdKey]" not in atk_fn
+        and "State.lastLocalSkillCastAt = now" in fire_pvp_fn
+        and step_fn.count("TrainService.unequipDumbbellIfNeeded(true)") == 3
+        and "TrainService.unequipDumbbellIfNeeded(false)" not in step_fn
+        and "elapsedStrike >= 0.65" in step_fn
+        and "task.spawn(" in rec_cd_fn
+        and "task.spawn(" in rec_tank_fn
+        and 'Config.get("rep_train_when_empty") ~= true' in step_fn,
+        "Guardian PP/ratio/LB, HeroOpp/Nemesis tankCache+bystander, skillId CD, cast stamp, force dumbbell unequip, 0.65s window, async I/O verified",
+    )
+
+    # --- Test 4: RadarService Unknown-HP Veto, rep_oneshot_mult, & ppMelt Non-Downgrade ---
+    inspect_fn = radar_src.split("function RadarService.inspectPlayer(", 1)[1].split("function RadarService.formatInspectText(", 1)[0]
+    check(
+        "v10.0.P2C.RadarUnknownHpVetoAndPpMelt",
+        'require("config")' in radar_src
+        and 'Config.get("rep_oneshot_mult")' in inspect_fn
+        and "hasForceField" in inspect_fn
+        and "lbTag.isPowerBoard ~= false" in inspect_fn
+        and inspect_fn.index("elseif enemyCanMeltUs then") < inspect_fn.index("elseif maxHp > 0 then")
+        and inspect_fn.index("powerRatio >= 1.25") < inspect_fn.index("elseif senseAlpha and senseAlpha > 0 then")
+        and "elseif (not ppMelt) and (localFS < maxHp * oneShotMult) then" in inspect_fn,
+        "Radar unknown-HP enemyCanMeltUs/powerRatio/Top100/ForceField vetoes, rep_oneshot_mult, and ppMelt protection verified",
+    )
+
+    # --- Test 5: KillLogService HARMLESS Skip, Dead squadRelByUid Removal, & Warp Timestamp ---
+    nearby_fn = killlog_src.split("function KillLogService.hasNearbyThreatPlayer(", 1)[1].split("function KillLogService.getDefeatLogEntries(", 1)[0]
+    warp_rev_fn = killlog_src.split("function KillLogService.warpToRevenge(", 1)[1].split("function KillLogService.toggleTag(", 1)[0]
+    warp_sq_fn = killlog_src.split("function KillLogService.warpToSquadMember(", 1)[1].split("-- --- Queries ---", 1)[0]
+    check(
+        "v10.0.P2C.KillLogHarmlessSkipAndCleanup",
+        "squadRelByUid" not in killlog_src
+        and "localFS >= (maxHp * 10)" in nearby_fn
+        and "not enemyCanMeltUs" in nearby_fn
+        and "not isNemesis" in nearby_fn
+        and "if not isHarmless then" in nearby_fn
+        and warp_rev_fn.index("if ok then") < warp_rev_fn.index("_G.GenesisIntentionalTeleportAt = os.clock()")
+        and warp_sq_fn.index("if ok then") < warp_sq_fn.index("_G.GenesisIntentionalTeleportAt = os.clock()"),
+        "KillLog HARMLESS skip, squadRelByUid removed, warp timestamp gated on ok verified",
+    )
+
+    # --- Test 6: AutoBest Safe Switch Restore, Squad Guard Off in PvP, Idempotent Sync ---
+    hero_preset = auto_best_src.split('elseif canonical == "hero_hunter" then', 1)[1].split('elseif canonical == "pvp_rampage" then', 1)[0]
+    rampage_preset = auto_best_src.split('elseif canonical == "pvp_rampage" then', 1)[1].split("return patch,", 1)[0]
+    apply_fn = auto_best_src.split("function AutoBest.apply(", 1)[1]
+    check(
+        "v10.0.P2C.AutoBestSafeSwitchesAndIdempotentSync",
+        "restoreSafeDamageSwitches" in apply_fn
+        and "patch.rep_enabled ~= true" in apply_fn
+        and "patch.surv_auto_guard_squad = false" in hero_preset
+        and "patch.surv_auto_guard_squad = false" in rampage_preset
+        and "syncOptimalGameSettingsIfNeeded" in apply_fn
+        and "applyOptimalGameSettings" not in apply_fn
+        and "local x2Active" not in auto_best_src,
+        "AutoBest restoreSafeDamageSwitches, surv_auto_guard_squad=false, syncOptimalGameSettingsIfNeeded, no unused x2Active verified",
+    )
+
+    # --- Test 7: init.lua Rep Reset Guard, Dumbbell Sync Preemption, Heartbeat Guard, 0.08s BT Tick, Blitz Patch ---
+    blitz_line = [ln for ln in init_src.splitlines() if "blitz = {" in ln]
+    hb_block = init_src.split("-- --- Precision Dumbbell Heartbeat Loop", 1)[1].split("-- --- Action & World Loop", 1)[0]
+    act_block = init_src.split("-- --- Action & World Loop", 1)[1]
+    check(
+        "v10.0.P2C.InitLoopGuardsAndBtTickCadence",
+        "if handledRep and not wasHandlingRep then" in act_block
+        and act_block.count("State.isDumbbellMobSync = false") >= 4
+        and "State.isEvading ~= true" in hb_block
+        and "State.isUltraInstinctDodging ~= true" in hb_block
+        and "State.isCounterAttacking ~= true" in hb_block
+        and "State.isHopShieldActive ~= true" in hb_block
+        and "elseif State.isBtDamaging == true then\n            tickDelay = 0.08" in act_block
+        and len(blitz_line) == 1
+        and "rep_enabled = false" in blitz_line[0]
+        and "cb_hunt_index_enabled = false" in blitz_line[0]
+        and "event_xmas_auto_enabled = false" in blitz_line[0],
+        "init.lua handledRep reset guard, dumbbell sync preemption, heartbeat guard, 0.08s BT tick, blitz patch verified",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.2.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -16178,6 +16319,7 @@ def main() -> int:
     test_v10_0_phase_1d_wave1_hotfixes()
     test_v10_0_phase_2a_contracts()
     test_v10_0_phase_2b_contracts()
+    test_v10_0_phase_2c_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

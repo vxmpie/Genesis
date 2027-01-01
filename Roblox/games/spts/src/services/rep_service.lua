@@ -98,16 +98,18 @@ local function recordRepKillCooldown(userId)
     if type(writefile) ~= "function" then
         return
     end
-    pcall(function()
-        if type(makefolder) == "function" then
-            if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
-                makefolder("GenesisHub")
+    task.spawn(function()
+        pcall(function()
+            if type(makefolder) == "function" then
+                if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+                    makefolder("GenesisHub")
+                end
+                if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
+                    makefolder("GenesisHub/cache")
+                end
             end
-            if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
-                makefolder("GenesisHub/cache")
-            end
-        end
-        writefile(repKillCd.path, game:GetService("HttpService"):JSONEncode(clean))
+            writefile(repKillCd.path, game:GetService("HttpService"):JSONEncode(clean))
+        end)
     end)
 end
 local pvpNetState = {
@@ -157,6 +159,7 @@ local assassinState = {
     lastQuickRecloakAt = 0,
     pendingEscape = false,
     escapeReason = nil,
+    wasRepEnabled = false,
     stats = {
         oneShotKills = 0,
         burstKills = 0,
@@ -226,16 +229,18 @@ assassinState.recordTankCache = function(userId, _reason)
     if type(writefile) ~= "function" then
         return
     end
-    pcall(function()
-        if type(makefolder) == "function" then
-            if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
-                makefolder("GenesisHub")
+    task.spawn(function()
+        pcall(function()
+            if type(makefolder) == "function" then
+                if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+                    makefolder("GenesisHub")
+                end
+                if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
+                    makefolder("GenesisHub/cache")
+                end
             end
-            if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
-                makefolder("GenesisHub/cache")
-            end
-        end
-        writefile(assassinState.tankCachePath, game:GetService("HttpService"):JSONEncode(clean))
+            writefile(assassinState.tankCachePath, game:GetService("HttpService"):JSONEncode(clean))
+        end)
     end)
 end
 
@@ -317,8 +322,10 @@ local function firePvpRemote(payload, markProjectile)
     if not consumeRemoteBudget() then
         return false
     end
+    local now = os.clock()
+    State.lastLocalSkillCastAt = now
     if markProjectile then
-        State.lastSelfProjectileAt = os.clock()
+        State.lastSelfProjectileAt = now
     end
     return State.fireRemote(payload)
 end
@@ -439,7 +446,12 @@ assassinState.performGhostEscape = function(fromPos, reason)
     if not escapeCf then
         escapeCf = CFrame.new(Movement.getSkyPerchPos())
     end
-    Movement.tpTo(escapeCf, { skyPlatform = true, emergency = true })
+    local abortHpPct = tonumber(Config.get("rep_abort_hp_pct")) or 55
+    if State.getHpPercent() <= abortHpPct then
+        Movement.tpTo(escapeCf, { skyPlatform = true, emergency = true })
+    else
+        Movement.tpTo(escapeCf, { skyPlatform = true, forceGhostStep = true })
+    end
     if type(TrainService.requestImmediateRecloak) == "function" then
         pcall(TrainService.requestImmediateRecloak)
     end
@@ -501,6 +513,21 @@ local function isGuardianTrap(plr)
     local gHum = gChar and gChar:FindFirstChildOfClass("Humanoid")
     if not gHum or gHum.Health <= 0 then
         return false
+    end
+    local rawPP = tonumber(State.getStat("PP")) or 0
+    local gInvisAttr = guardianPlr:GetAttribute("SPTS_Invisible")
+    local gInvisPP = (type(gInvisAttr) == "number" and gInvisAttr > 0) and gInvisAttr or nil
+    local enemyCanMeltUs = (gInvisPP ~= nil and rawPP > 0 and gInvisPP >= (rawPP * 10))
+    if enemyCanMeltUs then
+        return true
+    end
+    local gPowerRatio = State.getPlayerPowerRatio(guardianPlr)
+    if gPowerRatio ~= nil and gPowerRatio >= 1.25 then
+        return true
+    end
+    local gLbTag = State.getPlayerLeaderboardTag(guardianPlr)
+    if type(gLbTag) == "table" and gLbTag.isPowerBoard ~= false and (tonumber(gLbTag.place) or 9999) <= 100 then
+        return true
     end
     local gMaxHp = State.getPlayerRealMaxHp(gHum)
     if gMaxHp <= 0 then
@@ -713,6 +740,7 @@ local function findHeroOppCandidate(unlocked)
             local blUntil = blacklistUntil[plr.UserId]
             local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
             if (not blUntil or now >= blUntil)
+                and (not assassinState.isOnTankCache(plr.UserId))
                 and (not isOnRepKillCooldown(plr.UserId))
                 and (not skipFriends or not State.isFriendCached(plr, true))
                 and (not isAlly)
@@ -804,6 +832,7 @@ heroOppState.findNemesisBountyCandidate = function(unlocked)
         if plr and plr.Parent and plr ~= LocalPlayer then
             local blUntil = blacklistUntil[plr.UserId]
             if (not blUntil or now >= blUntil)
+                and (not assassinState.isOnTankCache(plr.UserId))
                 and (not isProtectedTarget(plr))
                 and State.getPlayerGuardian(plr) == nil
                 and (not protectGoodRep or RepService.getPlayerReputation(plr) < 0)
@@ -821,7 +850,7 @@ heroOppState.findNemesisBountyCandidate = function(unlocked)
                         local tooStrong = (pRatio ~= nil and pRatio >= 0.80)
                         if (not enemyCanMeltUs) and (not tooStrong) then
                             local canOneShot = (myFS >= (maxHp * 3)) or (hasSoul and enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111))
-                            if canOneShot then
+                            if canOneShot and (not assassinState.hasApexBystander(plr, hrp.Position)) then
                                 return plr
                             end
                         end
@@ -850,12 +879,15 @@ end
 local function applyDamageSwitches(dmgHeroes, dmgVillains, dmgInnocents)
     switchSyncGen = switchSyncGen + 1
     local myGen = switchSyncGen
+    local wantHeroes = dmgHeroes == true
+    local wantVillains = dmgVillains == true
+    local wantInnocents = dmgInnocents == true
     local data = State.getClientData()
     local settings = type(data) == "table" and data.Settings or nil
     local desired = {
-        { "DmgHeroes", dmgHeroes == true },
-        { "DmgVillains", dmgVillains == true },
-        { "DmgInnocents", dmgInnocents == true },
+        { "DmgHeroes", wantHeroes },
+        { "DmgVillains", wantVillains },
+        { "DmgInnocents", wantInnocents },
     }
     local pending = {}
     for _, item in ipairs(desired) do
@@ -883,10 +915,28 @@ local function applyDamageSwitches(dmgHeroes, dmgVillains, dmgInnocents)
                 end
             end
         end
+        local confirmDeadline = os.clock() + 0.45
+        while myGen == switchSyncGen and os.clock() < confirmDeadline do
+            local curData = State.getClientData()
+            local curSettings = type(curData) == "table" and curData.Settings or nil
+            if type(curSettings) == "table"
+                and curSettings.DmgHeroes == wantHeroes
+                and curSettings.DmgVillains == wantVillains
+                and curSettings.DmgInnocents == wantInnocents
+            then
+                break
+            end
+            task.wait(0.05)
+        end
         if myGen == switchSyncGen then
             switchSyncReady = true
         end
     end)
+end
+
+function RepService.restoreSafeDamageSwitches()
+    lastSettingKey = nil
+    applyDamageSwitches(false, true, false)
 end
 
 local function syncDamageFilterSettings()
@@ -964,7 +1014,7 @@ local function endCounter(restorePos)
     end
     counter.savedSwitches = nil
     if restorePos and retCf and not State.isDead then
-        Movement.tpTo(retCf, { skyPlatform = true })
+        Movement.tpTo(retCf, { skyPlatform = true, forceGhostStep = true })
     end
     if type(TrainService.requestImmediateRecloak) == "function" then
         pcall(TrainService.requestImmediateRecloak)
@@ -993,7 +1043,7 @@ local function endHeroOpp(restorePos)
         applyDamageSwitches(saved.DmgHeroes, saved.DmgVillains, saved.DmgInnocents)
     end
     if restorePos and retCf and not State.isDead then
-        Movement.tpTo(retCf, { skyPlatform = true })
+        Movement.tpTo(retCf, { skyPlatform = true, forceGhostStep = true })
     end
     if type(TrainService.requestImmediateRecloak) == "function" then
         pcall(TrainService.requestImmediateRecloak)
@@ -1002,6 +1052,7 @@ end
 
 function RepService.needsStep()
     if Config.get("rep_enabled") == true
+        or assassinState.wasRepEnabled == true
         or counter.target ~= nil
         or State.isCounterAttacking == true
         or activeTarget ~= nil
@@ -1071,25 +1122,27 @@ function RepService.engageCounterTarget(attackerPlr, timeoutSec, reason)
     if not counter.returnCf and myHrp then
         counter.returnCf = myHrp.CFrame
     end
-    local data = State.getClientData()
-    local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
-    local savedHeroes = false
-    if settings and settings.DmgHeroes ~= nil then
-        savedHeroes = settings.DmgHeroes == true
+    if not counter.savedSwitches then
+        local data = State.getClientData()
+        local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+        local savedHeroes = false
+        if settings and settings.DmgHeroes ~= nil then
+            savedHeroes = settings.DmgHeroes == true
+        end
+        local savedVillains = true
+        if settings and settings.DmgVillains ~= nil then
+            savedVillains = settings.DmgVillains == true
+        end
+        local savedInnocents = false
+        if settings and settings.DmgInnocents ~= nil then
+            savedInnocents = settings.DmgInnocents == true
+        end
+        counter.savedSwitches = {
+            DmgHeroes = savedHeroes,
+            DmgVillains = savedVillains,
+            DmgInnocents = savedInnocents,
+        }
     end
-    local savedVillains = true
-    if settings and settings.DmgVillains ~= nil then
-        savedVillains = settings.DmgVillains == true
-    end
-    local savedInnocents = false
-    if settings and settings.DmgInnocents ~= nil then
-        savedInnocents = settings.DmgInnocents == true
-    end
-    counter.savedSwitches = {
-        DmgHeroes = savedHeroes,
-        DmgVillains = savedVillains,
-        DmgInnocents = savedInnocents,
-    }
     local dur = math.clamp(tonumber(timeoutSec) or tonumber(Config.get("surv_auto_counter_timeout")) or 6, 3, 12)
     counter.target = attackerPlr
     counter.expiresAt = os.clock() + dur
@@ -1164,12 +1217,13 @@ local function positionForPvP(targetHrp)
     local mode = tostring(Config.get("rep_position_mode") or "Stick Behind")
     if mode == "Hover Above" then
         local height = tonumber(Config.get("cb_hover_height")) or 26
-        Movement.hoverAbove(targetHrp.Position, height)
+        Movement.setNoclip(false)
+        Movement.tpTo(CFrame.new(targetHrp.Position + Vector3.new(0, height, 0)), { skyPlatform = true, forceGhostStep = true })
         return
     end
     local behindCf = targetHrp.CFrame * CFrame.new(0, 0, 3.2)
     Movement.setNoclip(false)
-    Movement.tpTo(CFrame.new(behindCf.Position, targetHrp.Position), { skyPlatform = true })
+    Movement.tpTo(CFrame.new(behindCf.Position, targetHrp.Position), { skyPlatform = true, forceGhostStep = true })
 end
 
 local function getPvPAimPos(targetHrp)
@@ -1353,11 +1407,11 @@ local function attackPlayer(targetPlr, targetHrp, unlocked, tierOpts)
             local cdKey = meta.cdKey or ("Special_" .. tostring(skillId))
             local cdSec = (meta.cooldown or Registry.getSpecialSkillCooldown(skillId)) * speedMult
             local serverUntil = pvpNetState.specialCdUntil[cdKey] or 0
-            if dist <= maxRange and nowSpecial >= serverUntil and (nowSpecial - (lastSkillAt[cdKey] or 0)) >= cdSec then
+            if dist <= maxRange and nowSpecial >= serverUntil and (nowSpecial - (lastSkillAt[skillId] or 0)) >= cdSec then
                 local targetArg = (meta.aimPoint == true) and targetPos or targetPlr
                 pvpNetState.lastSpecialKey = cdKey
                 if firePvpRemote({ "Skill_Special", skillId, targetArg }, true) then
-                    lastSkillAt[cdKey] = nowSpecial
+                    lastSkillAt[skillId] = nowSpecial
                     lastSpecialCastAt = nowSpecial
                     skillsFired = skillsFired + 1
                 end
@@ -1596,7 +1650,7 @@ function RepService.step()
             return false
         elseif State.getHpPercent() <= 30 then
             endCounter(false)
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
             return true
         elseif (not cTarget.Parent) or (not cChar) or (not cHum) or cHum.Health <= 0 then
             if cHum and cHum.Health <= 0 then
@@ -1619,7 +1673,7 @@ function RepService.step()
         State.isCounterAttacking = true
         TrainService.unequipTrainingLocks()
         TrainService.unequipChainIfNeeded()
-        TrainService.unequipDumbbellIfNeeded(false)
+        TrainService.unequipDumbbellIfNeeded(true)
         positionForPvP(cHrp)
         State.setCombatTarget(string.format("[COUNTER] %s (%s)", cTarget.Name, formatTargetHp(cHum)))
         State.setDoing("Counter-Attack: " .. cTarget.Name, "Counter")
@@ -1710,7 +1764,7 @@ function RepService.step()
             State.isCombatEngaged = true
             TrainService.unequipTrainingLocks()
             TrainService.unequipChainIfNeeded()
-            TrainService.unequipDumbbellIfNeeded(false)
+            TrainService.unequipDumbbellIfNeeded(true)
             positionForPvP(tHrp)
             State.setCombatTarget(string.format("[HERO-OPP] %s (%s)", tPlr.Name, formatTargetHp(tHum)))
             State.setDoing("Hero Rep Snipe: " .. tPlr.Name, "Rep")
@@ -1727,6 +1781,10 @@ function RepService.step()
     end
 
     if Config.get("rep_enabled") ~= true then
+        if assassinState.wasRepEnabled == true then
+            assassinState.wasRepEnabled = false
+            RepService.restoreSafeDamageSwitches()
+        end
         if activeTarget or soulAttacking or counter.killingIntentActive then
             clearEngagement()
         end
@@ -1734,6 +1792,7 @@ function RepService.step()
         return false
     end
 
+    assassinState.wasRepEnabled = true
     syncDamageFilterSettings()
 
     if State.deaths > lastDeathCount then
@@ -1786,7 +1845,7 @@ function RepService.step()
             local hpDropRatio = math.max(0, (startHp - hum.Health) / startHp)
             local remHpRatio = hum.Health / math.max(1, tonumber(hum.MaxHealth) or startHp)
             if assassinState.activeTier == "ONE_SHOT" then
-                if elapsedStrike >= 0.30 then
+                if elapsedStrike >= 0.65 then
                     if hpDropRatio >= 0.35 then
                         assassinState.activeTier = "FULL_BURST"
                         assassinState.activeAttackMode = "FULL_MIXED"
@@ -1851,7 +1910,10 @@ function RepService.step()
         else
             if emptySinceAt == 0 then
                 emptySinceAt = now
-                if Config.get("rep_ghost_escape") ~= false and not Movement.isAtSkyPerch(80) then
+                if Config.get("rep_train_when_empty") ~= true
+                    and Config.get("rep_ghost_escape") ~= false
+                    and not Movement.isAtSkyPerch(80)
+                then
                     assassinState.performGhostEscape(nil, "server_empty")
                 end
             end
@@ -1886,7 +1948,7 @@ function RepService.step()
     State.isCombatEngaged = true
     TrainService.unequipTrainingLocks()
     TrainService.unequipChainIfNeeded()
-    TrainService.unequipDumbbellIfNeeded(false)
+    TrainService.unequipDumbbellIfNeeded(true)
     positionForPvP(targetHrp)
     State.setCombatTarget(string.format("[%s] %s (%s)", tostring(assassinState.activeTier), activeTarget.Name, formatTargetHp(targetHum)))
     State.setDoing(string.format("Rep [%s]: %s", tostring(assassinState.activeTier), activeTarget.Name), "Rep")
@@ -1956,6 +2018,7 @@ function RepService.destroy()
     assassinState.lastQuickRecloakAt = 0
     assassinState.pendingEscape = false
     assassinState.escapeReason = nil
+    assassinState.wasRepEnabled = false
     assassinState.stats.oneShotKills = 0
     assassinState.stats.burstKills = 0
     assassinState.stats.abortedTanks = 0

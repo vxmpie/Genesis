@@ -3,6 +3,7 @@ local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
+local Config = require("config")
 local KillLogService = require("services/killlog_service")
 local Movement = require("movement")
 local Registry = require("registry")
@@ -149,6 +150,7 @@ function RadarService.inspectPlayer(plr)
     local powerRatio = State.getPlayerPowerRatio(plr)
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
+    local hasForceField = (char and char:FindFirstChildOfClass("ForceField") ~= nil) or false
     local invisAttr = plr:GetAttribute("SPTS_Invisible")
     local isInvisible = State.isPlayerInvisible(plr)
 
@@ -185,18 +187,20 @@ function RadarService.inspectPlayer(plr)
     local lbTag = State.getPlayerLeaderboardTag(plr)
     local isNonAlly = (not State.isFriendCached(plr, false)) and (not KillLogService.isAllySquadMember(plr))
     local topRankedThreat = (lbTag ~= nil) and isNonAlly and (not inSafeZone)
+    local oneShotMult = math.max(1.0, tonumber(Config.get("rep_oneshot_mult")) or 5.0)
+    local isPowerTop100 = topRankedThreat and lbTag.isPowerBoard ~= false and (tonumber(lbTag.place) or 9999) <= 100
     local verdict = "UNKNOWN"
     local verdictColor = "#94A3B8"
-    if inSafeZone then
+    if inSafeZone or hasForceField then
         verdict = "SAFE ZONE"
         verdictColor = "#60A5FA"
+    elseif enemyCanMeltUs then
+        verdict = "HIGH REFLECT / DANGER"
+        verdictColor = "#F87171"
     elseif maxHp > 0 then
-        local fsOneShot = localFS >= maxHp * 2
+        local fsOneShot = localFS >= maxHp * oneShotMult
         local ppMelt = hasSoul and enemyInvisPP ~= nil and rawLocalPP >= (enemyInvisPP * PVP_SOUL_MELT_RATIO)
-        if enemyCanMeltUs then
-            verdict = "HIGH REFLECT / DANGER"
-            verdictColor = "#F87171"
-        elseif fsOneShot or ppMelt then
+        if fsOneShot or ppMelt then
             if ppMelt and ((not fsOneShot) or rawLocalPP > localFS) then
                 verdict = "YOU CAN MELT (PP)"
             else
@@ -210,7 +214,7 @@ function RadarService.inspectPlayer(plr)
             verdict = "HIGH REFLECT / DANGER"
             verdictColor = "#F87171"
         end
-        if powerRatio ~= nil and (not enemyCanMeltUs) then
+        if powerRatio ~= nil then
             if powerRatio >= 1.5 and (not fsOneShot) and (not ppMelt) then
                 verdict = "HIGH REFLECT / DANGER"
                 verdictColor = "#F87171"
@@ -218,33 +222,32 @@ function RadarService.inspectPlayer(plr)
                 if powerRatio >= 2.0 then
                     verdict = "HIGH REFLECT / DANGER"
                     verdictColor = "#F87171"
-                elseif (localFS < maxHp * 2) or ((not fsOneShot) and (not ppMelt)) then
+                elseif (not ppMelt) and (localFS < maxHp * oneShotMult) then
                     verdict = "EVEN FIGHT"
                     verdictColor = "#F5B82E"
                 end
             end
         end
+    else
+        if (powerRatio ~= nil and powerRatio >= 1.25) or isPowerTop100 then
+            verdict = "HIGH REFLECT / DANGER"
+            verdictColor = "#F87171"
+        elseif senseAlpha and senseAlpha > 0 then
+            verdict = "YOU CAN 1-SHOT (FS)"
+            verdictColor = "#4ADE80"
+            powerSource = "power_sense"
+        end
     end
-    if senseAlpha and senseAlpha > 0 and (not inSafeZone) and verdict == "UNKNOWN" then
-        verdict = "YOU CAN 1-SHOT (FS)"
-        verdictColor = "#4ADE80"
-        powerSource = "power_sense"
-    end
-    if guardianPlr and guardianPlr ~= LocalPlayer and (not inSafeZone) then
+    if guardianPlr and guardianPlr ~= LocalPlayer and (not inSafeZone) and (not hasForceField) then
         local gChar = guardianPlr.Character
         local gHum = gChar and gChar:FindFirstChildOfClass("Humanoid")
         local gMaxHp = gHum and State.getPlayerRealMaxHp(gHum) or 0
-        if gMaxHp <= 0 or localFS < (gMaxHp * 2) then
+        if gMaxHp <= 0 or localFS < (gMaxHp * oneShotMult) then
             if verdict == "YOU CAN 1-SHOT (FS)" or verdict == "YOU CAN MELT (PP)" or verdict == "EVEN FIGHT" then
                 verdict = "HIGH REFLECT / DANGER"
                 verdictColor = "#F87171"
             end
         end
-    end
-
-    if topRankedThreat and verdict == "UNKNOWN" and lbTag.place <= 100 then
-        verdict = "HIGH REFLECT / DANGER"
-        verdictColor = "#F87171"
     end
     return {
         name = plr.Name,

@@ -47,7 +47,6 @@ local squadOnlineState = {
 local boundRemote = nil
 local marksByUid = {}
 local squadCountsById = {}
-local squadRelByUid = {}
 local defeatLogData = {}
 local blackListData = {}
 local blackListByUid = {}
@@ -103,18 +102,6 @@ local function lookupByUid(tbl, uid)
         return nil
     end
     return tbl[uid] or tbl[tostring(uid)]
-end
-
-local function parseSquadRelation(val)
-    if type(val) == "string" then
-        return string.lower(val)
-    elseif type(val) == "table" then
-        local r = val.Relation or val.Type or val.Status or val.Kind
-        if type(r) == "string" then
-            return string.lower(r)
-        end
-    end
-    return ""
 end
 
 local function rebuildBlackListIndex()
@@ -224,7 +211,6 @@ local function bindRemoteEvents()
             if kind == "Marks" then
                 marksByUid = type(arg1) == "table" and arg1 or {}
                 squadCountsById = type(arg2) == "table" and arg2 or {}
-                squadRelByUid = {}
             elseif kind == "Data" then
                 if type(arg1) == "table" then
                     if type(arg1.Rows) == "table" then
@@ -457,8 +443,11 @@ function KillLogService.warpToRevenge(uid)
     if not numUid then
         return false, "invalid uid"
     end
-    _G.GenesisIntentionalTeleportAt = os.clock()
-    return fireKillLogAction("Warp", numUid)
+    local ok, err = fireKillLogAction("Warp", numUid)
+    if ok then
+        _G.GenesisIntentionalTeleportAt = os.clock()
+    end
+    return ok, err
 end
 
 function KillLogService.toggleTag(uid)
@@ -486,8 +475,11 @@ function KillLogService.warpToSquadMember(uid)
     if not numUid then
         return false, "invalid uid"
     end
-    _G.GenesisIntentionalTeleportAt = os.clock()
-    return State.fireRemoteThrottled("squad_warp", 5.0, { "SquadWarpRequest", tostring(numUid) })
+    local ok, err = State.fireRemoteThrottled("squad_warp", 5.0, { "SquadWarpRequest", tostring(numUid) })
+    if ok then
+        _G.GenesisIntentionalTeleportAt = os.clock()
+    end
+    return ok, err
 end
 
 -- --- Queries ---
@@ -575,8 +567,7 @@ function KillLogService.isAllySquadMember(plr)
     if mark and string.find(string.lower(mark), "ally", 1, true) ~= nil then
         return true
     end
-    local rel = parseSquadRelation(lookupByUid(squadRelByUid, uid))
-    return rel == "ally" or string.find(rel, "ally", 1, true) ~= nil
+    return false
 end
 
 function KillLogService.isEnemySquadMember(plr)
@@ -591,8 +582,7 @@ function KillLogService.isEnemySquadMember(plr)
     if mark and string.find(string.lower(mark), "enemy", 1, true) ~= nil then
         return true
     end
-    local rel = parseSquadRelation(lookupByUid(squadRelByUid, uid))
-    return rel == "enemy" or string.find(rel, "enemy", 1, true) ~= nil
+    return false
 end
 
 function KillLogService.hasNearbyThreatPlayer(centerPos, radius, opts)
@@ -602,6 +592,8 @@ function KillLogService.hasNearbyThreatPlayer(centerPos, radius, opts)
     local r = tonumber(radius) or 160
     local allowFriends = type(opts) ~= "table" or opts.allowFriends ~= false
     local allowSquad = type(opts) ~= "table" or opts.allowSquad ~= false
+    local localFS = (tonumber(State.getStat("FS")) or 0) * (tonumber(State.getDamageMultiplier()) or 1)
+    local rawPP = tonumber(State.getStat("PP")) or 0
     local nearestPlr = nil
     local bestDist = r
     for _, plr in ipairs(Players:GetPlayers()) do
@@ -614,10 +606,18 @@ function KillLogService.hasNearbyThreatPlayer(centerPos, radius, opts)
                 local pHrp = pChar:FindFirstChild("HumanoidRootPart")
                 local inSafe = pChar:FindFirstChild("SafeZoneShield") ~= nil or pChar:FindFirstChildOfClass("ForceField") ~= nil
                 if pHum and pHum.Health > 0 and not inSafe and pHrp then
-                    local d = (pHrp.Position - centerPos).Magnitude
-                    if d <= bestDist then
-                        bestDist = d
-                        nearestPlr = plr
+                    local maxHp = State.getPlayerRealMaxHp(pHum)
+                    local invisAttr = plr:GetAttribute("SPTS_Invisible")
+                    local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
+                    local enemyCanMeltUs = (enemyInvisPP ~= nil and rawPP > 0 and enemyInvisPP >= (rawPP * 10))
+                    local isNemesis = select(1, KillLogService.isNemesis(plr)) == true
+                    local isHarmless = (maxHp > 0 and localFS >= (maxHp * 10) and (not enemyCanMeltUs) and (not isNemesis))
+                    if not isHarmless then
+                        local d = (pHrp.Position - centerPos).Magnitude
+                        if d <= bestDist then
+                            bestDist = d
+                            nearestPlr = plr
+                        end
                     end
                 end
             end
@@ -946,7 +946,6 @@ end
 function KillLogService.init()
     marksByUid = {}
     squadCountsById = {}
-    squadRelByUid = {}
     defeatLogData = {}
     blackListData = {}
     blackListByUid = {}
@@ -1027,7 +1026,6 @@ function KillLogService.destroy()
     boundSquadRemote = nil
     marksByUid = {}
     squadCountsById = {}
-    squadRelByUid = {}
     defeatLogData = {}
     blackListData = {}
     blackListByUid = {}

@@ -222,7 +222,6 @@ function AutoBest.computeBestPatch(profileName)
             weekendStatus = resW
         end
     end
-    local x2Active = (weekendStatus == "Active (x2)")
     local isPrivate = isPrivateServer()
     local patch = buildOptimalBasePatch(isPrivate)
 
@@ -262,6 +261,7 @@ function AutoBest.computeBestPatch(profileName)
         patch.surv_prox_farm_enabled = false
         patch.surv_crowd_hop_enabled = false
         patch.surv_low_pop_hop = false
+        patch.surv_auto_guard_squad = false
         patch.surv_threat_alert_action = "Alert Only"
         patch.surv_ui_dodge = true
         patch.surv_low_hp_evade = true
@@ -293,6 +293,7 @@ function AutoBest.computeBestPatch(profileName)
         patch.surv_prox_farm_enabled = false
         patch.surv_crowd_hop_enabled = false
         patch.surv_low_pop_hop = false
+        patch.surv_auto_guard_squad = false
         patch.surv_threat_alert_action = "Alert Only"
         patch.surv_ui_dodge = true
         patch.surv_low_hp_evade = true
@@ -305,7 +306,7 @@ function AutoBest.computeBestPatch(profileName)
         fallbackStat = "BT",
         fallbackReason = "fixed_bt",
         weekendStatus = weekendStatus,
-        x2Active = x2Active,
+        x2Active = (weekendStatus == "Active (x2)"),
         isPrivate = isPrivate,
     }
 end
@@ -336,10 +337,16 @@ function AutoBest.apply(hub, ctx, profileName)
     syncHubControls(hub, ctx, patch)
 
     local meta = type(metaOrErr) == "table" and metaOrErr or {}
+    if patch.rep_enabled ~= true then
+        local okRs, rs = pcall(require, "services/rep_service")
+        if okRs and type(rs) == "table" and type(rs.restoreSafeDamageSwitches) == "function" then
+            pcall(rs.restoreSafeDamageSwitches)
+        end
+    end
     local okTs, ts = pcall(require, "services/train_service")
     if okTs and type(ts) == "table" then
-        if meta.profile == "best_afk" and type(ts.applyOptimalGameSettings) == "function" then
-            pcall(ts.applyOptimalGameSettings)
+        if meta.profile == "best_afk" and type(ts.syncOptimalGameSettingsIfNeeded) == "function" then
+            pcall(ts.syncOptimalGameSettingsIfNeeded)
         end
         if type(ts.applySilencePopupSettings) == "function" then
             pcall(ts.applySilencePopupSettings, patch.perf_silence_game_popups == true)

@@ -199,7 +199,7 @@ local function syncPatchToUi(patch)
 end
 
 local REMOTE_SET_MODE_PATCHES = {
-    blitz = { tr_enabled = false, cb_enabled = true, cb_zone_mode = "Shard Blitz (All Safe)", cb_prioritize_mob_over_train = true },
+    blitz = { tr_enabled = false, cb_enabled = true, cb_zone_mode = "Shard Blitz (All Safe)", cb_prioritize_mob_over_train = true, rep_enabled = false, cb_hunt_index_enabled = false, event_xmas_auto_enabled = false },
     train_fs = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "FS" },
     train_bt = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "BT" },
     train_pp = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "PP" },
@@ -368,7 +368,12 @@ end)
 -- --- Precision Dumbbell Heartbeat Loop (0.04s) ---
 task.spawn(function()
     while State.running and _G.GenesisSessionToken == sessionToken do
-        if not State.paused then
+        if not State.paused
+            and State.isEvading ~= true
+            and State.isUltraInstinctDodging ~= true
+            and State.isCounterAttacking ~= true
+            and State.isHopShieldActive ~= true
+        then
             pcall(TrainService.stepPrecisionDumbbellHeartbeat)
         end
         task.wait(0.04)
@@ -384,39 +389,47 @@ task.spawn(function()
             local okSurv, handledSurv = profileCall("survival", TrainService.stepSurvival)
             if okSurv and handledSurv == true then
                 wasHandlingRep = false
+                State.isDumbbellMobSync = false
                 CombatService.resetTransientState()
             elseif State.isQuestTalking == true then
                 wasHandlingRep = false
+                State.isDumbbellMobSync = false
                 CombatService.resetTransientState()
                 State.setDoing("Quest: Talking to " .. tostring(State.questTalkTarget or "NPC"), "Quest")
             elseif State.isRollingPack == true then
                 wasHandlingRep = false
+                State.isDumbbellMobSync = false
                 CombatService.resetTransientState()
                 State.setDoing("Gear: Rolling Pack", "Gear")
             else
                 local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
                 if okDodge and handledDodge == true then
                     wasHandlingRep = false
+                    State.isDumbbellMobSync = false
                     CombatService.resetTransientState()
                 else
                     if not State.isActionLockedByOther("action_loop") and State.acquireActionLock("action_loop", 2.0) then
                         local okAct, errAct = pcall(function()
                             local handledRep = false
                             if RepService.needsStep() then
-                                if not wasHandlingRep then
-                                    CombatService.resetTransientState()
-                                end
                                 local okRep, resRep = profileCall("rep_hunter", RepService.step)
                                 handledRep = okRep and resRep == true
+                                if handledRep and not wasHandlingRep then
+                                    CombatService.resetTransientState()
+                                end
                             end
                             wasHandlingRep = handledRep
-                            if not handledRep then
+                            if handledRep then
+                                State.isDumbbellMobSync = false
+                            else
                                 local handledXmas = false
                                 if Config.get("event_xmas_auto_enabled") == true then
                                     local okEv, evBusy = profileCall("combat", CombatService.stepChristmasEventPilot)
                                     handledXmas = okEv and evBusy == true
                                 end
-                                if not handledXmas then
+                                if handledXmas then
+                                    State.isDumbbellMobSync = false
+                                else
                                     State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
                                     local trMode = Config.get("tr_mode")
                                     local questOverrideActive = Config.get("tr_enabled") == true
@@ -467,6 +480,8 @@ task.spawn(function()
             tickDelay = 0.05
         elseif State.activeMode == "Combat" or engaged then
             tickDelay = State.hasFastSkillSpeed() and 0.06 or 0.08
+        elseif State.isBtDamaging == true then
+            tickDelay = 0.08
         end
         task.wait(tickDelay)
     end
