@@ -1571,6 +1571,9 @@ function UniversalTab.attach(hub, opts)
         lastTelemetryText = nil,
         lastTelemetryAt = 0,
         fpsSample = 60,
+        movementSteppedConn = nil,
+        syncMovementSteppedConnection = nil,
+        onMovementStepped = nil,
     }
     local noclipParts = newWeakKeyTable()
     local savedPromptHold = newWeakKeyTable()
@@ -2649,6 +2652,9 @@ function UniversalTab.attach(hub, opts)
                 if not state.speed then
                     restoreWalkSpeed()
                 end
+                if pro.syncMovementSteppedConnection then
+                    pro.syncMovementSteppedConnection()
+                end
             end,
         })
         local speedDep = hub:addDependencyBox(moveTab)
@@ -2677,6 +2683,9 @@ function UniversalTab.attach(hub, opts)
                 if not state.jump then
                     restoreJumpPower()
                 end
+                if pro.syncMovementSteppedConnection then
+                    pro.syncMovementSteppedConnection()
+                end
             end,
         })
         local jumpDep = hub:addDependencyBox(moveTab)
@@ -2704,6 +2713,9 @@ function UniversalTab.attach(hub, opts)
                 state.fly = val == true
                 if not state.fly then
                     clearFlyInstances()
+                end
+                if pro.syncMovementSteppedConnection then
+                    pro.syncMovementSteppedConnection()
                 end
             end,
         })
@@ -2734,6 +2746,9 @@ function UniversalTab.attach(hub, opts)
                 _G.GenesisUniversalNoclip = liveNoclipActive
                 if not state.noclip then
                     restoreNoclipParts()
+                end
+                if pro.syncMovementSteppedConnection then
+                    pro.syncMovementSteppedConnection()
                 end
             end,
         })
@@ -2903,6 +2918,9 @@ function UniversalTab.attach(hub, opts)
             Tooltip = "Automatically return to last grounded position if falling below Y = -80",
             Callback = function(val)
                 state.antiVoid = val == true
+                if pro.syncMovementSteppedConnection then
+                    pro.syncMovementSteppedConnection()
+                end
             end,
         })
         safetyTab:AddToggle("u_antifling", {
@@ -2911,6 +2929,9 @@ function UniversalTab.attach(hub, opts)
             Tooltip = "Clamp abnormal fling velocity and disable other players' collisions",
             Callback = function(val)
                 state.antiFling = val == true
+                if pro.syncMovementSteppedConnection then
+                    pro.syncMovementSteppedConnection()
+                end
             end,
         })
         pro.antiSit = attachAntiSit(safetyTab, state)
@@ -3657,8 +3678,11 @@ function UniversalTab.attach(hub, opts)
 
     local onTiming = type(opts.onTiming) == "function" and opts.onTiming or nil
 
-    table.insert(connections, RunService.Stepped:Connect(function()
+    pro.onMovementStepped = function()
         if not state.running or steppedPaused then
+            if pro.syncMovementSteppedConnection then
+                pro.syncMovementSteppedConnection()
+            end
             return
         end
 
@@ -3674,6 +3698,9 @@ function UniversalTab.attach(hub, opts)
             and flyBodyVel == nil
             and flyBodyGyro == nil
         then
+            if type(opts.isExternalWalk) ~= "function" and pro.syncMovementSteppedConnection then
+                pro.syncMovementSteppedConnection()
+            end
             return
         end
 
@@ -3770,12 +3797,44 @@ function UniversalTab.attach(hub, opts)
             end
         elseif noclipWasOn then
             restoreNoclipParts()
+            if pro.syncMovementSteppedConnection then
+                pro.syncMovementSteppedConnection()
+            end
         end
 
         if onTiming then
             onTiming("universal_stepped", os.clock() - t0)
         end
-    end))
+    end
+
+    pro.syncMovementSteppedConnection = function()
+        local needStepped = state.running
+            and (not steppedPaused)
+            and (
+                state.speed == true
+                or state.jump == true
+                or state.fly == true
+                or state.noclip == true
+                or state.antiVoid == true
+                or state.antiFling == true
+                or noclipWasOn == true
+                or flyBodyVel ~= nil
+                or flyBodyGyro ~= nil
+                or type(opts.isExternalWalk) == "function"
+            )
+        if needStepped then
+            if not pro.movementSteppedConn then
+                pro.movementSteppedConn = RunService.Stepped:Connect(pro.onMovementStepped)
+            end
+        elseif pro.movementSteppedConn then
+            pcall(function()
+                pro.movementSteppedConn:Disconnect()
+            end)
+            pro.movementSteppedConn = nil
+        end
+    end
+
+    pro.syncMovementSteppedConnection()
 
     local hostGetFps = type(opts.getFps) == "function" and opts.getFps or nil
     if not hostGetFps then
@@ -3885,6 +3944,9 @@ function UniversalTab.attach(hub, opts)
         if steppedPaused and noclipWasOn then
             restoreNoclipParts()
         end
+        if pro.syncMovementSteppedConnection then
+            pro.syncMovementSteppedConnection()
+        end
     end
 
     function controller.setHidePlayers(enabled)
@@ -3980,6 +4042,9 @@ function UniversalTab.attach(hub, opts)
         state.running = false
         liveNoclipActive = false
         _G.GenesisUniversalNoclip = false
+        if pro.syncMovementSteppedConnection then
+            pro.syncMovementSteppedConnection()
+        end
         if pro.antiAfkHeartbeat and type(task.cancel) == "function" then
             pcall(task.cancel, pro.antiAfkHeartbeat)
             pro.antiAfkHeartbeat = nil

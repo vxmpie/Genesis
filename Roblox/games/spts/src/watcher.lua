@@ -74,6 +74,8 @@ local rateWatchdog = {
     sessionStartedAt = 0,
     peakRatePerSec = 0,
     peakWindow = {},
+    ringCap = 600,
+    peakRing = { buf = {}, head = 1, count = 0, cap = 600 },
     lastSampleAt = 0,
     degradedSinceAt = 0,
     lastAlertAt = 0,
@@ -94,6 +96,7 @@ local rateWatchdog = {
     dualKills = {
         peakRatePerSec = 0,
         peakWindow = {},
+        peakRing = { buf = {}, head = 1, count = 0, cap = 600 },
         lastSampleAt = 0,
         degradedSinceAt = 0,
         currentRatePerSec = 0,
@@ -103,11 +106,56 @@ local rateWatchdog = {
     dualShards = {
         peakRatePerSec = 0,
         peakWindow = {},
+        peakRing = { buf = {}, head = 1, count = 0, cap = 600 },
         lastSampleAt = 0,
         currentRatePerSec = 0,
         ratioPct = 100,
     },
 }
+
+function rateWatchdog.resetRing(ring)
+    if type(ring) ~= "table" then
+        return
+    end
+    ring.buf = {}
+    ring.head = 1
+    ring.count = 0
+end
+
+function rateWatchdog.pushRing(ring, t, rate)
+    local cap = ring.cap or rateWatchdog.ringCap
+    if ring.count < cap then
+        local tail = ((ring.head - 1 + ring.count) % cap) + 1
+        ring.buf[tail] = { t = t, rate = rate }
+        ring.count = ring.count + 1
+    else
+        ring.buf[ring.head] = { t = t, rate = rate }
+        ring.head = (ring.head % cap) + 1
+    end
+end
+
+function rateWatchdog.pruneAndPeakRing(ring, now, maxAgeSec)
+    local cap = ring.cap or rateWatchdog.ringCap
+    local buf = ring.buf
+    while ring.count > 0 do
+        local headEntry = buf[ring.head]
+        if headEntry and (now - headEntry.t) <= maxAgeSec then
+            break
+        end
+        buf[ring.head] = nil
+        ring.head = (ring.head % cap) + 1
+        ring.count = ring.count - 1
+    end
+    local peak = 0
+    for i = 0, ring.count - 1 do
+        local idx = ((ring.head - 1 + i) % cap) + 1
+        local entry = buf[idx]
+        if entry and entry.rate > peak then
+            peak = entry.rate
+        end
+    end
+    return peak
+end
 
 -- --- Helpers ---
 local function ensureDirs()
@@ -533,6 +581,7 @@ local function stepMilestones()
             )
             State.resetRollingSamples()
             rateWatchdog.peakWindow = {}
+            rateWatchdog.resetRing(rateWatchdog.peakRing)
             rateWatchdog.peakRatePerSec = 0
             rateWatchdog.degradedSinceAt = 0
             rateWatchdog.stalledSec = 0
@@ -553,6 +602,7 @@ local function stepMilestones()
             if code == rateWatchdog.stat then
                 rateWatchdog.peakRatePerSec = 0
                 rateWatchdog.peakWindow = {}
+                rateWatchdog.resetRing(rateWatchdog.peakRing)
                 rateWatchdog.degradedSinceAt = 0
                 rateWatchdog.stalledSec = 0
             end
@@ -615,6 +665,7 @@ function Watcher.stepRateWatchdog()
         rateWatchdog.btStepLabel = (activeStat == "BT") and tostring(State.activeBtStepLabel or "None") or ""
         rateWatchdog.peakRatePerSec = 0
         rateWatchdog.peakWindow = {}
+        rateWatchdog.resetRing(rateWatchdog.peakRing)
         rateWatchdog.lastSampleAt = 0
         rateWatchdog.degradedSinceAt = 0
         rateWatchdog.softHealAttemptedAt = 0
@@ -634,6 +685,7 @@ function Watcher.stepRateWatchdog()
             rateWatchdog.btStepLabel = curBtStep
             rateWatchdog.peakRatePerSec = 0
             rateWatchdog.peakWindow = {}
+            rateWatchdog.resetRing(rateWatchdog.peakRing)
             rateWatchdog.lastSampleAt = 0
             rateWatchdog.degradedSinceAt = 0
             rateWatchdog.stalledSec = 0
@@ -669,19 +721,9 @@ function Watcher.stepRateWatchdog()
 
     if (now - rateWatchdog.lastSampleAt) >= 1.0 then
         rateWatchdog.lastSampleAt = now
-        table.insert(rateWatchdog.peakWindow, { t = now, rate = curRate })
+        rateWatchdog.pushRing(rateWatchdog.peakRing, now, curRate)
     end
-    local pruned = {}
-    local peakRate = 0
-    for _, entry in ipairs(rateWatchdog.peakWindow) do
-        if (now - entry.t) <= 600 then
-            table.insert(pruned, entry)
-            if entry.rate > peakRate then
-                peakRate = entry.rate
-            end
-        end
-    end
-    rateWatchdog.peakWindow = pruned
+    local peakRate = rateWatchdog.pruneAndPeakRing(rateWatchdog.peakRing, now, 600)
     if curRate > peakRate then
         peakRate = curRate
     end
@@ -704,19 +746,9 @@ function Watcher.stepRateWatchdog()
         end
         if (now - ds.lastSampleAt) >= 1.0 then
             ds.lastSampleAt = now
-            table.insert(ds.peakWindow, { t = now, rate = curShardRate })
+            rateWatchdog.pushRing(ds.peakRing, now, curShardRate)
         end
-        local sPruned = {}
-        local sPeak = 0
-        for _, entry in ipairs(ds.peakWindow) do
-            if (now - entry.t) <= 600 then
-                table.insert(sPruned, entry)
-                if entry.rate > sPeak then
-                    sPeak = entry.rate
-                end
-            end
-        end
-        ds.peakWindow = sPruned
+        local sPeak = rateWatchdog.pruneAndPeakRing(ds.peakRing, now, 600)
         if curShardRate > sPeak then
             sPeak = curShardRate
         end
@@ -728,6 +760,7 @@ function Watcher.stepRateWatchdog()
     else
         ds.peakRatePerSec = 0
         ds.peakWindow = {}
+        rateWatchdog.resetRing(ds.peakRing)
         ds.lastSampleAt = 0
         ds.currentRatePerSec = 0
         ds.ratioPct = 100
@@ -753,19 +786,9 @@ function Watcher.stepRateWatchdog()
         end
         if (now - dk.lastSampleAt) >= 1.0 then
             dk.lastSampleAt = now
-            table.insert(dk.peakWindow, { t = now, rate = curKillRate })
+            rateWatchdog.pushRing(dk.peakRing, now, curKillRate)
         end
-        local kPruned = {}
-        local kPeak = 0
-        for _, entry in ipairs(dk.peakWindow) do
-            if (now - entry.t) <= 600 then
-                table.insert(kPruned, entry)
-                if entry.rate > kPeak then
-                    kPeak = entry.rate
-                end
-            end
-        end
-        dk.peakWindow = kPruned
+        local kPeak = rateWatchdog.pruneAndPeakRing(dk.peakRing, now, 600)
         if curKillRate > kPeak then
             kPeak = curKillRate
         end
@@ -798,6 +821,7 @@ function Watcher.stepRateWatchdog()
     else
         dk.peakRatePerSec = 0
         dk.peakWindow = {}
+        rateWatchdog.resetRing(dk.peakRing)
         dk.lastSampleAt = 0
         dk.degradedSinceAt = 0
         dk.currentRatePerSec = 0
@@ -1893,6 +1917,9 @@ function Watcher.destroy()
         pcall(Registry.saveEmpiricalCadence, true)
     end
     rateWatchdog.peakWindow = {}
+    rateWatchdog.resetRing(rateWatchdog.peakRing)
+    rateWatchdog.resetRing(rateWatchdog.dualShards.peakRing)
+    rateWatchdog.resetRing(rateWatchdog.dualKills.peakRing)
     rateWatchdog.degradedSinceAt = 0
     rateWatchdog.softHealAttemptedAt = 0
     rateWatchdog.lastHopRecoveryAt = 0

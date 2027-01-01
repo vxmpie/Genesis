@@ -362,6 +362,14 @@ function cpuKillState.sweepV138Fx(now)
             cpuKillState.disabledSkillLooks[inst] = nil
         end
     end
+    local hideOthersActive = false
+    if universalCtrl and type(universalCtrl.getPerfMeta) == "function" then
+        local okMeta, meta = pcall(universalCtrl.getPerfMeta)
+        hideOthersActive = okMeta and type(meta) == "table" and meta.hidePlayers == true
+    end
+    if hideOthersActive then
+        return
+    end
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and plr.Character then
             for _, desc in ipairs(plr.Character:GetDescendants()) do
@@ -1806,6 +1814,12 @@ function PerfService.purgeRuntimeGarbage()
             cleaned = cleaned + 1
         end
     end
+    for tex, origParent in pairs(cpuKillState.parkedTextures) do
+        if (not tex) or (not origParent) or (not origParent.Parent) then
+            cpuKillState.parkedTextures[tex] = nil
+            cleaned = cleaned + 1
+        end
+    end
     for fx in pairs(cpuKillState.disabledRankFx) do
         if not fx or not fx.Parent then
             cpuKillState.disabledRankFx[fx] = nil
@@ -1815,6 +1829,12 @@ function PerfService.purgeRuntimeGarbage()
     for grad in pairs(cpuKillState.disabledGradients) do
         if not grad or not grad.Parent then
             cpuKillState.disabledGradients[grad] = nil
+            cleaned = cleaned + 1
+        end
+    end
+    for inst in pairs(cpuKillState.disabledSkillLooks) do
+        if not inst or not inst.Parent then
+            cpuKillState.disabledSkillLooks[inst] = nil
             cleaned = cleaned + 1
         end
     end

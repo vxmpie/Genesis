@@ -6,6 +6,7 @@ local Config = require("config")
 local KillLogService = require("services/killlog_service")
 local Movement = require("movement")
 local Registry = require("registry")
+local RepIntel = require("services/rep_intel")
 local State = require("state")
 local TrainService = require("services/train_service")
 local Watcher = require("watcher")
@@ -35,83 +36,9 @@ local punchHand = "Left"
 local lastSkillAt = {}
 local lastSpecialCastAt = 0
 local blacklistUntil = {}
-local repKillCd = {
-    path = "GenesisHub/cache/rep_kill_cooldowns.json",
-    ttl = 86400,
-    loaded = false,
-    map = {},
-}
-local function loadRepKillCooldowns()
-    if repKillCd.loaded then
-        return
-    end
-    repKillCd.loaded = true
-    if type(isfile) ~= "function" or type(readfile) ~= "function" then
-        return
-    end
-    pcall(function()
-        local okEx, exists = pcall(isfile, repKillCd.path)
-        if not okEx or not exists then
-            return
-        end
-        local okRd, raw = pcall(readfile, repKillCd.path)
-        if not okRd or type(raw) ~= "string" or #raw == 0 then
-            return
-        end
-        local decoded = game:GetService("HttpService"):JSONDecode(raw)
-        if type(decoded) == "table" then
-            local nowSec = os.time()
-            for uid, exp in pairs(decoded) do
-                local expNum = tonumber(exp)
-                if expNum and expNum > nowSec then
-                    repKillCd.map[tostring(uid)] = expNum
-                end
-            end
-        end
-    end)
-end
-local function isOnRepKillCooldown(userId)
-    loadRepKillCooldowns()
-    local key = tostring(userId or "")
-    local exp = tonumber(repKillCd.map[key])
-    if not exp then
-        return false
-    end
-    if os.time() >= exp then
-        repKillCd.map[key] = nil
-        return false
-    end
-    return true
-end
-local function recordRepKillCooldown(userId)
-    loadRepKillCooldowns()
-    local nowSec = os.time()
-    local clean = {}
-    for uid, exp in pairs(repKillCd.map) do
-        local expNum = tonumber(exp)
-        if expNum and expNum > nowSec then
-            clean[tostring(uid)] = expNum
-        end
-    end
-    clean[tostring(userId or "")] = nowSec + repKillCd.ttl
-    repKillCd.map = clean
-    if type(writefile) ~= "function" then
-        return
-    end
-    task.spawn(function()
-        pcall(function()
-            if type(makefolder) == "function" then
-                if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
-                    makefolder("GenesisHub")
-                end
-                if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
-                    makefolder("GenesisHub/cache")
-                end
-            end
-            writefile(repKillCd.path, game:GetService("HttpService"):JSONEncode(clean))
-        end)
-    end)
-end
+RepIntel.bind({
+    blacklistUntil = blacklistUntil,
+})
 local pvpNetState = {
     remoteHistory = {},
     specialCdUntil = {},
@@ -145,10 +72,6 @@ local heroOppState = {
     attackMode = "FS_FAST",
 }
 local assassinState = {
-    tankCachePath = "GenesisHub/cache/pvp_tank_cache.json",
-    tankCacheTtlSec = 1800,
-    tankCacheLoaded = false,
-    tankCache = {},
     activeTier = "IDLE",
     activeAttackMode = "NONE",
     lastTargetName = "None",
@@ -169,129 +92,6 @@ local assassinState = {
         dodgeAborts = 0,
     },
 }
-
-assassinState.loadTankCache = function()
-    if assassinState.tankCacheLoaded == true then
-        return
-    end
-    assassinState.tankCacheLoaded = true
-    if type(isfile) ~= "function" or type(readfile) ~= "function" then
-        return
-    end
-    pcall(function()
-        local okEx, exists = pcall(isfile, assassinState.tankCachePath)
-        if not okEx or not exists then
-            return
-        end
-        local okRd, raw = pcall(readfile, assassinState.tankCachePath)
-        if not okRd or type(raw) ~= "string" or #raw == 0 then
-            return
-        end
-        local decoded = game:GetService("HttpService"):JSONDecode(raw)
-        if type(decoded) == "table" then
-            local nowSec = os.time()
-            for uid, exp in pairs(decoded) do
-                local expNum = tonumber(exp)
-                if expNum and expNum > nowSec then
-                    assassinState.tankCache[tostring(uid)] = expNum
-                end
-            end
-        end
-    end)
-end
-
-assassinState.isOnTankCache = function(userId)
-    assassinState.loadTankCache()
-    local key = tostring(userId or "")
-    local exp = tonumber(assassinState.tankCache[key])
-    if not exp then
-        return false
-    end
-    if os.time() >= exp then
-        assassinState.tankCache[key] = nil
-        return false
-    end
-    return true
-end
-
-assassinState.recordTankCache = function(userId, _reason)
-    assassinState.loadTankCache()
-    local nowSec = os.time()
-    local clean = {}
-    for uid, exp in pairs(assassinState.tankCache) do
-        local expNum = tonumber(exp)
-        if expNum and expNum > nowSec then
-            clean[tostring(uid)] = expNum
-        end
-    end
-    clean[tostring(userId or "")] = nowSec + assassinState.tankCacheTtlSec
-    assassinState.tankCache = clean
-    if type(writefile) ~= "function" then
-        return
-    end
-    task.spawn(function()
-        pcall(function()
-            if type(makefolder) == "function" then
-                if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
-                    makefolder("GenesisHub")
-                end
-                if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
-                    makefolder("GenesisHub/cache")
-                end
-            end
-            writefile(assassinState.tankCachePath, game:GetService("HttpService"):JSONEncode(clean))
-        end)
-    end)
-end
-
-assassinState.getTankCacheCount = function()
-    assassinState.loadTankCache()
-    local nowSec = os.time()
-    local count = 0
-    for _, exp in pairs(assassinState.tankCache) do
-        if (tonumber(exp) or 0) > nowSec then
-            count = count + 1
-        end
-    end
-    return count
-end
-
-assassinState.hasApexBystander = function(targetPlr, targetPos, radius)
-    if Config.get("rep_apex_bystander_veto") == false or typeof(targetPos) ~= "Vector3" then
-        return false, nil
-    end
-    local rad = tonumber(radius) or tonumber(Config.get("rep_bystander_radius")) or 300
-    local skipFriends = Config.get("rep_skip_friends") ~= false
-    local skipAllies = Config.get("rep_skip_allies") ~= false
-    local rawPP = tonumber(State.getStat("PP")) or 0
-    local myMaxHp = tonumber(State.getEffectiveMaxHp()) or 0
-    for _, other in ipairs(Players:GetPlayers()) do
-        if other ~= LocalPlayer and other ~= targetPlr then
-            local skipO = (skipFriends and State.isFriendCached(other, false))
-                or (skipAllies and KillLogService.isAllySquadMember(other))
-            if not skipO then
-                local oChar = other.Character
-                local oHum = oChar and oChar:FindFirstChildOfClass("Humanoid")
-                local oHrp = oChar and oChar:FindFirstChild("HumanoidRootPart")
-                local oSafe = oChar ~= nil and (oChar:FindFirstChild("SafeZoneShield") ~= nil or oChar:FindFirstChildOfClass("ForceField") ~= nil)
-                if oChar and oHum and oHrp and oHum.Health > 0 and (not oSafe) and (oHrp.Position - targetPos).Magnitude <= rad then
-                    local oRatio = State.getPlayerPowerRatio(other)
-                    local oInvis = tonumber(other:GetAttribute("SPTS_Invisible")) or 0
-                    local oLb = State.getPlayerLeaderboardTag(other)
-                    local oMaxHp = State.getPlayerRealMaxHp(oHum)
-                    if (oRatio ~= nil and oRatio >= 1.25)
-                        or (rawPP > 0 and oInvis >= (rawPP * 10))
-                        or (oLb ~= nil and (tonumber(oLb.place) or 9999) <= 100)
-                        or (myMaxHp > 0 and oMaxHp >= (myMaxHp * 0.85))
-                    then
-                        return true, other
-                    end
-                end
-            end
-        end
-    end
-    return false, nil
-end
 
 -- --- Helpers ---
 local function isSkillReady(skillName)
@@ -472,26 +272,7 @@ end
 
 -- --- Alignment & Target Safety ---
 RepService.getPlayerReputation = State.getPlayerReputation
-
-local function isProtectedTarget(plr)
-    local char = plr and plr.Character
-    if not char then
-        return true
-    end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    local hrp = char:FindFirstChild("HumanoidRootPart")
-    if not hum or not hrp or hum.Health <= 0 then
-        return true
-    end
-    if char:FindFirstChild("SafeZoneShield") or char:FindFirstChildOfClass("ForceField") then
-        return true
-    end
-    local safePart = Registry.getSafeZonePart()
-    if safePart and Movement.isInsideBox(hrp.Position, safePart, 1.5) then
-        return true
-    end
-    return false
-end
+RepService.classifyPvpTarget = RepIntel.classifyPvpTarget
 
 local function formatTargetHp(hum)
     local hp = hum and tonumber(hum.Health) or 0
@@ -499,154 +280,6 @@ local function formatTargetHp(hum)
     local pct = math.clamp(math.floor((hp / humMax) * 100 + 0.5), 0, 100)
     local realMax = State.getPlayerRealMaxHp(hum)
     return string.format("%d%% / %s", pct, State.formatNumber(realMax > 0 and realMax or 100))
-end
-
-local function isGuardianTrap(plr)
-    if not plr then
-        return false
-    end
-    local guardianPlr = State.getPlayerGuardian(plr)
-    if not guardianPlr or guardianPlr == LocalPlayer then
-        return false
-    end
-    local gChar = guardianPlr.Character
-    local gHum = gChar and gChar:FindFirstChildOfClass("Humanoid")
-    if not gHum or gHum.Health <= 0 then
-        return false
-    end
-    local rawPP = tonumber(State.getStat("PP")) or 0
-    local gInvisAttr = guardianPlr:GetAttribute("SPTS_Invisible")
-    local gInvisPP = (type(gInvisAttr) == "number" and gInvisAttr > 0) and gInvisAttr or nil
-    local enemyCanMeltUs = (gInvisPP ~= nil and rawPP > 0 and gInvisPP >= (rawPP * 10))
-    if enemyCanMeltUs then
-        return true
-    end
-    local gPowerRatio = State.getPlayerPowerRatio(guardianPlr)
-    if gPowerRatio ~= nil and gPowerRatio >= 1.25 then
-        return true
-    end
-    local gLbTag = State.getPlayerLeaderboardTag(guardianPlr)
-    if type(gLbTag) == "table" and gLbTag.isPowerBoard ~= false and (tonumber(gLbTag.place) or 9999) <= 100 then
-        return true
-    end
-    local gMaxHp = State.getPlayerRealMaxHp(gHum)
-    if gMaxHp <= 0 then
-        return true
-    end
-    local safetyMult = tonumber(Config.get("rep_fs_safety_mult")) or 1.5
-    local myFS = State.getStat("FS") * State.getDamageMultiplier()
-    return myFS < (gMaxHp * safetyMult)
-end
-
-function RepService.classifyPvpTarget(plr, unlocked, opts)
-    local o = type(opts) == "table" and opts or {}
-    if (not plr) or plr == LocalPlayer or (not plr.Parent) then
-        return { tier = "HARD_SKIP", reason = "invalid", canOneShot = false, attackMode = "NONE", maxHp = 0 }
-    end
-    if isProtectedTarget(plr) then
-        return { tier = "HARD_SKIP", reason = "protected", canOneShot = false, attackMode = "NONE", maxHp = 0 }
-    end
-    if isGuardianTrap(plr) then
-        return { tier = "HARD_SKIP", reason = "guardian_trap", canOneShot = false, attackMode = "NONE", maxHp = 0 }
-    end
-    if assassinState.isOnTankCache(plr.UserId) then
-        return { tier = "HARD_SKIP", reason = "tank_cache", canOneShot = false, attackMode = "NONE", maxHp = 0 }
-    end
-    local char = plr.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if (not hum) or (not hrp) or hum.Health <= 0 then
-        return { tier = "HARD_SKIP", reason = "dead_or_missing", canOneShot = false, attackMode = "NONE", maxHp = 0 }
-    end
-
-    local maxHp = State.getPlayerRealMaxHp(hum)
-    local myFS = (tonumber(State.getStat("FS")) or 0) * (tonumber(State.getDamageMultiplier()) or 1)
-    local rawPP = tonumber(State.getStat("PP")) or 0
-    local hasSoul = type(unlocked) == "table" and unlocked.SoulAttack == true
-    local hasSwordOrSoul = type(unlocked) == "table" and (unlocked.SwordRain == true or unlocked.SoulAttack == true)
-    local invisAttr = plr:GetAttribute("SPTS_Invisible")
-    local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
-    local enemyCanMeltUs = (enemyInvisPP ~= nil and rawPP > 0 and enemyInvisPP >= (rawPP * 10))
-    local pRatio = State.getPlayerPowerRatio(plr)
-    local lbTag = State.getPlayerLeaderboardTag(plr)
-    local lbPlace = (type(lbTag) == "table" and tonumber(lbTag.place)) or 9999
-    local safeOnly = (Config.get("rep_safe_only") == true)
-    local safetyMult = math.max(1.0, tonumber(Config.get("rep_fs_safety_mult")) or 1.5)
-    local oneShotMult = math.max(safetyMult, tonumber(Config.get("rep_oneshot_mult")) or 5.0)
-    local fsOneShot = (maxHp > 0) and (myFS >= (maxHp * oneShotMult))
-    local ppOneShot = hasSoul and (enemyInvisPP ~= nil) and (rawPP >= (enemyInvisPP * 250))
-    local fsSafe = (maxHp > 0) and (myFS >= (maxHp * safetyMult))
-    local ppMelt = hasSwordOrSoul and (enemyInvisPP ~= nil) and (rawPP >= (enemyInvisPP * 111))
-    local senseAlpha = hasSoul and State.getPowerSenseAlpha(plr) or nil
-    local senseWeak = (senseAlpha ~= nil and senseAlpha > 0 and not enemyCanMeltUs)
-
-    if safeOnly then
-        if enemyCanMeltUs then
-            return { tier = "HARD_SKIP", reason = "enemy_soul_melt", canOneShot = false, attackMode = "NONE", maxHp = maxHp }
-        end
-        if maxHp <= 0 and (not senseWeak) then
-            return { tier = "HARD_SKIP", reason = "unknown_hp", canOneShot = false, attackMode = "NONE", maxHp = maxHp }
-        end
-        if pRatio ~= nil and pRatio >= 1.25 and (not fsOneShot) and (not ppOneShot) then
-            return { tier = "HARD_SKIP", reason = "high_power_ratio", canOneShot = false, attackMode = "NONE", maxHp = maxHp }
-        end
-        if lbPlace <= 100 and (not fsOneShot) and (not ppOneShot) then
-            return { tier = "HARD_SKIP", reason = "top100_lb", canOneShot = false, attackMode = "NONE", maxHp = maxHp }
-        end
-        if (not fsSafe) and (not ppMelt) and (not senseWeak) then
-            return { tier = "HARD_SKIP", reason = "unsafe_reflect", canOneShot = false, attackMode = "NONE", maxHp = maxHp }
-        end
-        if o.skipBystanderCheck ~= true then
-            local hasApex, apexPlr = assassinState.hasApexBystander(plr, hrp.Position)
-            if hasApex then
-                return {
-                    tier = "HARD_SKIP",
-                    reason = "apex_bystander:" .. tostring(apexPlr and apexPlr.Name or "APEX"),
-                    canOneShot = false,
-                    attackMode = "NONE",
-                    maxHp = maxHp,
-                }
-            end
-        end
-    end
-
-    if fsOneShot or ppOneShot then
-        return {
-            tier = "ONE_SHOT",
-            reason = fsOneShot and "fs_oneshot" or "pp_oneshot",
-            canOneShot = true,
-            attackMode = fsOneShot and "FS_FAST" or "PP_FAST",
-            maxHp = maxHp,
-        }
-    end
-    return {
-        tier = "FULL_BURST",
-        reason = fsSafe and "fs_burst" or (ppMelt and "pp_melt" or (senseWeak and "power_sense" or "unsafe_override")),
-        canOneShot = false,
-        attackMode = (fsSafe or not safeOnly) and "FULL_MIXED" or "PP_MELT",
-        maxHp = maxHp,
-    }
-end
-
-local function isSafeToEngage(hum, unlocked, plr)
-    if plr ~= nil then
-        local cls = RepService.classifyPvpTarget(plr, unlocked)
-        return cls.tier ~= "HARD_SKIP"
-    end
-    if Config.get("rep_safe_only") ~= true then
-        return true
-    end
-    local maxHp = State.getPlayerRealMaxHp(hum)
-    if maxHp <= 0 then
-        return false
-    end
-    local safetyMult = tonumber(Config.get("rep_fs_safety_mult")) or 1.5
-    local mult = State.getDamageMultiplier()
-    local myFS = State.getStat("FS") * mult
-    if myFS >= (maxHp * safetyMult) then
-        return true
-    end
-    return false
 end
 
 local function isHeroOppTierEligible()
@@ -725,141 +358,6 @@ function RepService.getHeroOppStatus()
         aliveRemMin = aliveRemMin,
         reason = reason,
     }
-end
-
-local function findHeroOppCandidate(unlocked)
-    local now = os.clock()
-    local skipFriends = Config.get("rep_skip_friends") ~= false
-    local skipAllies = Config.get("rep_skip_allies") ~= false
-    local myFS = State.getStat("FS") * State.getDamageMultiplier()
-    local rawPP = State.getStat("PP")
-    local myMaxHp = State.getEffectiveMaxHp()
-    local hasSoul = unlocked and unlocked.SoulAttack == true
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            local blUntil = blacklistUntil[plr.UserId]
-            local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
-            if (not blUntil or now >= blUntil)
-                and (not assassinState.isOnTankCache(plr.UserId))
-                and (not isOnRepKillCooldown(plr.UserId))
-                and (not skipFriends or not State.isFriendCached(plr, true))
-                and (not isAlly)
-                and State.getPlayerGuardian(plr) == nil
-                and RepService.getPlayerReputation(plr) < 0
-                and not isProtectedTarget(plr)
-            then
-                local char = plr.Character
-                local hum = char and char:FindFirstChildOfClass("Humanoid")
-                local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                if hum and hrp and hum.Health > 0 then
-                    local maxHp = State.getPlayerRealMaxHp(hum)
-                    local invisAttr = plr:GetAttribute("SPTS_Invisible")
-                    local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
-                    local enemyCanMeltUs = (enemyInvisPP ~= nil and rawPP > 0 and enemyInvisPP >= rawPP * 10)
-                    local pRatio = State.getPlayerPowerRatio(plr)
-                    local lbTag = State.getPlayerLeaderboardTag(plr)
-                    local blockedByPower = (pRatio ~= nil and pRatio >= 1.25)
-                    local blockedByLb = (lbTag ~= nil and (tonumber(lbTag.place) or 9999) <= 100 and not (maxHp > 0 and myFS >= maxHp * 3))
-                    if (not enemyCanMeltUs) and (not blockedByPower) and (not blockedByLb) then
-                        local fsOneShot = (maxHp > 0 and myFS >= maxHp * 5)
-                        local ppMelt = hasSoul and (
-                            (enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111))
-                            or ((State.getPowerSenseAlpha(plr) or 0) > 0 and not enemyCanMeltUs)
-                        )
-                        if fsOneShot or ppMelt then
-                            local bystanderUnsafe = false
-                            for _, other in ipairs(Players:GetPlayers()) do
-                                if other ~= LocalPlayer and other ~= plr then
-                                    local skipO = (skipFriends and State.isFriendCached(other, false))
-                                        or (skipAllies and KillLogService.isAllySquadMember(other))
-                                    if not skipO then
-                                        local oChar = other.Character
-                                        local oHum = oChar and oChar:FindFirstChildOfClass("Humanoid")
-                                        local oHrp = oChar and oChar:FindFirstChild("HumanoidRootPart")
-                                        local oSafe = oChar ~= nil and (oChar:FindFirstChild("SafeZoneShield") ~= nil or oChar:FindFirstChildOfClass("ForceField") ~= nil)
-                                        if oChar and oHum and oHrp and oHum.Health > 0 and (not oSafe) and (oHrp.Position - hrp.Position).Magnitude <= 450 then
-                                            local oRatio = State.getPlayerPowerRatio(other)
-                                            local oInvis = tonumber(other:GetAttribute("SPTS_Invisible")) or 0
-                                            local oLb = State.getPlayerLeaderboardTag(other)
-                                            local oMaxHp = State.getPlayerRealMaxHp(oHum)
-                                            if (oRatio ~= nil and oRatio >= 0.5)
-                                                or (rawPP > 0 and oInvis >= rawPP * 5)
-                                                or (oLb ~= nil and (tonumber(oLb.place) or 9999) <= 100)
-                                                or (oMaxHp <= 0)
-                                                or (myMaxHp > 0 and oMaxHp >= myMaxHp * 0.5)
-                                            then
-                                                bystanderUnsafe = true
-                                                break
-                                            end
-                                        end
-                                    end
-                                end
-                            end
-                            if not bystanderUnsafe then
-                                return plr
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-    return nil
-end
-
-heroOppState.findNemesisBountyCandidate = function(unlocked)
-    if Config.get("surv_nemesis_auto_bounty") ~= true or Config.get("rep_enabled") == true then
-        return nil
-    end
-    local ins = (type(TrainService.getAliveInsuranceStatus) == "function") and TrainService.getAliveInsuranceStatus() or nil
-    if type(ins) == "table" and ins.defcon == 1 then
-        return nil
-    end
-    if type(KillLogService.getOnlineNemeses) ~= "function" then
-        return nil
-    end
-    local now = os.clock()
-    local protectGoodRep = (Config.get("surv_counter_protect_good_rep") ~= false)
-    local myFS = State.getStat("FS") * State.getDamageMultiplier()
-    local rawPP = State.getStat("PP")
-    local hasSoul = unlocked and unlocked.SoulAttack == true
-    local list = KillLogService.getOnlineNemeses()
-    if type(list) ~= "table" then
-        return nil
-    end
-    for _, row in ipairs(list) do
-        local plr = row.player
-        if plr and plr.Parent and plr ~= LocalPlayer then
-            local blUntil = blacklistUntil[plr.UserId]
-            if (not blUntil or now >= blUntil)
-                and (not assassinState.isOnTankCache(plr.UserId))
-                and (not isProtectedTarget(plr))
-                and State.getPlayerGuardian(plr) == nil
-                and (not protectGoodRep or RepService.getPlayerReputation(plr) < 0)
-            then
-                local char = plr.Character
-                local hum = char and char:FindFirstChildOfClass("Humanoid")
-                local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                if hum and hrp and hum.Health > 0 then
-                    local maxHp = State.getPlayerRealMaxHp(hum)
-                    if maxHp > 0 then
-                        local invisAttr = plr:GetAttribute("SPTS_Invisible")
-                        local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
-                        local pRatio = State.getPlayerPowerRatio(plr)
-                        local enemyCanMeltUs = (enemyInvisPP ~= nil and rawPP > 0 and enemyInvisPP >= (rawPP * 5))
-                        local tooStrong = (pRatio ~= nil and pRatio >= 0.80)
-                        if (not enemyCanMeltUs) and (not tooStrong) then
-                            local canOneShot = (myFS >= (maxHp * 3)) or (hasSoul and enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111))
-                            if canOneShot and (not assassinState.hasApexBystander(plr, hrp.Position)) then
-                                return plr
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-    return nil
 end
 
 local function matchesSide(rep)
@@ -1076,7 +574,7 @@ function RepService.needsStep()
         if now >= heroOppState.cooldownUntil then
             if (now - heroOppState.lastScanAt) >= 5.0 then
                 heroOppState.lastScanAt = now
-                heroOppState.hasCandidate = findHeroOppCandidate(Registry.getUnlockedSkills()) ~= nil
+                heroOppState.hasCandidate = RepIntel.findHeroOppCandidate(Registry.getUnlockedSkills()) ~= nil
             end
             if heroOppState.hasCandidate then
                 return true
@@ -1097,7 +595,7 @@ function RepService.needsStep()
         if now >= (heroOppState.nemesisCooldownUntil or 0) then
             if (now - (heroOppState.nemesisLastScanAt or 0)) >= 5.0 then
                 heroOppState.nemesisLastScanAt = now
-                heroOppState.nemesisHasCandidate = (heroOppState.findNemesisBountyCandidate(Registry.getUnlockedSkills()) ~= nil)
+                heroOppState.nemesisHasCandidate = (RepIntel.findNemesisBountyCandidate(Registry.getUnlockedSkills()) ~= nil)
             end
             if heroOppState.nemesisHasCandidate == true then
                 return true
@@ -1111,7 +609,7 @@ function RepService.engageCounterTarget(attackerPlr, timeoutSec, reason)
     if not attackerPlr or attackerPlr == LocalPlayer or not attackerPlr.Parent then
         return false
     end
-    if isProtectedTarget(attackerPlr) or State.isDead then
+    if RepIntel.isProtectedTarget(attackerPlr) or State.isDead then
         return false
     end
     local protectGoodRep = Config.get("surv_counter_protect_good_rep") ~= false
@@ -1179,9 +677,9 @@ local function selectBestTarget(unlocked)
         if plr ~= LocalPlayer then
             local blUntil = blacklistUntil[plr.UserId]
             local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
-            if (not blUntil or now >= blUntil) and (isRampage or not isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and (not isAlly) then
+            if (not blUntil or now >= blUntil) and (isRampage or not RepIntel.isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and (not isAlly) then
                 local rep = RepService.getPlayerReputation(plr)
-                if matchesSide(rep) and not isProtectedTarget(plr) then
+                if matchesSide(rep) and not RepIntel.isProtectedTarget(plr) then
                     local char = plr.Character
                     local hum = char and char:FindFirstChildOfClass("Humanoid")
                     local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -1476,15 +974,13 @@ local function attackPlayer(targetPlr, targetHrp, unlocked, tierOpts)
 end
 
 -- --- Telemetry & Diagnostics ---
-function RepService.isPlayerOnTankCache(userId)
-    return assassinState.isOnTankCache(userId)
-end
+RepService.isPlayerOnTankCache = RepIntel.isOnTankCache
 
 function RepService.recordTankPlayer(plr, reason)
     if not plr then
         return
     end
-    assassinState.recordTankCache(plr.UserId, reason)
+    RepIntel.recordTankCache(plr.UserId, reason)
     blacklistPlayer(plr, reason or "tank")
 end
 
@@ -1538,7 +1034,7 @@ function RepService.getPvpHunterStats()
         ghostEscapes = tonumber(st.ghostEscapes) or 0,
         emptyHops = tonumber(st.emptyHops) or 0,
         dodgeAborts = tonumber(st.dodgeAborts) or 0,
-        tankCacheCount = tonumber(assassinState.getTankCacheCount()) or 0,
+        tankCacheCount = tonumber(RepIntel.getTankCacheCount()) or 0,
     }
 end
 
@@ -1551,15 +1047,7 @@ function RepService.getServerSummary()
     local heroes, innocents, villains, valid = 0, 0, 0, 0
     local oneShotTargets, burstTargets = 0, 0
     local blacklisted = 0
-    local cooldown24h = 0
-
-    loadRepKillCooldowns()
-    local nowSec = os.time()
-    for uid, exp in pairs(repKillCd.map) do
-        if (tonumber(exp) or 0) > nowSec then
-            cooldown24h = cooldown24h + 1
-        end
-    end
+    local cooldown24h = RepIntel.getRepKillCooldownCount()
 
     for _, untilAt in pairs(blacklistUntil) do
         if untilAt > now then
@@ -1579,8 +1067,8 @@ function RepService.getServerSummary()
             end
             local blUntil = blacklistUntil[plr.UserId]
             local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
-            if (not blUntil or now >= blUntil) and (isRampage or not isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and not isAlly then
-                if matchesSide(rep) and not isProtectedTarget(plr) then
+            if (not blUntil or now >= blUntil) and (isRampage or not RepIntel.isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and not isAlly then
+                if matchesSide(rep) and not RepIntel.isProtectedTarget(plr) then
                     local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
                     if hum then
                         local cls = RepService.classifyPvpTarget(plr, unlocked)
@@ -1604,7 +1092,7 @@ function RepService.getServerSummary()
         validTargets = valid,
         oneShotTargets = oneShotTargets,
         burstTargets = burstTargets,
-        tankCached = assassinState.getTankCacheCount(),
+        tankCached = RepIntel.getTankCacheCount(),
         blacklisted = blacklisted,
         cooldown24h = cooldown24h,
         activeTarget = activeTarget and activeTarget.Name or "None",
@@ -1659,7 +1147,7 @@ function RepService.step()
             end
             endCounter(true)
             return false
-        elseif isProtectedTarget(cTarget) or not cHrp then
+        elseif RepIntel.isProtectedTarget(cTarget) or not cHrp then
             endCounter(true)
             return false
         end
@@ -1686,7 +1174,7 @@ function RepService.step()
         and Config.get("surv_nemesis_auto_bounty") == true
         and now >= (heroOppState.nemesisCooldownUntil or 0)
     then
-        local nemCand = heroOppState.findNemesisBountyCandidate(unlocked)
+        local nemCand = RepIntel.findNemesisBountyCandidate(unlocked)
         if nemCand ~= nil then
             heroOppState.nemesisCooldownUntil = now + 25.0
             heroOppState.nemesisHasCandidate = false
@@ -1701,7 +1189,7 @@ function RepService.step()
 
     if Config.get("rep_enabled") ~= true and (heroOppState.active == true or (Config.get("rep_hero_opportunist") == true and now >= heroOppState.cooldownUntil and isHeroOppTierEligible() and not select(1, heroOppState.getRankAliveGateState()))) then
         if not heroOppState.active then
-            local cand = findHeroOppCandidate(unlocked)
+            local cand = RepIntel.findHeroOppCandidate(unlocked)
             if cand then
                 local oppCls = RepService.classifyPvpTarget(cand, unlocked, { skipBystanderCheck = true })
                 local myHrp = State.getHRP()
@@ -1738,12 +1226,12 @@ function RepService.step()
                 if tPlr and tHum and tHum.Health <= 0 then
                     assassinState.stats.oneShotKills = (tonumber(assassinState.stats.oneShotKills) or 0) + 1
                     State.recordRepKill()
-                    recordRepKillCooldown(tPlr.UserId)
+                    RepIntel.recordRepKillCooldown(tPlr.UserId)
                     Watcher.recordAction("REP_OPP", "Eliminated villain " .. tPlr.Name .. " (+Good Rep)")
                 end
                 endHeroOpp(true)
                 return false
-            elseif isProtectedTarget(tPlr) or State.getPlayerGuardian(tPlr) ~= nil or (not tHrp) then
+            elseif RepIntel.isProtectedTarget(tPlr) or State.getPlayerGuardian(tPlr) ~= nil or (not tHrp) then
                 endHeroOpp(true)
                 return false
             end
@@ -1813,7 +1301,7 @@ function RepService.step()
             local wasOneShot = (assassinState.activeTier == "ONE_SHOT")
             if hum and hum.Health <= 0 then
                 State.recordRepKill()
-                recordRepKillCooldown(activeTarget.UserId)
+                RepIntel.recordRepKillCooldown(activeTarget.UserId)
                 if wasOneShot then
                     assassinState.stats.oneShotKills = (tonumber(assassinState.stats.oneShotKills) or 0) + 1
                 else
@@ -1828,7 +1316,7 @@ function RepService.step()
             elseif type(TrainService.requestImmediateRecloak) == "function" then
                 pcall(TrainService.requestImmediateRecloak)
             end
-        elseif isProtectedTarget(activeTarget) or not matchesSide(RepService.getPlayerReputation(activeTarget)) then
+        elseif RepIntel.isProtectedTarget(activeTarget) or not matchesSide(RepService.getPlayerReputation(activeTarget)) then
             local escapeFrom = hrp and hrp.Position or nil
             clearEngagement()
             assassinState.performGhostEscape(escapeFrom, "target_safe")
@@ -2006,8 +1494,7 @@ function RepService.destroy()
     heroOppState.nemesisCooldownUntil = 0
     heroOppState.nemesisHasCandidate = false
     clearEngagement()
-    assassinState.tankCacheLoaded = false
-    assassinState.tankCache = {}
+    RepIntel.reset()
     assassinState.activeTier = "IDLE"
     assassinState.activeAttackMode = "NONE"
     assassinState.lastTargetName = "None"
@@ -2027,7 +1514,9 @@ function RepService.destroy()
     assassinState.stats.dodgeAborts = 0
     lastSettingKey = nil
     emptySinceAt = 0
-    blacklistUntil = {}
+    for k in pairs(blacklistUntil) do
+        blacklistUntil[k] = nil
+    end
 end
 
 return RepService

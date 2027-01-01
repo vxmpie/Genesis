@@ -277,7 +277,7 @@ local DEFAULTS = {
     _v811_instant_tp_restored = true,
     _v861_clean_travel_migrated = true,
     _v862_restore_xp_popups_migrated = true,
-    config_schema_version = 920,
+    config_schema_version = 1000,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -537,6 +537,23 @@ function Config.load()
         dirty = true
         lastChangeAt = os.clock()
     end
+    if loadedSchemaVer < 1000 then
+        if decoded.up_partial_pay_enabled == nil then
+            values.up_partial_pay_enabled = true
+        end
+        if decoded.up_partial_min_tokens == nil then
+            values.up_partial_min_tokens = 50000
+        end
+        if decoded.tr_pure_grind_boost == nil then
+            values.tr_pure_grind_boost = false
+        end
+        if decoded.pack_require_top_wing == nil then
+            values.pack_require_top_wing = true
+        end
+        values.config_schema_version = 1000
+        dirty = true
+        lastChangeAt = os.clock()
+    end
     return values
 end
 
@@ -566,11 +583,10 @@ function Config.get(key)
 end
 
 function Config.set(key, val)
-    if DEFAULTS[key] == nil then
-        values[key] = val
-    else
-        values[key] = val
+    if type(val) ~= "table" and values[key] == val then
+        return
     end
+    values[key] = val
     dirty = true
     lastChangeAt = os.clock()
 end
