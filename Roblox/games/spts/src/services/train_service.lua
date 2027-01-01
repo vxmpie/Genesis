@@ -663,43 +663,44 @@ local function exitRealFly(force)
             tsState.flyTransition = nil
         end
         tsState.btFlyManaged = false
-        return
+        return true
     end
     local now = os.clock()
     local ft = tsState.flyTransition
     if type(ft) ~= "table" or ft.mode ~= "exit" then
         if (now - tsState.lastFlyExitAt) < 0.50 then
-            return
+            return false
         end
         tsState.lastFlyExitAt = now
         local char = State.getCharacter()
         local hum = State.getHumanoid()
         if not char or not hum then
             tsState.btFlyManaged = false
-            return
+            return true
         end
         if char:FindFirstChild("Meditate") then
             pcall(function()
                 hum:UnequipTools()
             end)
             tsState.flyTransition = { mode = "exit", phase = "jump", nextAt = now + 0.08 }
-            return
+            return false
         end
         fireJumpRequest()
         tsState.flyTransition = { mode = "exit", phase = "done", nextAt = now + 0.10 }
-        return
+        return false
     end
     if now < (ft.nextAt or 0) then
-        return
+        return false
     end
     if ft.phase == "jump" then
         fireJumpRequest()
         ft.phase = "done"
         ft.nextAt = now + 0.10
-        return
+        return false
     end
     tsState.flyTransition = nil
     tsState.btFlyManaged = false
+    return true
 end
 
 local function ensureRealFly()
@@ -3070,15 +3071,15 @@ local function trainBT()
                 return nil
             end
             local function retreatToSafeBasePool(tierLabel)
-                local unequippedOk = true
+                local okUnequip = true
                 local rChar = State.getCharacter()
                 if getLiveBTChainTier() > 0 or appliedChainIdx > 0 or (rChar and rChar:FindFirstChild("BTWeight") ~= nil) then
-                    unequippedOk = TrainService.applyBodyChainNow(0, "emergency") == true
+                    okUnequip = TrainService.applyBodyChainNow(0, "emergency") == true
                 end
                 rChar = State.getCharacter()
                 local rHum = State.getHumanoid()
-                local stillHolding = (rChar and rChar:FindFirstChild("BTWeight") ~= nil) or getLiveBTChainTier() > 0
-                if (not unequippedOk) or stillHolding then
+                local stillHoldingTool = (rChar and rChar:FindFirstChild("BTWeight") ~= nil)
+                if (not okUnequip) or stillHoldingTool then
                     if rHum then
                         pcall(rHum.UnequipTools, rHum)
                     end
@@ -3288,9 +3289,13 @@ local function trainPP()
             if hrp and hrp.Position.Y < 450 then
                 Movement.tpTo(CFrame.new(hrp.Position.X, 500, hrp.Position.Z), { skyPlatform = true })
             end
-            ensureRealFly()
+            local flying = ensureRealFly()
+            if flying or isGameFlying() then
+                TrainService.equipToolNow("Meditate")
+            end
+        else
+            TrainService.equipToolNow("Meditate")
         end
-        TrainService.equipToolNow("Meditate")
         State.setCurrentZone(skills.Fly and "Mid-Air Fly PP" or "Meditate")
         State.setDoing("Training PP (Meditate)", "Train PP")
         local hrp = State.getHRP()
@@ -6314,9 +6319,13 @@ function TrainService.cleanupIfIdle()
     TrainService.unequipChainIfNeeded()
     TrainService.unequipTrainingLocks()
     if tsState.btFlyManaged then
-        exitRealFly()
+        local exited = exitRealFly()
+        if exited == true or not isGameFlying() then
+            tsState.flyTransition = nil
+        end
+    else
+        tsState.flyTransition = nil
     end
-    tsState.flyTransition = nil
     tsState.resolveTargetCache = nil
     tsState.btLadderCache = nil
     State.isBtDamaging = false

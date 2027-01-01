@@ -1056,7 +1056,10 @@ function v3State.getPiercingRayHazards(originPos, aimDir, maxRange)
             if along >= -zRad and along <= (rangeLimit + zRad) then
                 if distPointToSegment(z.position, originPos, segB) <= (zRad + 30) then
                     out.hasHazard = true
-                    table.insert(out.centers, z.position)
+                    table.insert(out.centers, {
+                        pos = z.position,
+                        radius = math.max(tonumber(z.spawnRadius) or 45, 28),
+                    })
                 end
             end
         end
@@ -1155,9 +1158,11 @@ local function isShotSafeFromHazards(originPos, aimPos, splashRadius, hazards, i
                             return false
                         end
                     end
-                    local rayCenterRad = math.max(tonumber(splashRadius) or 10, 28)
-                    for _, centerPos in ipairs(pierceHazards.centers) do
-                        if distPointToSegment(centerPos, originPos, segB) <= rayCenterRad then
+                    local baseCenterRad = math.max(tonumber(splashRadius) or 10, 28)
+                    for _, center in ipairs(pierceHazards.centers) do
+                        local centerPos = type(center) == "table" and center.pos or center
+                        local rayCenterRad = math.max(baseCenterRad, (type(center) == "table" and center.radius) or 28)
+                        if centerPos and distPointToSegment(centerPos, originPos, segB) <= rayCenterRad then
                             return false
                         end
                     end
@@ -5292,7 +5297,7 @@ function CombatService.step()
                 end
             end
             if not Movement.isAtSkyPerch(80) then
-                Movement.tpToSkyPerch()
+                Movement.tpToSkyPerch({ emergency = true })
             end
             State.setCombatTarget((hpPct <= emergencyPct or nowHp < (v3State.burstShieldUntil or 0)) and "Emergency Sky Perch" or "Sky Perch Regen")
             State.setDoing(string.format("Combat: Sky Perch Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
@@ -6284,6 +6289,10 @@ function CombatService.stepChristmasEventPilot()
                 State.setDoing(string.format("Christmas Event: Sky Perch Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
                 return
             end
+        else
+            combatRetreating = false
+            State.isCombatRetreating = false
+            v3State.burstShieldUntil = 0
         end
         if not CombatService.isZoneSafe(zone101) then
             zone101Unsafe = true

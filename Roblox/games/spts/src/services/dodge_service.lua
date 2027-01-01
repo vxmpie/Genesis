@@ -369,39 +369,47 @@ function remoteBindState.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now,
     if (now - lastCastAt) > 0.45 or distToMe > 16 then
         return false
     end
-    if isNutcracker then
-        local ownerAttr = (obj and (obj:GetAttribute("Owner") or obj:GetAttribute("Caster") or obj:GetAttribute("Player")))
-            or (part and (part:GetAttribute("Owner") or part:GetAttribute("Caster") or part:GetAttribute("Player")))
-        if ownerAttr ~= nil then
-            local ownerPlr = resolvePlayerFromObj(ownerAttr)
-            if ownerPlr == nil and type(ownerAttr) == "string" and #ownerAttr > 0 then
-                ownerPlr = Players:FindFirstChild(ownerAttr)
-            elseif ownerPlr == nil and type(ownerAttr) == "number" then
-                local okP, p = pcall(Players.GetPlayerByUserId, Players, ownerAttr)
-                ownerPlr = okP and p or nil
-            end
-            if ownerPlr ~= nil and ownerPlr ~= LocalPlayer then
-                return false
-            end
+    local ownerAttr = (obj and (obj:GetAttribute("Owner") or obj:GetAttribute("Caster") or obj:GetAttribute("Creator") or obj:GetAttribute("Player")))
+        or (part and (part:GetAttribute("Owner") or part:GetAttribute("Caster") or part:GetAttribute("Creator") or part:GetAttribute("Player")))
+    if ownerAttr ~= nil then
+        local ownerPlr = resolvePlayerFromObj(ownerAttr)
+        if ownerPlr == nil and type(ownerAttr) == "string" and #ownerAttr > 0 then
+            ownerPlr = Players:FindFirstChild(ownerAttr)
+        elseif ownerPlr == nil and type(ownerAttr) == "number" then
+            local okP, p = pcall(Players.GetPlayerByUserId, Players, ownerAttr)
+            ownerPlr = okP and p or nil
         end
-        local ownerVal = (obj and (obj:FindFirstChild("Owner") or obj:FindFirstChild("Caster") or obj:FindFirstChild("Creator")))
-            or (part and (part:FindFirstChild("Owner") or part:FindFirstChild("Caster") or part:FindFirstChild("Creator")))
-        if ownerVal and ownerVal:IsA("ValueBase") then
-            local val = ownerVal.Value
-            local ownerPlr = resolvePlayerFromObj(val)
-            if ownerPlr == nil and type(val) == "string" and #val > 0 then
-                ownerPlr = Players:FindFirstChild(val)
-            end
-            if ownerPlr ~= nil and ownerPlr ~= LocalPlayer then
-                return false
-            end
+        if ownerPlr ~= nil and ownerPlr ~= LocalPlayer then
+            return false
         end
-        local partPos = part and part.Position or nil
-        if partPos then
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= LocalPlayer and plr.Character then
-                    local pHrp = plr.Character:FindFirstChild("HumanoidRootPart")
-                    if pHrp and (pHrp.Position - partPos).Magnitude < math.min(distToMe, 10) then
+    end
+    local ownerVal = (obj and (obj:FindFirstChild("Owner") or obj:FindFirstChild("Caster") or obj:FindFirstChild("Creator") or obj:FindFirstChild("Player")))
+        or (part and (part:FindFirstChild("Owner") or part:FindFirstChild("Caster") or part:FindFirstChild("Creator") or part:FindFirstChild("Player")))
+    if ownerVal and ownerVal:IsA("ValueBase") then
+        local val = ownerVal.Value
+        local ownerPlr = resolvePlayerFromObj(val)
+        if ownerPlr == nil and type(val) == "string" and #val > 0 then
+            ownerPlr = Players:FindFirstChild(val)
+        elseif ownerPlr == nil and type(val) == "number" then
+            local okP, p = pcall(Players.GetPlayerByUserId, Players, val)
+            ownerPlr = okP and p or nil
+        end
+        if ownerPlr ~= nil and ownerPlr ~= LocalPlayer then
+            return false
+        end
+    end
+    local partPos = part and part.Position or nil
+    if partPos then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer
+                and not State.isFriendCached(plr, false)
+                and not KillLogService.isAllySquadMember(plr)
+                and plr.Character
+            then
+                local pHrp = plr.Character:FindFirstChild("HumanoidRootPart")
+                if pHrp then
+                    local pDist = (pHrp.Position - partPos).Magnitude
+                    if pDist < distToMe or (pDist <= 14 and distToMe > 6) then
                         return false
                     end
                 end

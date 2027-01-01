@@ -112,6 +112,9 @@ local function pollArrival(targetPos, maxWaitSec, tol)
     local deadline = os.clock() + (tonumber(maxWaitSec) or 0.32)
     local arrivalTol = tonumber(tol) or 22
     while true do
+        if State.isDead == true or State.isEvading == true or State.isUltraInstinctDodging == true then
+            return false, "emergency_abort"
+        end
         local curHrp = State.getHRP()
         if curHrp and (curHrp.Position - targetPos).Magnitude <= arrivalTol then
             return true, curHrp
@@ -151,9 +154,14 @@ local function runFlyGlide(targetPos, restoreAirborne)
     end
     local startAt = os.clock()
     local arrived = false
+    local abortedEarly = false
     pcall(function()
         while (os.clock() - startAt) < 1.85 do
-            if State.isDead or State.paused or State.isEvading or State.isCombatRetreating or State.isUltraInstinctDodging then
+            if State.isDead or State.isEvading or State.isUltraInstinctDodging then
+                abortedEarly = true
+                break
+            end
+            if State.paused or State.isCombatRetreating then
                 break
             end
             local curHrp = State.getHRP()
@@ -176,7 +184,11 @@ local function runFlyGlide(targetPos, restoreAirborne)
         bv:Destroy()
     end)
     glideActive = false
-    glideImmunityUntil = os.clock() + 0.80
+    if abortedEarly then
+        glideImmunityUntil = 0
+    else
+        glideImmunityUntil = os.clock() + 0.80
+    end
     notifyAirborneFlySync(restoreAirborne)
     local endHrp = State.getHRP()
     if endHrp and (endHrp.Position - targetPos).Magnitude <= 22 then
@@ -547,7 +559,10 @@ function Movement.tpTo(targetCFrame, opts)
                             break
                         end
                         State.acquireActionLock("action_loop", 2.5)
-                        local arrived = pollArrival(hopPos, 0.32, 22)
+                        local arrived, arrivalErr = pollArrival(hopPos, 0.32, 22)
+                        if arrivalErr == "emergency_abort" then
+                            break
+                        end
                         if arrived then
                             State.recordTravelMetric("native_tp", hopDist)
                         else

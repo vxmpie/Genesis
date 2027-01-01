@@ -15816,7 +15816,7 @@ def test_v10_0_phase_2a_contracts() -> None:
         and "State.lastLocalSkillCastAt" in dodge_src
         and "State.lastSelfProjectileAt" in dodge_src
         and "(now - lastCastAt) > 0.45 or distToMe > 16" in self_fn
-        and "if isNutcracker then" in self_fn
+        and "if isNutcracker then" not in self_fn
         and "ownerPlr ~= LocalPlayer" in self_fn
         and "remoteBindState.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now, true)" in nut_block
         and "remoteBindState.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now, false)" in eff_block,
@@ -16170,6 +16170,96 @@ def test_v10_0_phase_2c_contracts() -> None:
     )
 
 
+def test_v10_0_phase_2d_wave2_hotfixes() -> None:
+    """v10.0 Phase 2D: Wave 2 review hotfixes (4 HIGH + 4 MEDIUM) and exact local ceilings."""
+    combat_path = SPTS_SRC / "services" / "combat_service.lua"
+    train_path = SPTS_SRC / "services" / "train_service.lua"
+    dodge_path = SPTS_SRC / "services" / "dodge_service.lua"
+    move_path = SPTS_SRC / "movement.lua"
+
+    combat_src = combat_path.read_text(encoding="utf-8")
+    train_src = train_path.read_text(encoding="utf-8")
+    dodge_src = dodge_path.read_text(encoding="utf-8")
+    move_src = move_path.read_text(encoding="utf-8")
+
+    # --- Test 1: Strict Top-Level Local Ceilings (0 new top-level locals) ---
+    c_chunk = dict(analyze_luau_function_locals(combat_path)).get("<chunk>", 999)
+    t_chunk = dict(analyze_luau_function_locals(train_path)).get("<chunk>", 999)
+    d_chunk = dict(analyze_luau_function_locals(dodge_path)).get("<chunk>", 999)
+    c_top = sum(1 for ln in combat_src.splitlines() if ln.startswith("local "))
+    t_top = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    d_top = sum(1 for ln in dodge_src.splitlines() if ln.startswith("local "))
+    check(
+        "v10.0.P2D.LocalCeilings",
+        c_chunk <= 139 and c_top <= 139
+        and t_chunk <= 141 and t_top <= 141
+        and d_chunk <= 59 and d_top <= 59,
+        f"combat={c_chunk}/{c_top} (<=139), train={t_chunk}/{t_top} (<=141), dodge={d_chunk}/{d_top} (<=59)",
+    )
+
+    # --- Test 2: HIGH #1 + MEDIUM #6 + MEDIUM #7 (combat_service.lua) ---
+    hp_retreat_block = combat_src.split('if retreatMode == "Safe Train (No-Dmg)"', 1)[1].split("local zone, reason = CombatService.selectTargetZone()", 1)[0]
+    xmas_block = combat_src.split('if Config.get("cb_hp_retreat_enabled") == true then\n            local hpPct = State.getHpPercent()', 1)[1].split("if not CombatService.isZoneSafe(zone101) then", 1)[0]
+    pierce_block = combat_src.split("function v3State.getPiercingRayHazards(", 1)[1].split("if snap and type(snap.monstersByZone)", 1)[0]
+    safe_shot_block = combat_src.split("if isPiercing == true and Config.get(\"cb_avoid_unsafe_neighbor\") ~= false then", 1)[1].split("if checkHazards then", 1)[0]
+    check(
+        "v10.0.P2D.CombatWave2Fixes",
+        "Movement.tpToSkyPerch({ emergency = true })" in hp_retreat_block
+        and "Movement.tpToSkyPerch()" not in hp_retreat_block
+        and "else\n            combatRetreating = false\n            State.isCombatRetreating = false\n            v3State.burstShieldUntil = 0\n        end" in xmas_block
+        and "radius = math.max(tonumber(z.spawnRadius) or 45, 28)" in pierce_block
+        and "local rayCenterRad = math.max(baseCenterRad, (type(center) == \"table\" and center.radius) or 28)" in safe_shot_block,
+        "HIGH#1 emergency SkyPerch, MED#6 Xmas retreat clear, MED#7 pierceHazards center radius verified",
+    )
+
+    # --- Test 3: HIGH #2 + HIGH #3 + MEDIUM #5 (train_service.lua) ---
+    train_pp_fn = train_src.split("local function trainPP()", 1)[1].split("local function trainMSorJF(", 1)[0]
+    cleanup_fn = train_src.split("function TrainService.cleanupIfIdle()", 1)[1].split("btDutyState.state = \"OFF\"", 1)[0]
+    retreat_pool_fn = train_src.split("local function retreatToSafeBasePool(tierLabel)", 1)[1].split("if hpPct <= emergPct or btEmergencyRetreat then", 1)[0]
+    exit_fly_fn = train_src.split("local function exitRealFly(force)", 1)[1].split("local function ensureRealFly()", 1)[0]
+    check(
+        "v10.0.P2D.TrainWave2Fixes",
+        "local flying = ensureRealFly()" in train_pp_fn
+        and "if flying or isGameFlying() then" in train_pp_fn
+        and "local exited = exitRealFly()" in cleanup_fn
+        and "if exited == true or not isGameFlying() then" in cleanup_fn
+        and "return true" in exit_fly_fn
+        and "return false" in exit_fly_fn
+        and "local okUnequip = true" in retreat_pool_fn
+        and "local stillHoldingTool = (rChar and rChar:FindFirstChild(\"BTWeight\") ~= nil)" in retreat_pool_fn
+        and "local stillHolding = (rChar and rChar:FindFirstChild(\"BTWeight\") ~= nil) or getLiveBTChainTier() > 0" not in retreat_pool_fn
+        and "if (not okUnequip) or stillHoldingTool then" in retreat_pool_fn,
+        "HIGH#2 trainPP fly/Meditate guard, HIGH#3 cleanupIfIdle exit transition guard, MED#5 tool-only fallback check verified",
+    )
+
+    # --- Test 4: HIGH #4 (dodge_service.lua) ---
+    self_proj_fn = dodge_src.split("function remoteBindState.isVerifiedSelfProjectileSpawn(", 1)[1].split("function remoteBindState.isMonsterBeamVfx(", 1)[0]
+    check(
+        "v10.0.P2D.DodgeSelfProjectileOwnerAndDist",
+        "if isNutcracker then" not in self_proj_fn
+        and 'obj:GetAttribute("Creator")' in self_proj_fn
+        and 'obj:FindFirstChild("Player")' in self_proj_fn
+        and "not State.isFriendCached(plr, false)" in self_proj_fn
+        and "not KillLogService.isAllySquadMember(plr)" in self_proj_fn
+        and "if pDist < distToMe or (pDist <= 14 and distToMe > 6) then" in self_proj_fn,
+        "HIGH#4 unconditional owner/caster/creator/player and closer-enemy check verified",
+    )
+
+    # --- Test 5: MEDIUM #8a + #8b (movement.lua) ---
+    poll_fn = move_src.split("local function pollArrival(", 1)[1].split("local function runFlyGlide(", 1)[0]
+    glide_fn = move_src.split("local function runFlyGlide(", 1)[1].split("-- --- Noclip Management ---", 1)[0]
+    check(
+        "v10.0.P2D.MovementAbortAndImmunity",
+        'return false, "emergency_abort"' in poll_fn
+        and "State.isDead == true or State.isEvading == true or State.isUltraInstinctDodging == true" in poll_fn
+        and 'arrivalErr == "emergency_abort"' in move_src
+        and "local abortedEarly = false" in glide_fn
+        and "abortedEarly = true" in glide_fn
+        and "if abortedEarly then\n        glideImmunityUntil = 0\n    else\n        glideImmunityUntil = os.clock() + 0.80\n    end" in glide_fn,
+        "MED#8a pollArrival emergency_abort and MED#8b runFlyGlide abortedEarly immunity clear verified",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.2.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -16320,6 +16410,7 @@ def main() -> int:
     test_v10_0_phase_2a_contracts()
     test_v10_0_phase_2b_contracts()
     test_v10_0_phase_2c_contracts()
+    test_v10_0_phase_2d_wave2_hotfixes()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
