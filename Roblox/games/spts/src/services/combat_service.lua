@@ -96,6 +96,7 @@ local v3State = {
         emptySinceA = 0,
         emptySinceB = 0,
         activeMidpoint = false,
+        primaryZoneId = nil,
         waveStartAt = 0,
         waveWasMidpoint = false,
         unsupported = {},
@@ -254,6 +255,7 @@ local function fireCombatSkillRemote(args)
         return false
     end
     recordCombatRemote()
+    State.lastLocalSkillCastAt = os.clock()
     State.fireRemote(args)
     return true
 end
@@ -583,6 +585,7 @@ function CombatService.cleanupIfIdle()
     v3State.dualWavePairKey = nil
     v3State.dualWaveWasMidpoint = false
     v3State.dualPerch.activeMidpoint = false
+    v3State.dualPerch.primaryZoneId = nil
     v3State.dualPerch.waveStartAt = 0
     v3State.dualPerch.waveWasMidpoint = false
     v3State.clearDualPerchEmpty()
@@ -1026,6 +1029,89 @@ local function distPointToSegment(p, segA, segB)
     return (p - (segA + segVec * t)).Magnitude
 end
 
+function v3State.getPiercingRayHazards(originPos, aimDir, maxRange)
+    local out = {
+        hasHazard = false,
+        centers = {},
+        mobs = {},
+    }
+    if not originPos or not aimDir then
+        return out
+    end
+    local dirMag = aimDir.Magnitude
+    if dirMag <= 0.0001 then
+        return out
+    end
+    local unitDir = aimDir / dirMag
+    local rangeLimit = tonumber(maxRange) or 5000
+    local segB = originPos + unitDir * rangeLimit
+    local snap = v3State.tickSnapshot
+    local zones = (snap and snap.zones) or Registry.getMonsterZones()
+    local unsafeZoneIds = {}
+    for _, z in ipairs(zones) do
+        if z and z.position and not CombatService.isZoneSafe(z) then
+            unsafeZoneIds[z.id] = true
+            local zRad = math.max(tonumber(z.spawnRadius) or ZONE_CLEAR_RADIUS, 45)
+            local along = (z.position - originPos):Dot(unitDir)
+            if along >= -zRad and along <= (rangeLimit + zRad) then
+                if distPointToSegment(z.position, originPos, segB) <= (zRad + 30) then
+                    out.hasHazard = true
+                    table.insert(out.centers, z.position)
+                end
+            end
+        end
+    end
+    if snap and type(snap.monstersByZone) == "table" then
+        for unsafeId in pairs(unsafeZoneIds) do
+            local bucket = snap.monstersByZone[unsafeId]
+            if bucket then
+                for _, m in ipairs(bucket) do
+                    if m and m.hrp and m.hrp.Parent then
+                        local mPos = m.hrp.Position
+                        local along = (mPos - originPos):Dot(unitDir)
+                        if along >= -30 and along <= (rangeLimit + 30) then
+                            if distPointToSegment(mPos, originPos, segB) <= 45 then
+                                out.hasHazard = true
+                                table.insert(out.mobs, mPos)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    else
+        local monstersFolder = Workspace:FindFirstChild("Monsters")
+        if monstersFolder then
+            for _, mobModel in ipairs(monstersFolder:GetChildren()) do
+                local hum = mobModel:FindFirstChildOfClass("Humanoid")
+                local hrp = mobModel:FindFirstChild("HumanoidRootPart") or mobModel.PrimaryPart
+                if hum and hrp and hum.Health > 0 then
+                    local mPos = hrp.Position
+                    local along = (mPos - originPos):Dot(unitDir)
+                    if along >= -30 and along <= (rangeLimit + 30) and distPointToSegment(mPos, originPos, segB) <= 45 then
+                        local bestZ = nil
+                        local bestZDist = math.huge
+                        for _, z in ipairs(zones) do
+                            if z and z.position then
+                                local d = (mPos - z.position).Magnitude
+                                if d < bestZDist then
+                                    bestZDist = d
+                                    bestZ = z
+                                end
+                            end
+                        end
+                        if bestZ and unsafeZoneIds[bestZ.id] then
+                            out.hasHazard = true
+                            table.insert(out.mobs, mPos)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+
 local function isShotSafeFromHazards(originPos, aimPos, splashRadius, hazards, isPiercing)
     if not aimPos then
         return true
@@ -1060,6 +1146,23 @@ local function isShotSafeFromHazards(originPos, aimPos, splashRadius, hazards, i
                 end
             end
             segB = originPos + unitDir * maxT
+            if isPiercing == true and Config.get("cb_avoid_unsafe_neighbor") ~= false then
+                local pierceHazards = v3State.getPiercingRayHazards(originPos, unitDir, maxT)
+                if pierceHazards and pierceHazards.hasHazard then
+                    local rayMobRad = math.max(tonumber(splashRadius) or 10, 14)
+                    for _, mobPos in ipairs(pierceHazards.mobs) do
+                        if distPointToSegment(mobPos, originPos, segB) <= rayMobRad then
+                            return false
+                        end
+                    end
+                    local rayCenterRad = math.max(tonumber(splashRadius) or 10, 28)
+                    for _, centerPos in ipairs(pierceHazards.centers) do
+                        if distPointToSegment(centerPos, originPos, segB) <= rayCenterRad then
+                            return false
+                        end
+                    end
+                end
+            end
             if checkHazards then
                 for _, mobPos in ipairs(hazards.mobs) do
                     if distPointToSegment(mobPos, originPos, segB) <= splashRadius then
@@ -1077,7 +1180,8 @@ local function isShotSafeFromHazards(originPos, aimPos, splashRadius, hazards, i
             end
         end
     end
-    local myFs = tonumber(State.getStat("FS")) or 0
+    local dmgMult = (v3State.tickSnapshot and v3State.tickSnapshot.dmgMult) or State.getDamageMultiplier()
+    local myFs = (tonumber(State.getStat("FS")) or 0) * (tonumber(dmgMult) or 1)
     local pierceRad = math.max(tonumber(splashRadius) or 0, 12)
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and plr.Character then
@@ -1273,20 +1377,10 @@ local function hookTrackedMonstersFolder(monsters)
     end))
 end
 
-function CombatService.init()
-    if tracker.initialized then
-        return
+function v3State.ensureRemoteEventBound()
+    if v3State.remoteConn ~= nil then
+        return true
     end
-    tracker.initialized = true
-    local monsters = Workspace:FindFirstChild("Monsters")
-    if monsters then
-        hookTrackedMonstersFolder(monsters)
-    end
-    table.insert(tracker.conns, Workspace.ChildAdded:Connect(function(child)
-        if child.Name == "Monsters" then
-            hookTrackedMonstersFolder(child)
-        end
-    end))
     local remoteEvent = ReplicatedStorage:FindFirstChild("RemoteEvent")
     if remoteEvent and remoteEvent:IsA("RemoteEvent") then
         v3State.remoteConn = remoteEvent.OnClientEvent:Connect(function(arg1, arg2, arg3, arg4)
@@ -1308,7 +1402,27 @@ function CombatService.init()
                 end
             end
         end)
+        return true
     end
+    return false
+end
+
+function CombatService.init()
+    if tracker.initialized then
+        v3State.ensureRemoteEventBound()
+        return
+    end
+    tracker.initialized = true
+    local monsters = Workspace:FindFirstChild("Monsters")
+    if monsters then
+        hookTrackedMonstersFolder(monsters)
+    end
+    table.insert(tracker.conns, Workspace.ChildAdded:Connect(function(child)
+        if child.Name == "Monsters" then
+            hookTrackedMonstersFolder(child)
+        end
+    end))
+    v3State.ensureRemoteEventBound()
 end
 
 -- --- Quest Mob Requirement Detection ---
@@ -1403,7 +1517,7 @@ local function hasUsableSpecialSkillForZone(zone, unlocked, isManual, pp)
     local canOneShot = false
     for _, skillId in ipairs(unlocked.SpecialSkills) do
         local meta = Registry.getSpecialSkillMeta(skillId)
-        if meta.monsters == true then
+        if meta.monsters == true and meta.selfTeleports ~= true then
             local pStat = tostring(meta.powerStat or "PP")
             local pVersus = tostring(meta.powerVersus or "PP")
             local myStat = (pStat == "FS") and fs or ((pStat == "BT") and bt or pp)
@@ -2828,9 +2942,10 @@ local function canUseRangedSkillInZone(zone, unlocked, isManual, fs, pp)
     if isSkillAllowed("SlamHammer", unlocked) and (isManual or (zoneFs > 0 and fs > zoneFs)) then
         return true
     end
-    if isSkillAllowed("DragonBreath", unlocked)
-        or isSkillAllowed("QuickSlash", unlocked)
-        or isSkillAllowed("PoisonBubble", unlocked)
+    local zoneBt = (zone.bt > 0) and zone.bt or (tonumber(zone.tp) or 0)
+    if (isSkillAllowed("DragonBreath", unlocked) and (isManual or (zoneBt > 0 and fs > zoneBt)))
+        or (isSkillAllowed("QuickSlash", unlocked) and (isManual or (zoneBt > 0 and fs > zoneBt)))
+        or (isSkillAllowed("PoisonBubble", unlocked) and (isManual or (zone.pp > 0 and pp > zone.pp)))
         or hasUsableSpecialSkillForZone(zone, unlocked, isManual, pp)
     then
         return true
@@ -3724,6 +3839,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         and isSkillAllowed("SwordRain", unlocked) and isSkillReady("SwordRain")
         and (isManual or (zonePp > 0 and zonePp == zonePp and pp == pp and pp ~= math.huge and pp > zonePp))
     then
+        State.lastLocalSkillCastAt = os.clock()
         if fireCombatSkillRemote({ "Skill_SwordRain", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
             markSkillUsed("SwordRain")
@@ -3750,6 +3866,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         and isSkillAllowed("SlamHammer", unlocked) and isSkillReady("SlamHammer")
         and (isManual or (zoneFs > 0 and fs > zoneFs))
     then
+        State.lastLocalSkillCastAt = os.clock()
         if fireCombatSkillRemote({ "Skill_SlamHammer", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
             markSkillUsed("SlamHammer")
@@ -3763,22 +3880,23 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     if aoESafe
         and skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("DragonBreath", unlocked) and isSkillReady("DragonBreath")
+        and (isManual or (zoneBt > 0 and fs > zoneBt))
     then
+        State.lastLocalSkillCastAt = os.clock()
         if fireCombatSkillRemote({ "Skill_DragonBreath", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
             markSkillUsed("DragonBreath")
-            if canOneShotFS or canOneShotSwordRain then
-                markAoeSoftDead(liveMobs, aoEPart.Position, 16, os.clock())
-            end
             skillsFired = skillsFired + 1
         end
     end
 
     if skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("QuickSlash", unlocked) and isSkillReady("QuickSlash")
+        and (isManual or (zoneBt > 0 and fs > zoneBt))
     then
         local stMob = nextTargetMob()
         if stMob and stMob.hrp then
+            State.lastLocalSkillCastAt = os.clock()
             if fireCombatSkillRemote({ "Skill_QuickSlash", stMob.hrp }) then
                 State.lastSelfProjectileAt = os.clock()
                 markSkillUsed("QuickSlash")
@@ -3793,13 +3911,12 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     if aoESafe
         and skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("PoisonBubble", unlocked) and isSkillReady("PoisonBubble")
+        and (isManual or (zonePp > 0 and pp > zonePp))
     then
+        State.lastLocalSkillCastAt = os.clock()
         if fireCombatSkillRemote({ "Skill_PoisonBubble", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
             markSkillUsed("PoisonBubble")
-            if canOneShotFS or canOneShotSwordRain then
-                markAoeSoftDead(liveMobs, aoEPart.Position, 18, os.clock())
-            end
             skillsFired = skillsFired + 1
         end
     end
@@ -3810,6 +3927,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         and (isManual or (zonePp > 0 and pp > zonePp))
         and isSkillReady("Hellfire")
     then
+        State.lastLocalSkillCastAt = os.clock()
         if fireCombatSkillRemote({ "Skill_Hellfire", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
             markSkillUsed("Hellfire")
@@ -3882,6 +4000,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
                     else
                         aimArg = skillPart
                     end
+                    State.lastLocalSkillCastAt = os.clock()
                     if fireCombatSkillRemote({ "Skill_Special", skillId, aimArg }) then
                         State.lastSelfProjectileAt = nowSp
                         lastSkillAt[cdKey] = nowSp
@@ -3957,6 +4076,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         end
         if mobDist <= 13 then
             local nextHand = (punchHand == "Left") and "Right" or "Left"
+            State.lastLocalSkillCastAt = os.clock()
             if fireCombatSkillRemote({ "Skill_Punch", nextHand }) then
                 punchHand = nextHand
                 markSkillUsed("Punch")
@@ -4609,8 +4729,11 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
     v3State.emptyConfirmSinceAt = 0
     v3State.clearDualPerchEmpty()
     local curKills = tonumber(State.mobKills) or 0
-    local killsHere = (zoneVisitState.zoneId == zone.id) and math.max(0, curKills - (zoneVisitState.startKills or curKills)) or 0
-    v3State.stashOrRecordPreWarpYield(zone.id, killsHere, now, isDualActive, dp)
+    local yieldZoneId = (isDualActive and dp and dp.primaryZoneId)
+        or (isDualActive and (blitzYieldState.zoneId == dp.zoneA.id or blitzYieldState.zoneId == dp.zoneB.id) and blitzYieldState.zoneId)
+        or (zone and zone.id)
+    local killsHere = (zoneVisitState.zoneId == yieldZoneId) and math.max(0, curKills - (zoneVisitState.startKills or curKills)) or 0
+    v3State.stashOrRecordPreWarpYield(yieldZoneId, killsHere, now, isDualActive, dp)
     if v3State.dualWavePairKey and (v3State.dualWaveStartAt or 0) > 0 then
         v3State.recordDualPerchWave(v3State.dualWavePairKey, v3State.dualWaveWasMidpoint == true, math.clamp(now - v3State.dualWaveStartAt, 0.1, 30.0), now)
         v3State.dualWaveStartAt = 0
@@ -4909,6 +5032,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
     Movement.tpTo(CFrame.new(vantagePos), { skyPlatform = true })
     local fired = false
     if meta.isSwordRain == true then
+        State.lastLocalSkillCastAt = os.clock()
         fired = fireCombatSkillRemote({ "Skill_SwordRain", targetMob.hrp })
         if fired then
             State.lastSelfProjectileAt = now
@@ -4953,6 +5077,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         else
             aimArg = targetMob.hrp
         end
+        State.lastLocalSkillCastAt = os.clock()
         fired = fireCombatSkillRemote({ "Skill_Special", sniperSkillId, aimArg })
         if fired then
             State.lastSelfProjectileAt = now
@@ -5091,26 +5216,24 @@ function CombatService.step()
 
     local snap = beginTickSnapshot()
     local stepOk, stepRes = pcall(function()
+    if v3State.remoteConn == nil then
+        v3State.ensureRemoteEventBound()
+    end
     v3State.flushPendingPreWarpYield(os.clock())
 
     if Config.get("tr_enabled") == true
         and Config.get("cb_enabled") ~= true
         and State.isDumbbellMobSync ~= true
-        and type(TrainService.isWeekendX2PivotActive) == "function"
-        and TrainService.isWeekendX2PivotActive()
     then
-        CombatService.cleanupIfIdle()
-        return false
-    end
-
-    if Config.get("cb_hunt_index_enabled") == true
-        and Config.get("cb_enabled") ~= true
-        and Config.get("tr_enabled") == true
-        and Config.get("tr_weekend_x2_pivot") == true
-    then
-        local snap = Registry.getLiveEventsSnapshot and Registry.getLiveEventsSnapshot() or nil
-        if snap and snap.weekendStatus == "Active (x2)" then
-            if not weekendHuntDeferredLogged then
+        local weekendActive = (type(TrainService.isWeekendX2PivotActive) == "function" and TrainService.isWeekendX2PivotActive()) == true
+        if (not weekendActive) and Config.get("tr_weekend_x2_pivot") == true and type(Registry.getLiveEventsSnapshot) == "function" then
+            local snap = Registry.getLiveEventsSnapshot()
+            if snap and snap.weekendStatus == "Active (x2)" then
+                weekendActive = true
+            end
+        end
+        if weekendActive then
+            if Config.get("cb_hunt_index_enabled") == true and not weekendHuntDeferredLogged then
                 weekendHuntDeferredLogged = true
                 Watcher.recordAction("INDEX", "Deferred Hunt Index: Weekend x2 Stats active (protecting training)")
             end
@@ -5875,6 +5998,7 @@ function CombatService.step()
             local midpointAllowed = v3State.isDualMidpointAllowed(activeDualPair.pairKey, activeDualPair.zoneA, activeDualPair.zoneB, unlocked, nowDp)
             useMidpointPerch = midpointAllowed and (not kiA) and (not kiB) and (rangedOneShotPair or ((not slamA) and (not slamB)))
             v3State.dualPerch.activeMidpoint = (activeDualPair ~= nil and useMidpointPerch == true)
+            v3State.dualPerch.primaryZoneId = primaryZone.id
             if (v3State.dualPerch.waveStartAt or 0) == 0 then
                 v3State.dualPerch.waveStartAt = nowDp
                 v3State.dualPerch.waveWasMidpoint = v3State.dualPerch.activeMidpoint
@@ -6116,6 +6240,51 @@ function CombatService.stepChristmasEventPilot()
     local zone101Unsafe = false
     local snap = beginTickSnapshot()
     local okRun, errRun = pcall(function()
+        if v3State.remoteConn == nil then
+            v3State.ensureRemoteEventBound()
+        end
+        if Config.get("cb_hp_retreat_enabled") == true then
+            local hpPct = State.getHpPercent()
+            local nowHp = os.clock()
+            local retreatPct = tonumber(Config.get("cb_hp_retreat_pct")) or 25
+            local returnPct = math.max(retreatPct + 10, tonumber(Config.get("cb_hp_return_pct")) or 95)
+            if v3State.lastHpPct ~= nil and (nowHp - (v3State.lastHpAt or 0)) <= 2.0 and (v3State.lastHpPct - hpPct) >= 25 and hpPct <= math.max(retreatPct, 65) then
+                v3State.burstShieldUntil = nowHp + 3.0
+                if not combatRetreating then
+                    combatRetreating = true
+                    Watcher.recordAction("HP_RETREAT", string.format("Xmas burst drop %.0f%% -> %.0f%% (Sky Perch shield)", v3State.lastHpPct, hpPct))
+                end
+            end
+            if v3State.lastHpPct == nil or hpPct > v3State.lastHpPct or (nowHp - (v3State.lastHpAt or 0)) > 2.0 then
+                v3State.lastHpPct = hpPct
+                v3State.lastHpAt = nowHp
+            end
+            if not combatRetreating and hpPct <= retreatPct then
+                combatRetreating = true
+                Watcher.recordAction("HP_RETREAT", string.format("Xmas HP %.0f%% <= %d%%", hpPct, retreatPct))
+            elseif combatRetreating and hpPct >= returnPct and nowHp >= (v3State.burstShieldUntil or 0) then
+                combatRetreating = false
+                Watcher.recordAction("HP_RETURN", string.format("Xmas HP %.0f%% >= %d%%", hpPct, returnPct))
+            end
+            State.isCombatRetreating = combatRetreating
+            if combatRetreating then
+                endSoulAttack()
+                endKillingIntent()
+                Movement.setNoclip(false)
+                State.isCombatEngaged = false
+                State.combatStance = "Idle"
+                activeMob = nil
+                tracker.stallModel = nil
+                if not Movement.isAtSkyPerch(80) then
+                    Movement.tpToSkyPerch({ emergency = true })
+                end
+                xp.status = string.format("HP Retreat %.0f%%/%d%%", hpPct, returnPct)
+                xp.trace = "Krampus HP Retreat (Sky Perch)"
+                State.setCombatTarget("Xmas Sky Perch Regen")
+                State.setDoing(string.format("Christmas Event: Sky Perch Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
+                return
+            end
+        end
         if not CombatService.isZoneSafe(zone101) then
             zone101Unsafe = true
             xp.status = "Zone 101 Unsafe"
@@ -6127,6 +6296,7 @@ function CombatService.stepChristmasEventPilot()
             endSoulAttack()
             endKillingIntent()
             activeMob = nil
+            tracker.stallModel = nil
             currentZoneId = 101
             zoneArrivedAt = 0
             v3State.emptyConfirmSinceAt = 0
@@ -6145,10 +6315,31 @@ function CombatService.stepChristmasEventPilot()
             endKillingIntent()
             State.isCombatEngaged = false
             State.combatStance = "Idle"
+            tracker.stallModel = nil
             positionNearTarget(zone101.position, nil, stance, hazards, false, false)
             State.setCurrentZone(zone101.label)
             State.setCombatTarget("Krampus Respawn")
             State.setDoing("Christmas Event: Krampus (" .. summary .. ")", "Combat")
+            return
+        end
+        local nowStall = os.clock()
+        local curHp = (mob.humanoid and mob.humanoid.Health) or mob.health or 0
+        local myChar = State.getCharacter()
+        if myChar and myChar:FindFirstChildOfClass("ForceField") then
+            tracker.stallLastDmgAt = nowStall
+        elseif tracker.stallModel ~= mob.model then
+            tracker.stallModel = mob.model
+            tracker.stallLastHp = curHp
+            tracker.stallLastDmgAt = nowStall
+        elseif curHp < ((tracker.stallLastHp or curHp) - 0.5) then
+            tracker.stallLastHp = curHp
+            tracker.stallLastDmgAt = nowStall
+        elseif (nowStall - tracker.stallLastDmgAt) >= STALL_WATCHDOG_SEC then
+            tracker.blacklistUntil[mob.model] = nowStall + STALL_BLACKLIST_SEC
+            Watcher.recordAction("COMBAT", "Xmas stall watchdog blacklisted " .. tostring(mob.displayName) .. " (10s)")
+            endSoulAttack()
+            activeMob = nil
+            tracker.stallModel = nil
             return
         end
         activeMob = mob
@@ -6390,6 +6581,7 @@ function CombatService.destroy()
         emptySinceA = 0,
         emptySinceB = 0,
         activeMidpoint = false,
+        primaryZoneId = nil,
         waveStartAt = 0,
         waveWasMidpoint = false,
         unsupported = {},

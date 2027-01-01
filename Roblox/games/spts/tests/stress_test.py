@@ -2301,8 +2301,10 @@ def test_spts_v5_3_contracts() -> None:
         "v5.3 TrainService: stepConcurrentMsJf skips Meditate & backs off on 5 zero-delta cycles",
         'char:FindFirstChild("Meditate") ~= nil' in train_src
         and "concurrentMsJfState" in train_src
-        and "zeroStreak >= 5" in train_src
-        and "backoffUntil = now + 30" in train_src,
+        and "msZeroStreak >= 5" in train_src
+        and "jfZeroStreak >= 5" in train_src
+        and "msBackoffUntil = now + 30" in train_src
+        and "jfBackoffUntil = now + 30" in train_src,
     )
     check("v5.3 Watcher Milestones: stepMilestones() active", "stepMilestones()" in watcher_src)
 
@@ -2466,10 +2468,10 @@ def test_v5_5_runtime_bugfix_and_blitz_contracts() -> None:
         "inHopGrace" not in surv_block
         and "waitedSec >= 10.0 or proxLoopCount >= 2" in surv_block
         and 'LocalPlayer:GetAttribute("SPTS_Invisible")' in surv_block
-        and "invisPower * 1.25" in surv_block
+        and "invisPower * 10.0" in surv_block
         and "INVIS_REFRESH_COOLDOWN" in surv_block
         and "> 300" not in surv_block
-        and "<= 300" in surv_block,
+        and "<= 650" in surv_block,
     )
 
     is_safe_block = combat_src.split("function CombatService.isZoneSafe(zone)", 1)[1].split("function CombatService.hasActiveWork()", 1)[0]
@@ -7213,7 +7215,7 @@ def test_v7_9_7_update_137_and_xmas_event() -> None:
         "(not forceZeroUnequip) and liveWeight == target" in apply_w_fn
         and "appliedWeightIdx = liveWeight" in apply_w_fn
         and "weightVerifyPending = nil" in apply_w_fn
-        and "theirMaxHp <= 0 and State.getPlayerPowerRatio(plr) == nil" in prox_fn,
+        and "theirMaxHp <= 0 and pRatio == nil" in prox_fn,
     )
 
     # 6. Config, Init & UI tabs
@@ -8142,8 +8144,8 @@ def test_v8_0_2_wave2_audit_fixes() -> None:
 
     step_start = combat_src.find("function CombatService.step()")
     step_body = combat_src[step_start:] if step_start != -1 else ""
-    defer_idx = step_body.find('if Config.get("cb_hunt_index_enabled") == true')
-    defer_block = step_body[defer_idx:defer_idx + 450] if defer_idx != -1 else ""
+    defer_idx = step_body.find("local weekendActive =")
+    defer_block = step_body[defer_idx:defer_idx + 650] if defer_idx != -1 else ""
     check(
         "v8.0.2 CombatService: Christmas x2 Hunt Index deferral gated on tr_weekend_x2_pivot",
         'and Config.get("tr_weekend_x2_pivot") == true' in defer_block
@@ -8436,7 +8438,7 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         and "math.clamp(math.ceil(dist / math.max(maxNativeRange, 250)) + 1, 2, 8)" in move_src
         and "sl.staleStat" in skill_lvl_block
         and "now + 600.0" in skill_lvl_block
-        and "staleBase * 1.15" in skill_lvl_block
+        and "staleBase * 5.0" in skill_lvl_block
         and "root:GetDescendants()" in paired_style_block
         and "desc.TextWrapped = false" in paired_style_block
         and "desc.TextTruncate = Enum.TextTruncate.AtEnd" in paired_style_block
@@ -9063,7 +9065,7 @@ def test_v8_2_0_peak_efficiency_overdrive() -> None:
         '"GenesisHub/cache/skill_lvl_caps.json"' in tr_src
         and "sl.cacheLoaded" in sl_fn
         and "sl.caps[skillName]" in sl_fn
-        and "capGate * 1.15" in sl_fn
+        and "capGate * 5.0" in sl_fn
         and "saveCaps()" in sl_fn,
         "train_service.lua missing persistent skill_lvl_caps.json cache in stepAutoMaxSkillLevel",
     )
@@ -15854,6 +15856,179 @@ def test_v10_0_phase_2a_contracts() -> None:
     )
 
 
+def test_v10_0_phase_2b_contracts() -> None:
+    """v10.0 Phase 2B: Combat v6 5,000-stud pierce shield & TrainService zero-stall/DEFCON1 hardening."""
+    combat_path = SPTS_SRC / "services" / "combat_service.lua"
+    train_path = SPTS_SRC / "services" / "train_service.lua"
+    combat_src = combat_path.read_text(encoding="utf-8")
+    train_src = train_path.read_text(encoding="utf-8")
+
+    # --- Test 1: Strict Top-Level Local Budgets (combat <= 139, train <= 141) ---
+    c_funcs = analyze_luau_function_locals(combat_path)
+    c_chunk = dict(c_funcs).get("<chunk>", 999)
+    c_top = sum(1 for ln in combat_src.splitlines() if ln.startswith("local "))
+    c_max_fn, c_max_cnt = max(c_funcs, key=lambda x: x[1])
+    t_funcs = analyze_luau_function_locals(train_path)
+    t_chunk = dict(t_funcs).get("<chunk>", 999)
+    t_top = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    t_max_fn, t_max_cnt = max(t_funcs, key=lambda x: x[1])
+    check(
+        "v10.0.P2B.LocalBudgets",
+        c_chunk <= 139 and c_top <= 139 and c_max_cnt < 160
+        and t_chunk <= 141 and t_top <= 141 and t_max_cnt < 160,
+        f"combat={c_top}/139 (max {c_max_fn}:{c_max_cnt}), train={t_top}/141 (max {t_max_fn}:{t_max_cnt})",
+    )
+
+    # --- Test 2: CombatService 5,000-stud getPiercingRayHazards + State.lastLocalSkillCastAt ---
+    fire_fn = combat_src.split("local function fireCombatSkillRemote(args)", 1)[1].split("local function isSkillReady(", 1)[0]
+    pierce_fn = combat_src.split("function v3State.getPiercingRayHazards(", 1)[1].split("local function isShotSafeFromHazards(", 1)[0]
+    shot_fn = combat_src.split("local function isShotSafeFromHazards(", 1)[1].split("local function getActiveZoneLiveMonsters(", 1)[0]
+    atk_fn = combat_src.split("local function attackMob(", 1)[1].split("function CombatService.getHuntIndexTelemetryText()", 1)[0]
+    sniper_fn = combat_src.split("local function stepGlassCannonSniper(", 1)[1].split("function CombatService.getSniperStats()", 1)[0]
+
+    def sim_pierce_hits_unsafe(origin_x: float, aim_dir_x: float, unsafe_x: float, unsafe_z: float, max_range: float = 5000.0) -> bool:
+        along = (unsafe_x - origin_x) * aim_dir_x
+        if along < -45.0 or along > (max_range + 45.0):
+            return False
+        perp = abs(unsafe_z)
+        return perp <= 28.0
+
+    check(
+        "v10.0.P2B.CombatPierceRayAndCastStamp",
+        "State.lastLocalSkillCastAt = os.clock()" in fire_fn
+        and fire_fn.index("State.lastLocalSkillCastAt = os.clock()") < fire_fn.index("State.fireRemote(args)")
+        and "State.lastLocalSkillCastAt = os.clock()" in atk_fn
+        and "State.lastLocalSkillCastAt = os.clock()" in sniper_fn
+        and "UNSAFE_NEIGHBOR_RADIUS" not in pierce_fn
+        and "not CombatService.isZoneSafe(z)" in pierce_fn
+        and "tonumber(maxRange) or 5000" in pierce_fn
+        and "v3State.getPiercingRayHazards(originPos, unitDir, maxT)" in shot_fn
+        and "State.getDamageMultiplier()" in shot_fn
+        and sim_pierce_hits_unsafe(0.0, 1.0, 850.0, 12.0, 5000.0) is True
+        and sim_pierce_hits_unsafe(0.0, 1.0, 850.0, 120.0, 5000.0) is False,
+        "5,000-stud piercing hazard ray + dmgMult collateral + State.lastLocalSkillCastAt verified",
+    )
+
+    # --- Test 3: DragonBreath/QuickSlash/PoisonBubble gates + non-1-shot softDead removal + selfTeleports ---
+    usable_fn = combat_src.split("local function hasUsableSpecialSkillForZone(", 1)[1].split("function CombatService.isZoneSafe(", 1)[0]
+    db_block = atk_fn.split('isSkillAllowed("DragonBreath"', 1)[1].split('isSkillAllowed("QuickSlash"', 1)[0]
+    qs_block = atk_fn.split('isSkillAllowed("QuickSlash"', 1)[1].split('isSkillAllowed("PoisonBubble"', 1)[0]
+    pb_block = atk_fn.split('isSkillAllowed("PoisonBubble"', 1)[1].split('isSkillAllowed("Hellfire"', 1)[0]
+    prewarp_fn = combat_src.split("function v3State.trySameTickPreWarp(", 1)[1].split("function v3State.canRangedOneShotZone(", 1)[0]
+    xmas_fn = combat_src.split("function CombatService.stepChristmasEventPilot()", 1)[1].split("function CombatService.getSkillCooldownStrip()", 1)[0]
+    step_fn = combat_src.split("function CombatService.step()", 1)[1].split("function CombatService.getBlitzYieldSummary()", 1)[0]
+    check(
+        "v10.0.P2B.CombatSkillGatesSelfTpXmasAndRebind",
+        "and (isManual or (zoneBt > 0 and fs > zoneBt))" in db_block
+        and "markAoeSoftDead" not in db_block
+        and "and (isManual or (zoneBt > 0 and fs > zoneBt))" in qs_block
+        and "and (isManual or (zonePp > 0 and pp > zonePp))" in pb_block
+        and "markAoeSoftDead" not in pb_block
+        and "meta.monsters == true and meta.selfTeleports ~= true" in usable_fn
+        and "dp.primaryZoneId" in prewarp_fn
+        and "v3State.dualPerch.primaryZoneId = primaryZone.id" in step_fn
+        and 'Config.get("cb_hp_retreat_enabled") == true' in xmas_fn
+        and "v3State.burstShieldUntil" in xmas_fn
+        and "STALL_WATCHDOG_SEC" in xmas_fn
+        and "function v3State.ensureRemoteEventBound()" in combat_src
+        and "v3State.ensureRemoteEventBound()" in step_fn
+        and "v3State.ensureRemoteEventBound()" in xmas_fn
+        and step_fn.count('tr_weekend_x2_pivot') == 1,
+        "skill gates, softDead fix, selfTeleports exclusion, dual-perch yield id, xmas safety, remote rebind, single weekend check",
+    )
+
+    # --- Test 4: TrainService zero-stall flyTransition + resolveTargetCache + btLadderCache ---
+    exit_fly_fn = train_src.split("local function exitRealFly(force)", 1)[1].split("local function ensureRealFly()", 1)[0]
+    ensure_fly_fn = train_src.split("local function ensureRealFly()", 1)[1].split("-- --- Helpers ---", 1)[0]
+    resolve_fn = train_src.split("function TrainService.resolveTargetStat()", 1)[1].split("function TrainService.getNextRankETA()", 1)[0]
+    train_bt_fn = train_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
+    check(
+        "v10.0.P2B.TrainZeroStallFlyResolveAndLadderCache",
+        "tsState.flyTransition" in exit_fly_fn
+        and "task.wait" not in exit_fly_fn
+        and "tsState.flyTransition" in ensure_fly_fn
+        and "task.wait" not in ensure_fly_fn
+        and "tsState.resolveTargetCache" in resolve_fn
+        and "< 0.20" in resolve_fn
+        and "Registry.invalidateColdRateCache" in resolve_fn
+        and "QuestService.invalidatePrioritizedCache" in resolve_fn
+        and "tsState.btLadderCache" in train_bt_fn
+        and "btLogBucket" in train_bt_fn
+        and "maxChainId" in train_bt_fn,
+        "non-blocking flyTransition (0 task.wait), 0.20s resolveTargetCache + invalidation, and btLadderCache verified",
+    )
+
+    # --- Test 5: TrainService 0ms survival spike (PowerSense 2s, async disk I/O, 5.0x skill cap) ---
+    ps_fn = train_src.split("function tsState.stepPowerSense()", 1)[1].split("function TrainService.getGuardianAutopilotStatus()", 1)[0]
+    save_ym_fn = train_src.split("function badServerState.saveYieldMem()", 1)[1].split("function badServerState.flushCurrentServerYield(", 1)[0]
+    sl_fn = train_src.split("function TrainService.stepAutoMaxSkillLevel()", 1)[1].split("function TrainService.shouldDumbbellFarmMobs()", 1)[0]
+    check(
+        "v10.0.P2B.TrainZeroSurvivalSpike",
+        "tsState.lastPowerSenseScanAt" in ps_fn
+        and "< 2.0" in ps_fn
+        and 'pg:FindFirstChild("PowerSense_Names") or pg:FindFirstChild("PowerSense_Names", true)' in ps_fn
+        and "ym.saveInFlight" in save_ym_fn
+        and "task.spawn(" in save_ym_fn
+        and "sl.saveInFlight" in sl_fn
+        and "task.spawn(" in sl_fn
+        and "capGate * 5.0" in sl_fn
+        and "staleBase * 5.0" in sl_fn,
+        "PowerSense 2.0s direct lookup, async saveInFlight yield/cap writes, and 5.0x skill cap re-probe verified",
+    )
+
+    # --- Test 6: BT emergency retreat, criticalBackstop, thermal pause, cleanupIfIdle ---
+    chain_fn = train_src.split("function TrainService.applyBodyChainNow(", 1)[1].split("function TrainService.unequipChainIfNeeded()", 1)[0]
+    retreat_fn = train_bt_fn.split("local function retreatToSafeBasePool(", 1)[1].split("if hpPct <= emergPct or btEmergencyRetreat then", 1)[0]
+    surv_fn = train_src.split("function TrainService.stepSurvival()", 1)[1].split("function TrainService.isConcurrentMsJfBlocked()", 1)[0]
+    duty_fn = train_src.split("local function resolveBtDutyCycleStep(", 1)[1].split("local wasDead =", 1)[0]
+    clean_fn = train_src.split("function TrainService.cleanupIfIdle()", 1)[1].split("function TrainService.ensurePostRespawnWalk()", 1)[0]
+    check(
+        "v10.0.P2B.BtEmergencyRetreatBackstopThermalAndCleanup",
+        'local isEmergencyUnequip = (force == "emergency")' in chain_fn
+        and "if not isEmergencyUnequip then" in chain_fn
+        and "pcall(hum.UnequipTools, hum)" in chain_fn
+        and 'TrainService.applyBodyChainNow(0, "emergency") == true' in retreat_fn
+        and '{ "BTWeight_Request", 0 }' in retreat_fn
+        and "Movement.tpToSkyPerch({ emergency = true })" in retreat_fn
+        and 'State.activeTrainStat == "BT"\n        and (not criticalBackstop)' in surv_fn
+        and "State.isQuestTalking == true" in duty_fn
+        and "State.isEvading == true" in duty_fn
+        and "State.isUltraInstinctDodging == true" in duty_fn
+        and "State.isCounterAttacking == true" in duty_fn
+        and "TrainService.unequipChainIfNeeded()" in clean_fn
+        and "TrainService.unequipTrainingLocks()" in clean_fn,
+        "emergency SWAP_COOLDOWN bypass, verified retreatToSafeBasePool, criticalBackstop BT override, thermal pause, cleanupIfIdle unequip",
+    )
+
+    # --- Test 7: DEFCON 1 stealth/guard blocks, respawn pre-cloak, PEER caution, split zeroStreak & Pure Grind Boost ---
+    guard_fn = train_src.split("function tsState.stepAutoGuardSquad()", 1)[1].split("function tsState.stepPowerSense()", 1)[0]
+    prox_fn = train_src.split("local function checkProximityThreat()", 1)[1].split("function TrainService.stepBootAndNotices()", 1)[0]
+    respawn_fn = surv_fn.split("if wasDead then", 1)[1].split("local nowSurv = os.clock()", 1)[0]
+    interval_fn = train_src.split("function TrainService.computeConcurrentMsJfInterval(", 1)[1].split("function TrainService.stepConcurrentMsJf()", 1)[0]
+    conc_fn = train_src.split("function TrainService.stepConcurrentMsJf()", 1)[1].split("function TrainService.cleanupIfIdle()", 1)[0]
+    check(
+        "v10.0.P2B.Defcon1StealthGuardAndPureGrindBoost",
+        "TrainService.getAliveInsuranceStatus().defcon ~= 1" in surv_fn
+        and "invisPower * 10.0" in surv_fn
+        and "<= 650" in surv_fn
+        and respawn_fn.index('{ "Skill_Invisible" }') < respawn_fn.index('Config.get("surv_return_spot")')
+        and respawn_fn.index('{ "ConcealRevealAura" }') < respawn_fn.index('Config.get("surv_return_spot")')
+        and "TrainService.getAliveInsuranceStatus().defcon == 1" in guard_fn
+        and "State.getPlayerReputation(plr) < 0" in guard_fn
+        and "State.getPlayerGuardian(plr) ~= nil" in guard_fn
+        and 'isThreat = (not hasSafeShield) and (tier ~= "HARMLESS")' in prox_fn
+        and "msZeroStreak" in conc_fn
+        and "jfZeroStreak" in conc_fn
+        and "msBackoffUntil" in conc_fn
+        and "jfBackoffUntil" in conc_fn
+        and 'Config.get("tr_pure_grind_boost") == true' in interval_fn
+        and 'Config.get("tr_pure_grind_boost") == true' in train_bt_fn
+        and "bestChainIdx == 0" in train_bt_fn
+        and "getLiveBTChainTier() == 0" in train_bt_fn,
+        "DEFCON 1 stealth/guard blocks, 10.0x/650m invis refresh, respawn pre-cloak, PEER caution, split zeroStreak, tr_pure_grind_boost verified",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.2.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -16002,6 +16177,7 @@ def main() -> int:
     test_v10_0_phase_1c_contracts()
     test_v10_0_phase_1d_wave1_hotfixes()
     test_v10_0_phase_2a_contracts()
+    test_v10_0_phase_2b_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

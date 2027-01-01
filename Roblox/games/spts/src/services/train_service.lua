@@ -50,7 +50,10 @@ local lastConcurrentMsJfAt = 0
 local concurrentMsJfState = {
     lastMs = nil,
     lastJf = nil,
-    zeroStreak = 0,
+    msZeroStreak = 0,
+    jfZeroStreak = 0,
+    msBackoffUntil = 0,
+    jfBackoffUntil = 0,
     backoffUntil = 0,
     modeKey = "",
     nextMsAt = 0,
@@ -77,6 +80,7 @@ local badServerState = {
         trainActiveSec = 0,
         lastModeTickAt = 0,
         lastFlushAt = 0,
+        saveInFlight = false,
     },
 }
 local privateServerState = {
@@ -134,6 +138,10 @@ local tsState = {
     lastSyncedFlyVal = nil,
     lastGuardSquadCheckAt = 0,
     lastGuardSquadFireAt = 0,
+    lastPowerSenseScanAt = 0,
+    flyTransition = nil,
+    resolveTargetCache = nil,
+    btLadderCache = nil,
     breakpointSnipe = nil,
     brainSvc = nil,
     unknownHopTimestamps = {},
@@ -216,6 +224,7 @@ local v7State = {
         pendingLog = {},
         cachePath = "GenesisHub/cache/skill_lvl_caps.json",
         cacheLoaded = false,
+        saveInFlight = false,
         caps = {},
     },
 }
@@ -254,6 +263,7 @@ local btDutyState = {
     thermal = {
         windowStartAt = 0,
         windowStartBT = 0,
+        lastTickAt = 0,
         stepKey = nil,
         lastNetRate = 0,
         lastDecision = "IDLE",
@@ -486,12 +496,23 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
         end
 
         if (not baseGated) and thermalEnabled then
-            if th.stepKey ~= baseKey or th.windowStartAt <= 0 then
+            local thermalPaused = (State.isQuestTalking == true)
+                or (State.isEvading == true)
+                or (State.isUltraInstinctDodging == true)
+                or (State.isCounterAttacking == true)
+            if thermalPaused then
+                if (th.lastTickAt or 0) > 0 and th.windowStartAt > 0 then
+                    th.windowStartAt = th.windowStartAt + math.max(0, nowClock - th.lastTickAt)
+                end
+                th.lastTickAt = nowClock
+            elseif th.stepKey ~= baseKey or th.windowStartAt <= 0 then
                 th.stepKey = baseKey
                 th.windowStartAt = nowClock
                 th.windowStartBT = bt
+                th.lastTickAt = nowClock
                 th.lowStreak = 0
             else
+                th.lastTickAt = nowClock
                 local thElapsed = nowClock - th.windowStartAt
                 if thElapsed >= 90.0 then
                     local netRate90 = (bt - th.windowStartBT) / math.max(1.0, thElapsed)
@@ -637,80 +658,127 @@ local function exitRealFly(force)
             bp:Destroy()
         end
     end
-    if (force == true or tsState.btFlyManaged) and isGameFlying() then
-        local now = os.clock()
-        if (now - tsState.lastFlyExitAt) >= 0.50 then
-            tsState.lastFlyExitAt = now
-            local char = State.getCharacter()
-            local hum = State.getHumanoid()
-            if char and hum then
-                if char:FindFirstChild("Meditate") then
-                    pcall(function()
-                        hum:UnequipTools()
-                    end)
-                    task.wait(0.08)
-                end
-                fireJumpRequest()
-                task.wait(0.10)
-            end
+    if not ((force == true or tsState.btFlyManaged) and isGameFlying()) then
+        if type(tsState.flyTransition) == "table" and tsState.flyTransition.mode == "exit" then
+            tsState.flyTransition = nil
         end
+        tsState.btFlyManaged = false
+        return
     end
+    local now = os.clock()
+    local ft = tsState.flyTransition
+    if type(ft) ~= "table" or ft.mode ~= "exit" then
+        if (now - tsState.lastFlyExitAt) < 0.50 then
+            return
+        end
+        tsState.lastFlyExitAt = now
+        local char = State.getCharacter()
+        local hum = State.getHumanoid()
+        if not char or not hum then
+            tsState.btFlyManaged = false
+            return
+        end
+        if char:FindFirstChild("Meditate") then
+            pcall(function()
+                hum:UnequipTools()
+            end)
+            tsState.flyTransition = { mode = "exit", phase = "jump", nextAt = now + 0.08 }
+            return
+        end
+        fireJumpRequest()
+        tsState.flyTransition = { mode = "exit", phase = "done", nextAt = now + 0.10 }
+        return
+    end
+    if now < (ft.nextAt or 0) then
+        return
+    end
+    if ft.phase == "jump" then
+        fireJumpRequest()
+        ft.phase = "done"
+        ft.nextAt = now + 0.10
+        return
+    end
+    tsState.flyTransition = nil
     tsState.btFlyManaged = false
 end
 
 local function ensureRealFly()
     if isGameFlying() then
+        tsState.flyTransition = nil
+        tsState.btFlyManaged = true
         return true
     end
     local now = os.clock()
-    if (now - tsState.lastFlyAttemptAt) < 1.5 then
-        return false
-    end
-    tsState.lastFlyAttemptAt = now
-
     local char = State.getCharacter()
     local hum = State.getHumanoid()
     local hrp = State.getHRP()
     if not char or not hum then
+        tsState.flyTransition = nil
         return false
     end
-
-    if char:FindFirstChild("Meditate") then
+    local ft = tsState.flyTransition
+    if type(ft) ~= "table" or ft.mode ~= "enter" then
+        if (now - tsState.lastFlyAttemptAt) < 1.5 then
+            return false
+        end
+        tsState.lastFlyAttemptAt = now
+        if char:FindFirstChild("Meditate") then
+            pcall(function()
+                hum:UnequipTools()
+            end)
+            tsState.flyTransition = { mode = "enter", phase = "lift", nextAt = now + 0.08 }
+            return false
+        end
+        if hrp and hum.FloorMaterial ~= Enum.Material.Air then
+            hrp.CFrame = hrp.CFrame + Vector3.new(0, 3, 0)
+        end
         pcall(function()
-            hum:UnequipTools()
+            hum:ChangeState(Enum.HumanoidStateType.Freefall)
         end)
-        task.wait(0.08)
+        tsState.flyTransition = { mode = "enter", phase = "jump1", nextAt = now + 0.06 }
+        return false
     end
-
-    if hrp and hum.FloorMaterial ~= Enum.Material.Air then
-        hrp.CFrame = hrp.CFrame + Vector3.new(0, 3, 0)
+    if now < (ft.nextAt or 0) then
+        return false
     end
-    pcall(function()
-        hum:ChangeState(Enum.HumanoidStateType.Freefall)
-    end)
-    task.wait(0.06)
-    local pg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChild("PlayerGui")
-    local tg = pg and pg:FindFirstChild("TouchGui")
-    local tcf = tg and tg:FindFirstChild("TouchControlFrame")
-    local jumpBtn = tcf and tcf:FindFirstChild("JumpButton")
-    if jumpBtn and type(firesignal) == "function" then
-        fireJumpRequest()
-        task.wait(0.10)
-    else
+    if ft.phase == "lift" then
+        if hrp and hum.FloorMaterial ~= Enum.Material.Air then
+            hrp.CFrame = hrp.CFrame + Vector3.new(0, 3, 0)
+        end
         pcall(function()
-            hum.Jump = true
+            hum:ChangeState(Enum.HumanoidStateType.Freefall)
         end)
-        fireJumpRequest()
-        task.wait(0.15)
-        if not isGameFlying() then
+        ft.phase = "jump1"
+        ft.nextAt = now + 0.06
+        return false
+    elseif ft.phase == "jump1" then
+        local pg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChild("PlayerGui")
+        local tg = pg and pg:FindFirstChild("TouchGui")
+        local tcf = tg and tg:FindFirstChild("TouchControlFrame")
+        local jumpBtn = tcf and tcf:FindFirstChild("JumpButton")
+        if jumpBtn and type(firesignal) == "function" then
+            fireJumpRequest()
+            ft.phase = "verify"
+            ft.nextAt = now + 0.10
+        else
             pcall(function()
                 hum.Jump = true
             end)
             fireJumpRequest()
-            task.wait(0.12)
+            ft.phase = "jump2"
+            ft.nextAt = now + 0.15
         end
+        return false
+    elseif ft.phase == "jump2" then
+        pcall(function()
+            hum.Jump = true
+        end)
+        fireJumpRequest()
+        ft.phase = "verify"
+        ft.nextAt = now + 0.12
+        return false
     end
-
+    tsState.flyTransition = nil
     if isGameFlying() then
         tsState.btFlyManaged = true
         return true
@@ -1356,17 +1424,24 @@ function TrainService.applyBodyChainNow(idx, force)
     end
 
     local isWarpUnequip = (force == "warp")
+    local isEmergencyUnequip = (force == "emergency")
     if force == true then
         gearState.chainWarpUnequipAt = 0
+    elseif isEmergencyUnequip then
+        gearState.chainWarpUnequipAt = 0
     end
-    local minWait = (force == true or isWarpUnequip) and 0.50 or SWAP_COOLDOWN
-    if (os.clock() - State.lastSwapAt) < minWait then
-        return false
+    if not isEmergencyUnequip then
+        local minWait = (force == true or isWarpUnequip) and 0.50 or SWAP_COOLDOWN
+        if (os.clock() - State.lastSwapAt) < minWait then
+            return false
+        end
+    elseif char and hum then
+        pcall(hum.UnequipTools, hum)
     end
     local liveTier = getLiveBTChainTier()
     local firedOk = true
     local firedRemote = false
-    if liveTier > 0 or appliedChainIdx > 0 then
+    if liveTier > 0 or appliedChainIdx > 0 or isEmergencyUnequip then
         firedOk = State.fireRemote({ "BTWeight_Request", 0 }) == true
         if firedOk then
             local tNow = os.clock()
@@ -1376,10 +1451,10 @@ function TrainService.applyBodyChainNow(idx, force)
             if isWarpUnequip then
                 gearState.chainWarpUnequipAt = tNow
             end
-            Watcher.recordAction("CHAIN", "Unequipped Body Chain")
+            Watcher.recordAction("CHAIN", isEmergencyUnequip and "Emergency unequipped Body Chain" or "Unequipped Body Chain")
         end
     end
-    if char and hum and char:FindFirstChild("BTWeight") ~= nil and ((not isWarpUnequip) or (not firedRemote)) then
+    if char and hum and char:FindFirstChild("BTWeight") ~= nil and (((not isWarpUnequip) or (not firedRemote)) or isEmergencyUnequip) then
         pcall(hum.UnequipTools, hum)
     end
     if firedOk or liveTier == 0 then
@@ -1713,19 +1788,28 @@ function TrainService.stepAutoMaxSkillLevel()
         end
     end
     local function saveCaps()
-        if type(writefile) ~= "function" then
+        if type(writefile) ~= "function" or sl.saveInFlight then
             return
         end
-        pcall(function()
-            if type(makefolder) == "function" then
-                if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
-                    makefolder("GenesisHub")
+        sl.saveInFlight = true
+        local snapshot = {}
+        for k, v in pairs(sl.caps) do
+            snapshot[k] = v
+        end
+        local outPath = sl.cachePath
+        task.spawn(function()
+            pcall(function()
+                if type(makefolder) == "function" then
+                    if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+                        makefolder("GenesisHub")
+                    end
+                    if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
+                        makefolder("GenesisHub/cache")
+                    end
                 end
-                if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
-                    makefolder("GenesisHub/cache")
-                end
-            end
-            writefile(sl.cachePath, game:GetService("HttpService"):JSONEncode(sl.caps))
+                writefile(outPath, HttpService:JSONEncode(snapshot))
+            end)
+            sl.saveInFlight = false
         end)
     end
     local tops = (type(Registry.getSkillTops) == "function" and Registry.getSkillTops()) or SKILL_LVL_MAX
@@ -1751,7 +1835,7 @@ function TrainService.stepAutoMaxSkillLevel()
         if type(cap) == "table" then
             local capLv = tonumber(cap.lv) or 0
             local capGate = tonumber(cap.gateStat) or 0
-            if curLv > capLv or gateStat >= (capGate * 1.15) then
+            if curLv > capLv or gateStat >= (capGate * 5.0) then
                 sl.caps[skillName] = nil
                 saveCaps()
             else
@@ -1783,7 +1867,7 @@ function TrainService.stepAutoMaxSkillLevel()
         elseif not capLocked then
             local backoff = tonumber(sl.backoffUntil[skillName]) or 0
             local staleBase = sl.staleStat[skillName]
-            local statLocked = staleBase ~= nil and gateStat < (staleBase * 1.15) and now < (backoff + 1800.0)
+            local statLocked = staleBase ~= nil and gateStat < (staleBase * 5.0) and now < (backoff + 1800.0)
             if now >= backoff and not statLocked then
                 if prevLv ~= nil and curLv <= prevLv then
                     local nextStale = (tonumber(sl.stale[skillName]) or 0) + 1
@@ -2047,13 +2131,31 @@ function TrainService.getActiveZonePushEta()
 end
 
 function TrainService.resolveTargetStat()
+    local nowCache = os.clock()
+    local mode = tostring(Config.get("tr_mode") or "Single Stat")
+    local cacheKey = string.format(
+        "%s|%s|%s|%s|%s|%s",
+        mode,
+        tostring(Config.get("tr_enabled") == true),
+        tostring(Config.get("tr_stat") or "FS"),
+        tostring(Config.get("tr_fallback_stat") or "BT"),
+        tostring(Config.get("tr_auto_snipe_breakpoint") == true),
+        tostring(State.isEvading == true)
+    )
+    local cached = tsState.resolveTargetCache
+    if type(cached) == "table" and cached.key == cacheKey and (nowCache - (cached.at or 0)) < 0.20 then
+        return cached.stat, cached.reason
+    end
+    if type(cached) == "table" and cached.mode ~= mode then
+        tsState.resolveTargetCache = nil
+    end
+    local function computeTargetStat()
     local function recordBrain(kind, stat, rationale, meta)
         local brain = tsState.getBrainService()
         if brain and type(brain.recordDecision) == "function" then
             pcall(brain.recordDecision, kind, stat, rationale, meta)
         end
     end
-    local mode = tostring(Config.get("tr_mode") or "Single Stat")
     local preTarget = nil
     if mode == "Quest Priority Auto" or mode == "Main Quest Auto" then
         preTarget = QuestService.getNextPrioritizedTarget()
@@ -2171,6 +2273,13 @@ function TrainService.resolveTargetStat()
             if cur >= targetReq then
                 Watcher.recordAction("SNIPE", string.format("Reached %s breakpoint %s (%s)", tostring(active.stat), tostring(active.label), State.formatNumber(cur)))
                 tsState.breakpointSnipe = nil
+                tsState.resolveTargetCache = nil
+                if type(Registry.invalidateColdRateCache) == "function" then
+                    pcall(Registry.invalidateColdRateCache, active.stat)
+                end
+                if type(QuestService.invalidatePrioritizedCache) == "function" then
+                    pcall(QuestService.invalidatePrioritizedCache)
+                end
             else
                 local refreshedPw = getPwEta(active.stat, targetReq)
                 local origCap = tonumber(active.origCap) or 1200
@@ -2400,6 +2509,16 @@ function TrainService.resolveTargetStat()
         return nil, "queue_done"
     end
     return "FS", "default"
+    end
+    local resStat, resReason = computeTargetStat()
+    tsState.resolveTargetCache = {
+        at = os.clock(),
+        key = cacheKey,
+        mode = mode,
+        stat = resStat,
+        reason = resReason,
+    }
+    return resStat, resReason
 end
 
 function TrainService.getNextRankETA()
@@ -2731,57 +2850,83 @@ local function trainBT()
             end
         end
 
-        for vIdx, area in ipairs(verifiedAreas) do
-            local safeReq = math.max(area.reqStat, area.damage * safetyMult)
-            local deathReq = math.max(area.reqStat, (area.damage > 0) and (area.damage / 10) or area.reqStat)
-            local useDeath = (btMode == "Death-Train") and (bt < safeReq)
-            table.insert(ladder, {
-                chainIdx = 0,
-                areaIdx = vIdx,
-                area = area,
-                reqBT = useDeath and deathReq or safeReq,
-                give = tonumber(area.give) or 0,
-                isDeath = useDeath,
-            })
-        end
+        local btLogBucket = math.floor(math.log10(math.max(1, bt)) * 10)
+        local maxChainId = (#chains > 0 and chains[#chains] and tonumber(chains[#chains].id)) or #chains
+        local autoChainReady = (Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil)
+        local ladderCacheKey = string.format("%d|%d|%s|%d|%.2f|%s", btLogBucket, maxChainId, tostring(btMode), #verifiedAreas, safetyMult, autoChainReady and "1" or "0")
+        local cachedLadder = tsState.btLadderCache
+        local cacheValid = type(cachedLadder) == "table"
+            and cachedLadder.key == ladderCacheKey
+            and type(cachedLadder.ladder) == "table"
+            and (#cachedLadder.ladder == 0 or (cachedLadder.ladder[1].area and cachedLadder.ladder[1].area.part and cachedLadder.ladder[1].area.part.Parent ~= nil))
 
-        if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
-            for _, ch in ipairs(chains) do
-                local reqMulti = tonumber(ch.reqMulti) or 0
-                local areaStart = tonumber(ch.areaStartBT) or 0
-                local baseReq = (reqMulti > 0) and reqMulti or ((areaStart > 0) and areaStart or (tonumber(ch.reqStat) or 0))
-                local minBaseReq = (areaStart > 0) and areaStart or baseReq
-                local reqGrowth = tonumber(ch.reqGrowth) or 2.65
-                local chGive = math.max(1, tonumber(ch.give) or 1)
-                local giveGrowth = tonumber(ch.giveGrowth) or 2
-                for vIdx, area in ipairs(verifiedAreas) do
-                    local minReqBT = minBaseReq * (reqGrowth ^ math.max(0, vIdx - 1))
-                    local safeReqBT = baseReq * (reqGrowth ^ math.max(0, vIdx - 1))
-                    table.insert(ladder, {
-                        chainIdx = ch.id,
-                        areaIdx = vIdx,
-                        area = area,
-                        minReqBT = minReqBT,
-                        safeReqBT = safeReqBT,
-                        reqBT = (btMode == "Death-Train") and minReqBT or safeReqBT,
-                        give = chGive * (giveGrowth ^ math.max(0, vIdx - 1)),
-                        isDeath = (btMode == "Death-Train" and bt < safeReqBT),
-                    })
+        if cacheValid then
+            ladder = cachedLadder.ladder
+        else
+            for vIdx, area in ipairs(verifiedAreas) do
+                local safeReq = math.max(area.reqStat, area.damage * safetyMult)
+                local deathReq = math.max(area.reqStat, (area.damage > 0) and (area.damage / 10) or area.reqStat)
+                local useDeath = (btMode == "Death-Train") and (bt < safeReq)
+                table.insert(ladder, {
+                    chainIdx = 0,
+                    areaIdx = vIdx,
+                    area = area,
+                    safeReqBT = safeReq,
+                    reqBT = useDeath and deathReq or safeReq,
+                    give = tonumber(area.give) or 0,
+                    isDeath = useDeath,
+                })
+            end
+
+            if autoChainReady then
+                for _, ch in ipairs(chains) do
+                    local reqMulti = tonumber(ch.reqMulti) or 0
+                    local areaStart = tonumber(ch.areaStartBT) or 0
+                    local baseReq = (reqMulti > 0) and reqMulti or ((areaStart > 0) and areaStart or (tonumber(ch.reqStat) or 0))
+                    local minBaseReq = (areaStart > 0) and areaStart or baseReq
+                    local reqGrowth = tonumber(ch.reqGrowth) or 2.65
+                    local chGive = math.max(1, tonumber(ch.give) or 1)
+                    local giveGrowth = tonumber(ch.giveGrowth) or 2
+                    for vIdx, area in ipairs(verifiedAreas) do
+                        local minReqBT = minBaseReq * (reqGrowth ^ math.max(0, vIdx - 1))
+                        local safeReqBT = baseReq * (reqGrowth ^ math.max(0, vIdx - 1))
+                        table.insert(ladder, {
+                            chainIdx = ch.id,
+                            areaIdx = vIdx,
+                            area = area,
+                            minReqBT = minReqBT,
+                            safeReqBT = safeReqBT,
+                            reqBT = (btMode == "Death-Train") and minReqBT or safeReqBT,
+                            give = chGive * (giveGrowth ^ math.max(0, vIdx - 1)),
+                            isDeath = (btMode == "Death-Train" and bt < safeReqBT),
+                        })
+                    end
                 end
             end
+
+            table.sort(ladder, function(a, b)
+                if a.give ~= b.give then
+                    return a.give < b.give
+                end
+                if a.chainIdx ~= b.chainIdx then
+                    return a.chainIdx < b.chainIdx
+                end
+                return a.areaIdx < b.areaIdx
+            end)
+
+            tsState.btLadderCache = {
+                key = ladderCacheKey,
+                btLogBucket = btLogBucket,
+                maxChainId = maxChainId,
+                btMode = btMode,
+                ladder = ladder,
+            }
         end
 
-        table.sort(ladder, function(a, b)
-            if a.give ~= b.give then
-                return a.give < b.give
-            end
-            if a.chainIdx ~= b.chainIdx then
-                return a.chainIdx < b.chainIdx
-            end
-            return a.areaIdx < b.areaIdx
-        end)
-
         for idx, step in ipairs(ladder) do
+            if btMode == "Death-Train" and step.safeReqBT ~= nil then
+                step.isDeath = (bt < step.safeReqBT)
+            end
             if bt >= step.reqBT then
                 bestStepIdx = idx
             end
@@ -2844,7 +2989,7 @@ local function trainBT()
         local wantDualFlyBT = (not btRetreatActive)
             and (bestArea ~= nil)
             and (bestChainIdx == 0)
-            and not (Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") ~= nil)
+            and not ((Config.get("tr_dual_bt_fs") == true or Config.get("tr_pure_grind_boost") == true) and findTool("Fist Training2") ~= nil)
             and (Config.get("tr_dual_bt_pp_fly") == true)
             and (findTool("Meditate") ~= nil)
             and (Registry.getUnlockedSkills().Fly == true)
@@ -2925,8 +3070,26 @@ local function trainBT()
                 return nil
             end
             local function retreatToSafeBasePool(tierLabel)
-                if getLiveBTChainTier() > 0 or appliedChainIdx > 0 then
-                    TrainService.applyBodyChainNow(0, true)
+                local unequippedOk = true
+                local rChar = State.getCharacter()
+                if getLiveBTChainTier() > 0 or appliedChainIdx > 0 or (rChar and rChar:FindFirstChild("BTWeight") ~= nil) then
+                    unequippedOk = TrainService.applyBodyChainNow(0, "emergency") == true
+                end
+                rChar = State.getCharacter()
+                local rHum = State.getHumanoid()
+                local stillHolding = (rChar and rChar:FindFirstChild("BTWeight") ~= nil) or getLiveBTChainTier() > 0
+                if (not unequippedOk) or stillHolding then
+                    if rHum then
+                        pcall(rHum.UnequipTools, rHum)
+                    end
+                    State.fireRemote({ "BTWeight_Request", 0 }, { priority = true })
+                    appliedChainIdx = 0
+                    if not Movement.isAtSkyPerch(80) then
+                        Movement.tpToSkyPerch({ emergency = true })
+                    end
+                    State.setCurrentZone("Sky Perch (BT Emergency)")
+                    State.setDoing(tierLabel .. " (Emergency Sky Perch)", "Train BT")
+                    return
                 end
                 local baseArea = pickHighestSafeUnchainedBTArea(areas, bt)
                 if baseArea then
@@ -3028,7 +3191,11 @@ local function trainBT()
                     string.format("Training BT (%s + Chain #%s)", bestArea.label, tostring(bestChainIdx)),
                     "Train BT"
                 )
-            elseif Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") ~= nil then
+            elseif (Config.get("tr_dual_bt_fs") == true or Config.get("tr_pure_grind_boost") == true)
+                and bestChainIdx == 0
+                and getLiveBTChainTier() == 0
+                and findTool("Fist Training2") ~= nil
+            then
                 local db = pickBestDumbbell()
                 if db then
                     TrainService.applyDumbbellNow(db.id)
@@ -3585,26 +3752,35 @@ function badServerState.saveYieldMem()
     end
     ym.entries = kept
     if type(writefile) == "function" then
-        pcall(function()
-            if type(makefolder) == "function" then
-                if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
-                    pcall(makefolder, "GenesisHub")
+        if ym.saveInFlight then
+            return
+        end
+        ym.saveInFlight = true
+        local snapshot = kept
+        local outPath = ym.path
+        task.spawn(function()
+            pcall(function()
+                if type(makefolder) == "function" then
+                    if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+                        pcall(makefolder, "GenesisHub")
+                    end
+                    if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
+                        pcall(makefolder, "GenesisHub/cache")
+                    end
                 end
-                if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
-                    pcall(makefolder, "GenesisHub/cache")
+                local okEnc, json = pcall(function()
+                    return HttpService:JSONEncode(snapshot)
+                end)
+                if okEnc and type(json) == "string" then
+                    local tmpPath = outPath .. ".tmp"
+                    local okTmp = pcall(writefile, tmpPath, json)
+                    pcall(writefile, outPath, json)
+                    if okTmp and type(delfile) == "function" then
+                        pcall(delfile, tmpPath)
+                    end
                 end
-            end
-            local okEnc, json = pcall(function()
-                return HttpService:JSONEncode(kept)
             end)
-            if okEnc and type(json) == "string" then
-                local tmpPath = ym.path .. ".tmp"
-                local okTmp = pcall(writefile, tmpPath, json)
-                pcall(writefile, ym.path, json)
-                if okTmp and type(delfile) == "function" then
-                    pcall(delfile, tmpPath)
-                end
-            end
+            ym.saveInFlight = false
         end)
     end
 end
@@ -4515,14 +4691,15 @@ local function checkProximityThreat()
                                 isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5) or (State.getPlayerPowerRatio(plr) or 0) >= 0.5)
                             elseif prof.smartOnly then
                                 if not isHostile then
-                                    if State.getPlayerReputation(plr) >= 0 and theirMaxHp <= 0 and State.getPlayerPowerRatio(plr) == nil then
-                                        isThreat = false
+                                    local pRatio = State.getPlayerPowerRatio(plr)
+                                    if theirMaxHp <= 0 and pRatio == nil then
+                                        isThreat = (not hasSafeShield) and (tier ~= "HARMLESS")
                                     elseif isFarming and (not hasSafeShield) and distExact <= 100 then
                                         isThreat = true
                                     elseif theirMaxHp <= 0 or myMaxHp <= 0 then
                                         isThreat = true
                                     else
-                                        isThreat = (theirMaxHp >= (myMaxHp * 0.5)) or ((State.getPlayerPowerRatio(plr) or 0) >= 0.5)
+                                        isThreat = (theirMaxHp >= (myMaxHp * 0.5)) or ((pRatio or 0) >= 0.5)
                                     end
                                 end
                             end
@@ -5368,6 +5545,11 @@ function tsState.stepAutoGuardSquad()
         gap.status = "Paused (Safe/Combat)"
         return false
     end
+    if TrainService.getAliveInsuranceStatus().defcon == 1 then
+        gap.active = false
+        gap.status = "Paused (DEFCON 1)"
+        return false
+    end
     if gInfo and gInfo.guardingName ~= nil then
         gap.active = true
         gap.status = "Guarding " .. tostring(gInfo.guardingName)
@@ -5391,8 +5573,12 @@ function tsState.stepAutoGuardSquad()
             if hum and hum.Health > 0 and hrp then
                 local inSafe = (char:FindFirstChild("SafeZoneShield") ~= nil)
                     or (safePart ~= nil and Movement.isInsideBox(hrp.Position, safePart, 1.5))
+                local isVillainSquad = (State.getPlayerReputation(plr) < 0)
+                local alreadyGuarded = (type(State.getPlayerGuardian) == "function" and State.getPlayerGuardian(plr) ~= nil)
+                    or (plr:GetAttribute("GuardedBy") ~= nil and tostring(plr:GetAttribute("GuardedBy")) ~= "")
+                    or (char:FindFirstChild("GuardianShield") ~= nil)
                 local dist = (hrp.Position - myHrp.Position).Magnitude
-                if (not inSafe) and dist <= bestDist then
+                if (not inSafe) and (not isVillainSquad) and (not alreadyGuarded) and dist <= bestDist then
                     bestDist = dist
                     bestCandidate = plr
                 end
@@ -5439,6 +5625,10 @@ function tsState.stepPowerSense()
         return false
     end
     local now = os.clock()
+    if (now - (tsState.lastPowerSenseScanAt or 0)) < 2.0 then
+        return false
+    end
+    tsState.lastPowerSenseScanAt = now
     if (not gap.powerSenseActive) and (now - (gap.lastPowerSenseFireAt or 0)) >= 15.0 then
         gap.lastPowerSenseFireAt = now
         State.fireRemote({ "PowerSense_Request", true })
@@ -5446,7 +5636,7 @@ function tsState.stepPowerSense()
     end
     local lp = Players.LocalPlayer
     local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
-    local psNames = pg and pg:FindFirstChild("PowerSense_Names", true)
+    local psNames = pg and (pg:FindFirstChild("PowerSense_Names") or pg:FindFirstChild("PowerSense_Names", true))
     if psNames then
         for _, child in ipairs(psNames:GetChildren()) do
             if child:IsA("BillboardGui") or child:IsA("GuiObject") then
@@ -5566,6 +5756,16 @@ function TrainService.stepSurvival()
         lastAuraCheckAt = 0
         tsState.cachedAuraVisible = false
         lastAuraChar = State.getCharacter()
+        local respawnSkills = Registry.getUnlockedSkills()
+        if Config.get("surv_auto_invis") == true and respawnSkills.Invisible and not State.isLocalInvisible() then
+            lastInvisAt = os.clock()
+            State.fireRemote({ "Skill_Invisible" }, { priority = true })
+        end
+        if Config.get("surv_auto_conceal_aura") == true and respawnSkills.AuraToggle and isAuraCurrentlyVisible() then
+            lastAuraAt = os.clock()
+            State.fireRemote({ "ConcealRevealAura" }, { priority = true })
+            lastAuraCheckAt = 0
+        end
         if Config.get("surv_return_spot") == true and State.lastFarmAnchor and State.lastFarmAnchor.cframe then
             if not currentDeathTrainActive and select(1, KillLogService.hasNearbyThreatPlayer(State.lastFarmAnchor.cframe.Position, 160)) then
                 local isFarmRespawn = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
@@ -5737,6 +5937,7 @@ function TrainService.stepSurvival()
     local btStepDownOwnsHp = Config.get("tr_enabled") == true
         and Config.get("tr_bt_hp_retreat") == true
         and State.activeTrainStat == "BT"
+        and (not criticalBackstop)
     local combatOwnsHp = Config.get("cb_hp_retreat_enabled") == true
         and (State.isCombatEngaged == true
             or State.isCombatRetreating == true
@@ -5746,7 +5947,7 @@ function TrainService.stepSurvival()
         and (not criticalBackstop)
     if Config.get("surv_low_hp_evade") == true
         and not State.isQuestTalking
-        and not currentDeathTrainActive
+        and (not currentDeathTrainActive or (criticalBackstop and Config.get("tr_bt_hp_retreat") == true))
         and not btStepDownOwnsHp
         and not combatOwnsHp
         and evadeState.reason ~= "KillLogThreat"
@@ -5754,6 +5955,9 @@ function TrainService.stepSurvival()
         local safeTrainRelease = Config.get("cb_hp_retreat_enabled") == true
             and Config.get("cb_hp_retreat_mode") == "Safe Train (No-Dmg)"
         if not State.isEvading and (hpPct <= lowHpThresh or criticalBackstop) then
+            if criticalBackstop and (getLiveBTChainTier() > 0 or appliedChainIdx > 0 or (State.getCharacter() and State.getCharacter():FindFirstChild("BTWeight") ~= nil)) then
+                TrainService.applyBodyChainNow(0, "emergency")
+            end
             evadeState.reason = "LowHP"
             evadeState.lowHpUntil = os.clock() + 12.0
             State.isEvading = true
@@ -5824,10 +6028,11 @@ function TrainService.stepSurvival()
                 elseif (nowInvis - lastInvisRefreshAt) >= INVIS_REFRESH_COOLDOWN
                     and State.isEvading ~= true
                     and State.isCombatRetreating ~= true
+                    and TrainService.getAliveInsuranceStatus().defcon ~= 1
                 then
                     local invisPower = tonumber(LocalPlayer:GetAttribute("SPTS_Invisible")) or 0
                     local pp = State.getStat("PP")
-                    if invisPower > 0 and pp >= (invisPower * 1.25) then
+                    if invisPower > 0 and pp >= (invisPower * 10.0) then
                         local myHrp = State.getHRP()
                         local nearThreat = false
                         if myHrp then
@@ -5838,7 +6043,7 @@ function TrainService.stepSurvival()
                                 then
                                     local tChar = plr.Character
                                     local tHrp = tChar and tChar:FindFirstChild("HumanoidRootPart")
-                                    if tHrp and (tHrp.Position - myHrp.Position).Magnitude <= 300 then
+                                    if tHrp and (tHrp.Position - myHrp.Position).Magnitude <= 650 then
                                         nearThreat = true
                                         break
                                     end
@@ -5850,7 +6055,7 @@ function TrainService.stepSurvival()
                             lastInvisRefreshAt = nowInvis
                             lastInvisAt = nowInvis - (INVIS_COOLDOWN - reCloakDelay)
                             State.fireRemote({ "Skill_Invisible" })
-                            Watcher.recordAction("SURV", "Refreshed stealth power (PP >= 1.25x SPTS_Invisible)")
+                            Watcher.recordAction("SURV", "Refreshed stealth power (PP >= 10.0x SPTS_Invisible)")
                         end
                     end
                 end
@@ -5965,7 +6170,7 @@ function concurrentMsJfState.refreshNeedFlags(now, force)
     end
     concurrentMsJfState.msNeedsFast = msFast
     concurrentMsJfState.jfNeedsFast = jfFast
-    if Config.get("tr_ms_jf_smart_pacing") == false then
+    if Config.get("tr_pure_grind_boost") == true or Config.get("tr_ms_jf_smart_pacing") == false then
         concurrentMsJfState.pacingMode = "FAST_FORCED"
     elseif msFast or jfFast then
         concurrentMsJfState.pacingMode = "FAST"
@@ -5984,8 +6189,9 @@ function TrainService.getConcurrentMsJfPacingInfo()
 end
 
 function TrainService.computeConcurrentMsJfInterval(statCode, needsFast)
+    local pureBoost = (Config.get("tr_pure_grind_boost") == true)
     local smartEnabled = (Config.get("tr_ms_jf_smart_pacing") ~= false)
-    local useFast = (not smartEnabled) or (needsFast == true)
+    local useFast = pureBoost or (not smartEnabled) or (needsFast == true)
     if useFast then
         return 2.08 + (math.random() * 0.37), 0.35 + (math.random() * 0.45)
     else
@@ -6032,7 +6238,10 @@ function TrainService.stepConcurrentMsJf()
     local now = os.clock()
     if modeKey ~= concurrentMsJfState.modeKey then
         concurrentMsJfState.modeKey = modeKey
-        concurrentMsJfState.zeroStreak = 0
+        concurrentMsJfState.msZeroStreak = 0
+        concurrentMsJfState.jfZeroStreak = 0
+        concurrentMsJfState.msBackoffUntil = 0
+        concurrentMsJfState.jfBackoffUntil = 0
         concurrentMsJfState.backoffUntil = 0
         concurrentMsJfState.lastMs = State.getStat("MS")
         concurrentMsJfState.lastJf = State.getStat("JF")
@@ -6042,8 +6251,8 @@ function TrainService.stepConcurrentMsJf()
     if now < concurrentMsJfState.backoffUntil then
         return
     end
-    local doMs = now >= (concurrentMsJfState.nextMsAt or 0)
-    local doJf = now >= (concurrentMsJfState.nextJfAt or 0)
+    local doMs = now >= (concurrentMsJfState.nextMsAt or 0) and now >= (concurrentMsJfState.msBackoffUntil or 0)
+    local doJf = now >= (concurrentMsJfState.nextJfAt or 0) and now >= (concurrentMsJfState.jfBackoffUntil or 0)
     if not doMs and not doJf then
         return
     end
@@ -6066,28 +6275,31 @@ function TrainService.stepConcurrentMsJf()
     if doMs then
         if concurrentMsJfState.lastMs ~= nil then
             if curMs <= concurrentMsJfState.lastMs then
-                concurrentMsJfState.zeroStreak = concurrentMsJfState.zeroStreak + 1
+                concurrentMsJfState.msZeroStreak = concurrentMsJfState.msZeroStreak + 1
             else
-                concurrentMsJfState.zeroStreak = 0
+                concurrentMsJfState.msZeroStreak = 0
             end
         end
         concurrentMsJfState.lastMs = curMs
+        if concurrentMsJfState.msZeroStreak >= 5 then
+            concurrentMsJfState.msBackoffUntil = now + 30
+            concurrentMsJfState.msZeroStreak = 0
+            return
+        end
     elseif doJf then
         if concurrentMsJfState.lastJf ~= nil then
             if curJf <= concurrentMsJfState.lastJf then
-                concurrentMsJfState.zeroStreak = concurrentMsJfState.zeroStreak + 1
+                concurrentMsJfState.jfZeroStreak = concurrentMsJfState.jfZeroStreak + 1
             else
-                concurrentMsJfState.zeroStreak = 0
+                concurrentMsJfState.jfZeroStreak = 0
             end
         end
         concurrentMsJfState.lastJf = curJf
-    end
-    if concurrentMsJfState.zeroStreak >= 5 then
-        concurrentMsJfState.backoffUntil = now + 30
-        concurrentMsJfState.zeroStreak = 0
-        concurrentMsJfState.lastMs = curMs
-        concurrentMsJfState.lastJf = curJf
-        return
+        if concurrentMsJfState.jfZeroStreak >= 5 then
+            concurrentMsJfState.jfBackoffUntil = now + 30
+            concurrentMsJfState.jfZeroStreak = 0
+            return
+        end
     end
     verifyPendingLegWeight()
     ensureDesiredLegWeight(doMs and "MS" or (doJf and "JF" or nil))
@@ -6099,9 +6311,14 @@ function TrainService.stepConcurrentMsJf()
 end
 
 function TrainService.cleanupIfIdle()
+    TrainService.unequipChainIfNeeded()
+    TrainService.unequipTrainingLocks()
     if tsState.btFlyManaged then
         exitRealFly()
     end
+    tsState.flyTransition = nil
+    tsState.resolveTargetCache = nil
+    tsState.btLadderCache = nil
     State.isBtDamaging = false
     currentDeathTrainActive = false
     resetBtRetreatState()
@@ -6121,6 +6338,7 @@ function TrainService.cleanupIfIdle()
     btDutyState.thermal = {
         windowStartAt = 0,
         windowStartBT = 0,
+        lastTickAt = 0,
         stepKey = nil,
         lastNetRate = 0,
         lastDecision = "IDLE",
@@ -6246,6 +6464,10 @@ function TrainService.destroy()
     tsState.rejoinBlockSuppressedCount = 0
     lastConcurrentMsJfAt = 0
     concurrentMsJfState.lastQuestNeedCheckAt = 0
+    concurrentMsJfState.msZeroStreak = 0
+    concurrentMsJfState.jfZeroStreak = 0
+    concurrentMsJfState.msBackoffUntil = 0
+    concurrentMsJfState.jfBackoffUntil = 0
     concurrentMsJfState.msNeedsFast = true
     concurrentMsJfState.jfNeedsFast = true
     concurrentMsJfState.pacingMode = "FAST"
@@ -6253,6 +6475,10 @@ function TrainService.destroy()
     cachedResetTimerConn = nil
     lastAuraCheckAt = 0
     tsState.cachedAuraVisible = false
+    tsState.flyTransition = nil
+    tsState.resolveTargetCache = nil
+    tsState.btLadderCache = nil
+    tsState.lastPowerSenseScanAt = 0
     notifier = nil
     toggleSyncFn = nil
     farmZoneSidestepHandler = nil
@@ -6278,6 +6504,7 @@ function TrainService.destroy()
     btDutyState.thermal = {
         windowStartAt = 0,
         windowStartBT = 0,
+        lastTickAt = 0,
         stepKey = nil,
         lastNetRate = 0,
         lastDecision = "IDLE",
@@ -6293,6 +6520,7 @@ function TrainService.destroy()
     badServerState.yieldMem.trainActiveSec = 0
     badServerState.yieldMem.lastModeTickAt = 0
     badServerState.yieldMem.lastFlushAt = 0
+    badServerState.yieldMem.saveInFlight = false
     tsState.unknownHopTimestamps = {}
     tsState.unknownHopCircuitUntil = 0
     tsState.brainSvc = nil
@@ -6328,6 +6556,7 @@ function TrainService.destroy()
         pendingLog = {},
         cachePath = "GenesisHub/cache/skill_lvl_caps.json",
         cacheLoaded = false,
+        saveInFlight = false,
         caps = {},
     }
     State.setActiveTrainStats(nil, nil, nil, nil)
