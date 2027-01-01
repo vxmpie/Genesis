@@ -16824,6 +16824,135 @@ def test_v10_0_phase_3c_polish() -> None:
     )
 
 
+def test_v10_0_phase_4a_sovereign_os_kernel() -> None:
+    """v10.0 Phase 4A: standalone headless Sovereign OS native Luau UI kernel contracts."""
+    sos_path = UTILS_DIR / "sovereign_os.lua"
+    check("v10.0.P4A.SovereignOsExists", sos_path.is_file(), str(sos_path))
+    if not sos_path.is_file():
+        return
+
+    raw_bytes = sos_path.read_bytes()
+    src = raw_bytes.decode("utf-8")
+    has_crlf = b"\r\n" in raw_bytes
+    has_emoji = EMOJI_RE.search(src) is not None
+    has_dash = ("\u2014" in src) or ("\u2013" in src)
+    check(
+        "v10.0.P4A.HygieneAndLineEndings",
+        (not has_crlf) and (not has_emoji) and (not has_dash),
+        f"crlf={has_crlf}, emoji={has_emoji}, em_en_dash={has_dash}",
+    )
+
+    syntax_errs = _check_luau_file_syntax_and_varargs(sos_path, "utils/sovereign_os.lua")
+    undef_hits = find_luau_undefined_globals(src)
+    func_locals = analyze_luau_function_locals(sos_path)
+    chunk_locals = dict(func_locals).get("<chunk>", 999)
+    top_locals = sum(1 for ln in src.splitlines() if ln.startswith("local "))
+    max_fn_name, max_fn_locals = max(func_locals, key=lambda item: item[1])
+    check(
+        "v10.0.P4A.LuauStaticAndLocalBudget",
+        len(syntax_errs) == 0
+        and len(undef_hits) == 0
+        and top_locals <= 90
+        and chunk_locals <= 90
+        and max_fn_locals < 160,
+        f"syntax_errs={len(syntax_errs)}, undef={undef_hits[:4]}, top={top_locals}, chunk={chunk_locals}, max_fn={max_fn_name}:{max_fn_locals}",
+    )
+
+    forbidden_tokens = [
+        "deividcomsono",
+        "Obsidian/main",
+        "Library.lua",
+        "SaveManager",
+        "ThemeManager",
+        "HttpGet",
+        "TweenService",
+        "Enum.Font.Code",
+        "GetDescendants",
+    ]
+    found_forbidden = [tok for tok in forbidden_tokens if tok in src]
+    check(
+        "v10.0.P4A.ZeroObsidianExternalTweenCodeFont",
+        len(found_forbidden) == 0,
+        f"forbidden_found={found_forbidden}",
+    )
+
+    required_exports = [
+        "function SovereignOS.create(",
+        "function kernel:registerWorkspace(",
+        "function kernel:openDeck(",
+        "function kernel:closeDeck(",
+        "function kernel:toggleDeck(",
+        "function kernel:isDeckVisible(",
+        "function kernel:getActiveWorkspaceId(",
+        "function kernel:getInstanceCount(",
+        "function kernel:setPanicHidden(",
+        "function kernel:openCommandPalette(",
+        "function kernel:confirmAction(",
+        "function kernel:registerSearchItem(",
+        "function kernel:getAccentColor(",
+        "function kernel:onThemeAccentChanged(",
+        "function kernel:destroy(",
+    ]
+    missing_exports = [tok for tok in required_exports if tok not in src]
+    check(
+        "v10.0.P4A.KernelExports",
+        len(missing_exports) == 0,
+        f"missing={missing_exports}",
+    )
+
+    required_widgets = [
+        "function api:addToggle(",
+        "function api:addSlider(",
+        "function api:addDropdown(",
+        "function api:addMultiDropdown(",
+        "function api:addInput(",
+        "function api:addButton(",
+        "function api:addPairedButtons(",
+        "function api:addAccordion(",
+        "function api:addSectionHeader(",
+        "function api:addParagraph(",
+        "function api:addHeroCard(",
+        "function api:addKpiGrid(",
+        "function api:addProgressBar(",
+        "function api:addSparkChart(",
+        "function api:addStatusChips(",
+        "function api:addMetricTable(",
+        "function api:addPipelineBar(",
+        "function api:addPresetGrid(",
+        "function api:addSegmentedTabs(",
+        "function api:addThreatList(",
+        "function api:addSkillCdStrip(",
+        "function api:addAlertBanner(",
+    ]
+    missing_widgets = [tok for tok in required_widgets if tok not in src]
+    check(
+        "v10.0.P4A.WidgetConstructors",
+        len(missing_widgets) == 0,
+        f"missing={missing_widgets} ({len(required_widgets)} verified)",
+    )
+
+    boot_tail = src.split("kernel.miniHud = MiniHud.build(kernel, opts)", 1)[1] if "kernel.miniHud = MiniHud.build(kernel, opts)" in src else ""
+    check(
+        "v10.0.P4A.HeadlessBootAndContractDetails",
+        'DEFAULT_FOOTER = "SPTS - Genesis Hub"' in src
+        and "if cur and cur >= 8 then" in src
+        and "gethui" in src
+        and "CoreGui" in src
+        and "PlayerGui" in src
+        and '"GenesisSovereignMiniHud"' in src
+        and '"GenesisSovereignAfk"' in src
+        and '"GenesisSovereignDeck"' in src
+        and "function ctrl:setPartialFill(" in src
+        and "function ctrl:setThreshold(" in src
+        and "visibleWhen" in src
+        and "Deck.build(" not in boot_tail
+        and "Overlays.buildCommandPalette(" not in boot_tail
+        and "Overlays.buildConfirmModal(" not in boot_tail
+        and "UserInputService.TouchEnabled ~= true" in src,
+        "headless boot, footer, identity, partial-pay bar, and touch guards verified",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.2.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -16978,6 +17107,7 @@ def main() -> int:
     test_v10_0_phase_3a_modular_split()
     test_v10_0_phase_3b_contracts()
     test_v10_0_phase_3c_polish()
+    test_v10_0_phase_4a_sovereign_os_kernel()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
