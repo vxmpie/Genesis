@@ -248,6 +248,9 @@ local DEFAULTS = {
         JF = false,
     },
     up_token_reserve = 0,
+    up_partial_pay_enabled = true,
+    up_partial_min_tokens = 50000,
+    tr_pure_grind_boost = false,
 
     -- --- Gear, Packs & Shop ---
     gear_auto_best = false,
@@ -263,6 +266,7 @@ local DEFAULTS = {
     pack_stop_when_owned = false,
     pack_auto_advance = false,
     pack_smart_collection = false,
+    pack_require_top_wing = true,
     _v4_multi_migrated = true,
     _v125_world_edge_migrated = true,
     _prox_profiles_migrated = false,

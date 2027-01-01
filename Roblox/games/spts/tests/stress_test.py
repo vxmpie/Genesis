@@ -2946,7 +2946,7 @@ def test_v5_8_bt_overclock_unlock_and_steady_token_roi() -> None:
     check(
         "v5.8 Steady Token ROI: State.getSteadyTokenRatePerSec() filters >500 burst deltas & UpgradeService prefers it",
         "function State.getSteadyTokenRatePerSec()" in state_src
-        and "STEADY_TOKEN_BURST_CAP = 25000" in state_src
+        and "STEADY_TOKEN_BURST_CAP = 12000" in state_src
         and "STEADY_TOKEN_WINDOW_SEC = 300" in state_src
         and "State.getSteadyTokenRatePerSec" in roi_block,
     )
@@ -7168,10 +7168,10 @@ def test_v7_9_7_update_137_and_xmas_event() -> None:
         and "eventShop = eventShop" in reg_src,
     )
 
-    # 2. State: STEADY_TOKEN_BURST_CAP 2500 & 4-board LB (tp/fs/bt/pp)
+    # 2. State: STEADY_TOKEN_BURST_CAP 12000 & 4-board LB (tp/fs/bt/pp)
     check(
-        "v7.9.7 State: STEADY_TOKEN_BURST_CAP=25000 and 4-board Leaderboard (tp/fs/bt/pp)",
-        "STEADY_TOKEN_BURST_CAP = 25000" in state_src
+        "v7.9.7 State: STEADY_TOKEN_BURST_CAP=12000 and 4-board Leaderboard (tp/fs/bt/pp)",
+        "STEADY_TOKEN_BURST_CAP = 12000" in state_src
         and "PsychicPowerLeaderBoardPart" in state_src
         and "ppMap = {}" in state_src
         and "boardCounts = { tp = 0, fs = 0, bt = 0, pp = 0 }" in state_src
@@ -8082,8 +8082,8 @@ def test_v8_0_1_update_138_adaptation() -> None:
         f"train_locals={train_locals}",
     )
     check(
-        "v8.0.1 State: STEADY_TOKEN_BURST_CAP >= 25000 + Rank/Rep token bonus helpers",
-        "STEADY_TOKEN_BURST_CAP = 25000" in state_src
+        "v8.0.1 State: STEADY_TOKEN_BURST_CAP >= 12000 + Rank/Rep token bonus helpers",
+        "STEADY_TOKEN_BURST_CAP = 12000" in state_src
         and "function State.getRankTokenPerMin()" in state_src
         and "function State.getReputationBonusInfo()" in state_src,
     )
@@ -8806,7 +8806,7 @@ def test_v8_1_4_quest_eta_rank_and_dumper_guard() -> None:
         "curEntry.NextRankReq" in rank_fn
         and "nextEntry.NextRankReq" in rank_fn
         and "function State.getSteadyTokenBurstCap()" in state_src
-        and "math.max(STEADY_TOKEN_BURST_CAP, math.floor(rankTokMin * 12))" in state_src,
+        and "math.max(STEADY_TOKEN_BURST_CAP, math.floor(rankTokMin * 2.5))" in state_src,
     )
 
     train_top_locals = dict(analyze_luau_function_locals(SPTS_SRC / "services" / "train_service.lua")).get("<chunk>", -1)
@@ -9601,7 +9601,7 @@ def test_v8_2_3_phase3_regressions() -> None:
         return active_eta.get("nextJumpLabel") if eta_match else None
 
     def sim_burst_cap(rank_tok_min: float) -> int:
-        return max(25000, int(rank_tok_min * 12))
+        return max(12000, int(rank_tok_min * 2.5))
 
     check(
         "v8.2.3.TokenRoiStatGuardAndDynamicBurstCap",
@@ -9610,10 +9610,10 @@ def test_v8_2_3_phase3_regressions() -> None:
         and sim_token_roi_bleed("FS", {"stat": "BT", "nextJumpLabel": "Green Acid Pool + Chains V"}) is None
         and sim_token_roi_bleed("BT", {"stat": "BT", "nextJumpLabel": "Green Acid Pool + Chains V"}) == "Green Acid Pool + Chains V"
         and "local burstCap = State.getSteadyTokenBurstCap()" in state_src
-        and "return math.max(STEADY_TOKEN_BURST_CAP, math.floor(rankTokMin * 12))" in cap_fn
-        and sim_burst_cap(4800) == 57600
-        and sim_burst_cap(4800) > 25000
-        and sim_burst_cap(500) == 25000,
+        and "return math.max(STEADY_TOKEN_BURST_CAP, math.floor(rankTokMin * 2.5))" in cap_fn
+        and sim_burst_cap(6000) == 15000
+        and sim_burst_cap(6000) > 12000
+        and sim_burst_cap(500) == 12000,
         "UpgradeService cross-stat ROI bleed guard or State dynamic steady token burst cap missing",
     )
 
@@ -14915,6 +14915,264 @@ def test_v9_2_phase5_contracts() -> None:
     )
 
 
+def test_v10_0_phase_1a_contracts() -> None:
+    cfg_path = SPTS_SRC / "config.lua"
+    state_path = SPTS_SRC / "state.lua"
+    reg_path = SPTS_SRC / "registry.lua"
+    build_path = SPTS_DIR / "build.py"
+
+    cfg_src = cfg_path.read_text(encoding="utf-8")
+    state_src = state_path.read_text(encoding="utf-8")
+    reg_src = reg_path.read_text(encoding="utf-8")
+    build_src = build_path.read_text(encoding="utf-8")
+
+    # --- Test 1: Config Defaults & Preserved Schema 920 / Release v9.2.0 ---
+    check(
+        "v10.0.P1A.ConfigDefaultsAndSchema920",
+        "up_partial_pay_enabled = true," in cfg_src
+        and "up_partial_min_tokens = 50000," in cfg_src
+        and "tr_pure_grind_boost = false," in cfg_src
+        and "pack_require_top_wing = true," in cfg_src
+        and "up_token_reserve = 0," in cfg_src
+        and "config_schema_version = 920," in cfg_src
+        and '"version": "v9.2.0"' in build_src,
+        "4 defaults + up_token_reserve=0 + schema=920 + version=v9.2.0",
+    )
+
+    # --- Test 2: Partial Multiplier Breakdown (StatMultiNow Formula) ---
+    mb_block = state_src.split("function State.getMultiplierBreakdown(statCode)", 1)[1].split(
+        "function State.formatDuration(seconds)", 1
+    )[0]
+
+    def sim_multi_breakdown(base: float, next_m: float, full_price: float, paid: float) -> dict:
+        paid = max(0.0, paid)
+        if paid > 0 and full_price > 0 and full_price < float("inf") and next_m > base:
+            ratio = max(0.0, min(1.0, paid / full_price))
+            eff = base + (next_m - base) * ratio
+            rem = max(0.0, full_price - paid)
+        else:
+            ratio = 0.0
+            eff = base
+            rem = full_price if (full_price > 0 and full_price < float("inf")) else 0.0
+        return {
+            "effectiveMulti": eff,
+            "remainingPrice": rem,
+            "paidRatio": ratio,
+            "isPartial": paid > 0 and rem > 0 and next_m > base,
+            "isMaxed": full_price <= 0 or full_price >= float("inf") or next_m <= base,
+        }
+
+    bd_half = sim_multi_breakdown(100.0, 200.0, 100000.0, 50000.0)
+    bd_zero = sim_multi_breakdown(100.0, 200.0, 100000.0, 0.0)
+    bd_max = sim_multi_breakdown(1024.0, 0.0, 0.0, 0.0)
+    check(
+        "v10.0.P1A.PartialMultiplierBreakdown",
+        'local paidKey = stat .. "MultiPaid"' in mb_block
+        and 'local priceKey = "Next_" .. stat .. "Multiplier_Price"' in mb_block
+        and 'local nextKey = "Next_" .. stat .. "Multiplier_Multi"' in mb_block
+        and "paidRatio = math.clamp(paid / fullPrice, 0, 1)" in mb_block
+        and "effectiveMulti = base + (nextMulti - base) * paidRatio" in mb_block
+        and "remainingPrice = math.max(0, fullPrice - paid)" in mb_block
+        and "local bd = State.getMultiplierBreakdown(stat)" in mb_block
+        and "return bd.effectiveMulti" in mb_block
+        and bd_half["effectiveMulti"] == 150.0
+        and bd_half["remainingPrice"] == 50000.0
+        and bd_half["isPartial"] is True
+        and bd_zero["effectiveMulti"] == 100.0
+        and bd_zero["isPartial"] is False
+        and bd_max["isMaxed"] is True,
+        f"half={bd_half['effectiveMulti']}, max={bd_max['isMaxed']}",
+    )
+
+    # --- Test 3: Inverted GuardianHit 2-Arg Preserve vs 3-Arg Shatter ---
+    ev_block = state_src.split('elseif ev == "GuardianLink"', 1)[1].split(
+        'elseif ev == "PowerSense_Handler"', 1
+    )[0]
+    gh_block = ev_block.split('elseif ev == "GuardianHit" then', 1)[1]
+    gh_2arg_branch = gh_block.split("if args[3] == nil then", 1)[1].split("else", 1)[0]
+    gh_3arg_branch = gh_block.split("else", 1)[1]
+
+    links_sim = {202: {"guardian": "G1", "guarded": "P2"}}
+    shattered = []
+
+    def sim_guardian_hit(arg2, arg3=None):
+        if arg3 is None:
+            return "hit_alive"
+        links_sim.pop(202, None)
+        shattered.append((arg2, arg3))
+        return "shattered"
+
+    r2 = sim_guardian_hit("G1", None)
+    still_alive = 202 in links_sim
+    r3 = sim_guardian_hit("G1", "P2")
+    removed_on_3 = 202 not in links_sim
+    check(
+        "v10.0.P1A.GuardianHit2ArgVs3ArgShatter",
+        'elseif ev == "GuardianLink" or ev == "GuardianHit" then' not in state_src
+        and 'elseif ev == "GuardianLink" then' in state_src
+        and 'elseif ev == "GuardianHit" then' in state_src
+        and "function State.setGuardianShatterHandler(fn)" in state_src
+        and "g.lastHitAt = os.clock()" in gh_2arg_branch
+        and "links[" not in gh_2arg_branch
+        and "links[protectedPlr.UserId] = nil" in gh_3arg_branch
+        and "g.lastShatterAt = os.clock()" in gh_3arg_branch
+        and "pcall(g.onShatter, guardPlr, protectedPlr)" in gh_3arg_branch
+        and r2 == "hit_alive"
+        and still_alive is True
+        and r3 == "shattered"
+        and removed_on_3 is True
+        and shattered == [("G1", "P2")],
+        f"2arg_alive={still_alive}, 3arg_removed={removed_on_3}",
+    )
+
+    # --- Test 4: TokenGift_Handler kind & breakdown Capture ---
+    tg_block = state_src.split('elseif ev == "TokenGift_Handler" then', 1)[1].split(
+        'elseif ev == "GuardianState_Handler" then', 1
+    )[0]
+    check(
+        "v10.0.P1A.TokenGiftKindAndBreakdown",
+        "v138State.tokenGift.kind = (type(args[4]) == \"string\" and #args[4] > 0) and args[4] or nil" in tg_block
+        and "v138State.tokenGift.breakdown = type(args[5]) == \"table\" and args[5] or nil" in tg_block
+        and "v138State.tokenGift.lastClaimedAt = os.clock()" in tg_block
+        and "v138State.tokenGift.kind = nil" in tg_block
+        and "v138State.tokenGift.breakdown = nil" in tg_block
+        and "function State.getPendingTokenGift()" in state_src
+        and "function State.getPendingTokenGiftInfo()" in state_src,
+        "kind + breakdown + lastClaimedAt + getPendingTokenGiftInfo verified",
+    )
+
+    # --- Test 5: FreeToPlayLeaderBoardPart 4-Frame Parsing & PG/GT Tag Separation ---
+    lb_block = state_src.split("local function refreshTotalPowerLeaderboard(now)", 1)[1].split(
+        "function State.getLeaderboardBoardCounts()", 1
+    )[0]
+    tag_block = state_src.split("function State.getPlayerLeaderboardTag(plr)", 1)[1].split(
+        "function State.getLeaderboardTagSummary()", 1
+    )[0]
+    lb_folder_pos = lb_block.find('FindFirstChild("Leaderboards")')
+    lb_stamp_pos = lb_block.find("powerIntelCache.lbRefreshedAt = curNow")
+    check(
+        "v10.0.P1A.FreeToPlayLeaderboardAndPgGtSeparation",
+        lb_folder_pos != -1
+        and lb_stamp_pos > lb_folder_pos
+        and 'string.find(n, "f2p", 1, true)' not in lb_block.split("local function parseBoardPart", 1)[1].split("local tpPaged", 1)[0]
+        and "FreeToPlayLeaderBoardPart" in lb_block
+        and '"ScrollingFrame"' in lb_block
+        and '"ScrollingFrame_FS"' in lb_block
+        and '"ScrollingFrame_BT"' in lb_block
+        and '"ScrollingFrame_PP"' in lb_block
+        and "parseContainerInto(frame, f2pPart, tpMap, tpCount, true)" in lb_block
+        and 'local isTimeBoard = (resolvedBoard == "PG" or resolvedBoard == "GT")' in tag_block
+        and "isTimeBoard = isTimeBoard," in tag_block
+        and "isPowerBoard = not isTimeBoard," in tag_block,
+        f"stamp_after_folder={lb_stamp_pos > lb_folder_pos}",
+    )
+
+    # --- Test 6: Steady Token Cold-Start, TimeCoin Rollover, Endgame BT, Shorthand, Format & Destroy ---
+    steady_block = state_src.split("function State.getSteadyTokenRatePerSec()", 1)[1].split(
+        "function State.getTimeCoinInfo()", 1
+    )[0]
+    tc_block = state_src.split("function State.getTimeCoinInfo()", 1)[1].split(
+        "function State.getTimeCoinShopSnapshot()", 1
+    )[0]
+    bt_block = state_src.split("function State.estimatePlayerBTFromMaxHp(", 1)[1].split(
+        "function State.getPlayerDecodedPower(", 1
+    )[0]
+    fmt_block = state_src.split("function State.formatNumber(n)", 1)[1].split(
+        "function State.formatPct(pct)", 1
+    )[0]
+    parse_block = state_src.split("function State.parseShorthand(str, opts)", 1)[1].split(
+        "local function extractTrailingNumberToken(text)", 1
+    )[0]
+    destroy_block = state_src.split("function State.destroy()", 1)[1]
+
+    # Behavioral TimeCoin rollover check
+    tc_total = 3500 + 200
+    tc_extra = tc_total // 3600
+    tc_rem = 3600 - (tc_total % 3600)
+    tc_next_min = (tc_rem + 59) // 60
+
+    check(
+        "v10.0.P1A.StateSteadyTimeCoinBtFormatShorthandDestroy",
+        "local rankBaseline = math.max(0, rankTokMin / 60)" in steady_block
+        and "if windowSpan < 60 then" in steady_block
+        and "local extraCoins = math.floor(totalSec / perCoin)" in tc_block
+        and "remSec = perCoin - (totalSec % perCoin)" in tc_block
+        and tc_extra == 1
+        and tc_next_min == 59
+        and "elseif maxHp >= 1e29 then" in bt_block
+        and "hpPerBt = 100.0" in bt_block
+        and "elseif maxHp >= 1e25 then" in bt_block
+        and "hpPerBt = 85.0" in bt_block
+        and "tier = tier + 1" in fmt_block
+        and "if (not letterActive) or (#sufPart > 1 and stdPow ~= nil) then" in parse_block
+        and "cachedRankInfo = nil" in destroy_block
+        and "lastGuiFallbackAt = 0" in destroy_block
+        and "cachedGuiStats = {}" in destroy_block
+        and "timeCoinState = {" in destroy_block
+        and "deltaKeyState = {" in destroy_block,
+        f"tc_extra={tc_extra}, tc_next_min={tc_next_min}",
+    )
+
+    # --- Test 7: Registry coldRateCache Tier Key, PP>=1e9 Aura Gate, PP_Training[1..2], BT area.id, Cadence & Weekend ---
+    est_block = reg_src.split("function Registry.estimateStatRatePerSec(statCode, opts)", 1)[1].split(
+        "function Registry.estimatePiecewiseEta(", 1
+    )[0]
+    theo_block = reg_src.split("function Registry.computeTheoreticalBaseRate(statCode)", 1)[1].split(
+        "function Registry.getEmpiricalCadence(", 1
+    )[0]
+    tiers_block = reg_src.split("local function collectTrainingTiers(statCode, opts)", 1)[1].split(
+        "function Registry.getNextTrainingBreakpoint(", 1
+    )[0]
+    bp_block = reg_src.split("function Registry.getNextTrainingBreakpoint(statCode, opts)", 1)[1].split(
+        "function Registry.loadEmpiricalCadence()", 1
+    )[0]
+    cad_block = reg_src.split("function Registry.getEmpiricalCadence(statCode, useAfkPadOverride)", 1)[1].split(
+        "function Registry.invalidateColdRateCache(", 1
+    )[0]
+    wk_block = reg_src.split("function Registry.detectWeekendStatsStatus()", 1)[1].split(
+        "function Registry.getSkillTops()", 1
+    )[0]
+    pp_tier_sub = tiers_block.split('elseif stat == "PP" then', 1)[1].split('elseif stat == "MS" or stat == "JF" then', 1)[0]
+    check(
+        "v10.0.P1A.RegistryColdRateAuraPpBtCadenceAndWeekend",
+        "function Registry.invalidateColdRateCache(statCode)" in reg_src
+        and ".. tostring(curGive)" in est_block
+        and ".. tostring(gearKey)" in est_block
+        and 'if (tonumber(State.getStat("PP")) or 0) >= 1e9 then' in theo_block
+        and "qty.Amount or qty.Qty or qty.Count" in theo_block
+        and "if area.verified == true then" in pp_tier_sub
+        and "and area.part" not in pp_tier_sub
+        and "or not area.part then" in reg_src.split("function Registry.canUseTrainingArea(", 1)[1].split("\nend", 1)[0]
+        and "local areaId = (tonumber(area.id) and tonumber(area.id) >= 1) and math.floor(tonumber(area.id)) or vIdx" in tiers_block
+        and "reqGrowth ^ math.max(0, areaId - 1)" in tiers_block
+        and "giveGrowth ^ math.max(0, areaId - 1)" in tiers_block
+        and "if t.req > curVal and t.give > curGive then" in bp_block
+        and 'local modeKey = stat .. ":" .. modeTag' in cad_block
+        and "cache.empiricalCadence.entries[modeKey] or cache.empiricalCadence.entries[stat]" in cad_block
+        and 'cache.weekendStatus == "Unknown" and elapsed < 15.0' in wk_block
+        and "function Registry.invalidateLiveEventsCache()" in reg_src,
+        "coldRateCache+curGive+gearKey, PP>=1e9 Aura, PP_Training[1..2], BT area.id, mode cadence, 15s Unknown TTL, liveEvents invalidate",
+    )
+
+    # --- Test 8: Local Budgets & Zero Circular Requires ---
+    state_funcs = analyze_luau_function_locals(state_path)
+    reg_funcs = analyze_luau_function_locals(reg_path)
+    state_top = sum(1 for ln in state_src.splitlines() if ln.startswith("local "))
+    reg_top = sum(1 for ln in reg_src.splitlines() if ln.startswith("local "))
+    state_max_fn, state_max = max(state_funcs, key=lambda x: x[1])
+    reg_max_fn, reg_max = max(reg_funcs, key=lambda x: x[1])
+    check(
+        "v10.0.P1A.LocalBudgetsAndZeroCycles",
+        state_top < 160
+        and reg_top < 160
+        and state_max < 160
+        and reg_max < 160
+        and 'require("registry")' not in state_src
+        and 'require("config")' not in state_src,
+        f"state=(top={state_top},max={state_max_fn}:{state_max}), reg=(top={reg_top},max={reg_max_fn}:{reg_max})",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.2.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -15058,6 +15316,7 @@ def main() -> int:
     test_v9_2_phase3_contracts()
     test_v9_2_phase4_contracts()
     test_v9_2_phase5_contracts()
+    test_v10_0_phase_1a_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

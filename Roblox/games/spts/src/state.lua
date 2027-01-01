@@ -136,7 +136,7 @@ local steadyTokenEvents = {}
 local lastSteadyTokenVal = nil
 local steadyTokenWindowStartAt = 0
 local STEADY_TOKEN_WINDOW_SEC = 300
-local STEADY_TOKEN_BURST_CAP = 25000
+local STEADY_TOKEN_BURST_CAP = 12000
 local timeCoinState = {
     coins = 0,
     perCoin = 3600,
@@ -161,8 +161,11 @@ local function createV138State()
         },
         tokenGift = {
             pendingAmount = 0,
+            kind = nil,
+            breakdown = nil,
             claimed = false,
             lastOfferAt = 0,
+            lastClaimedAt = 0,
         },
         guardian = {
             unlocked = false,
@@ -174,6 +177,12 @@ local function createV138State()
             mission2Goal = 300,
             powerSenseUnlocked = false,
             activeLinks = {},
+            lastHitAt = 0,
+            lastHitPlayer = nil,
+            lastShatterAt = 0,
+            lastShatterGuardian = nil,
+            lastShatterGuarded = nil,
+            onShatter = nil,
         },
         powerSense = {
             active = false,
@@ -323,13 +332,22 @@ function State.formatNumber(n)
         if absNum == math.floor(absNum) then
             return tostring(math.floor(num))
         end
-        return string.format("%.1f", num)
+        if math.floor(absNum * 10 + 0.5) < 10000 then
+            return string.format("%.1f", num)
+        end
     end
-    local tier = math.floor(math.log10(absNum) / 3)
+    local tier = math.max(1, math.floor(math.log10(math.max(absNum, 1000)) / 3))
     if tier >= #SUFFIXES then
         return string.format("%.2e", num)
     end
     local scaled = num / (10 ^ (tier * 3))
+    if math.abs(scaled) >= 100 and math.floor(math.abs(scaled) * 10 + 0.5) >= 10000 then
+        tier = tier + 1
+        if tier >= #SUFFIXES then
+            return string.format("%.2e", num)
+        end
+        scaled = num / (10 ^ (tier * 3))
+    end
     local suf = SUFFIXES[tier + 1] or ""
     if math.abs(scaled) >= 100 then
         return string.format("%.1f%s", scaled, suf)
@@ -398,14 +416,19 @@ function State.parseShorthand(str, opts)
     if numPart and sufPart then
         local base = tonumber(numPart)
         if base then
+            local lowSuf = string.lower(sufPart)
+            local stdPow = SUFFIX_POW[lowSuf]
+            local isAllLower = string.match(sufPart, "^[a-z]+$") ~= nil
+            local letterActive = isLetterModeActive(opts)
             local pow = nil
-            if isLetterModeActive(opts) and string.match(sufPart, "^[a-z]+$") then
+            if (not letterActive) or (#sufPart > 1 and stdPow ~= nil) then
+                pow = stdPow
+            elseif isAllLower then
                 pow = decodeLetterPow(sufPart)
+            else
+                pow = stdPow
             end
-            if not pow then
-                pow = SUFFIX_POW[string.lower(sufPart)]
-            end
-            if not pow and string.match(sufPart, "^[a-z]+$") then
+            if not pow and isAllLower and (letterActive or (#sufPart > 1 and stdPow == nil)) then
                 pow = decodeLetterPow(sufPart)
             end
             if pow then
@@ -628,24 +651,29 @@ local function refreshTotalPowerLeaderboard(now)
     if powerIntelCache.lbRefreshedAt > 0 and (curNow - powerIntelCache.lbRefreshedAt) < powerIntelCache.lbIntervalSec then
         return
     end
-    powerIntelCache.lbRefreshedAt = curNow
     local tpMap, tpCount = {}, 0
     local fsMap, fsCount = {}, 0
     local btMap, btCount = {}, 0
     local ppMap, ppCount = {}, 0
+    local foundLbFolder = false
     pcall(function()
         local ws = game:GetService("Workspace")
         local lbFolder = ws and ws:FindFirstChild("Leaderboards")
         if not lbFolder then
             return
         end
+        foundLbFolder = true
+        powerIntelCache.lbRefreshedAt = curNow
 
-        local function parseScoreLabel(lbl)
+        local function parseScoreLabel(lbl, numRawOnly)
             local okRaw, numRaw = pcall(function()
                 return lbl:GetAttribute("NumRaw")
             end)
             if okRaw and type(numRaw) == "number" and numRaw > 0 and numRaw == numRaw and numRaw ~= math.huge then
                 return numRaw
+            end
+            if numRawOnly == true then
+                return nil
             end
             local txt = tostring(lbl.Text or "")
             if #txt > 0 then
@@ -657,32 +685,35 @@ local function refreshTotalPowerLeaderboard(now)
             return nil
         end
 
-        local function parseBoardPart(exactNames, kwA, kwB)
-            local outMap = {}
-            local outCount = 0
-            local part = nil
-            for _, ename in ipairs(exactNames) do
-                part = lbFolder:FindFirstChild(ename)
-                if part then
-                    break
+        local function isPaginationControl(desc, stopRoot)
+            local cur = desc
+            while cur and cur ~= stopRoot do
+                local cn = tostring(cur.Name or "")
+                if cn == "PageBar" or cn == "DeepPage" or cn == "Prev_Btn" or cn == "Next_Btn" or cn == "Places_Txt" or string.sub(cn, 1, 8) == "FreeTab_" then
+                    return true
                 end
+                cur = cur.Parent
             end
-            if not part then
-                for _, child in ipairs(lbFolder:GetChildren()) do
-                    local n = string.lower(tostring(child.Name or ""))
-                    local isExcluded = string.find(n, "truegrinder", 1, true)
-                        or string.find(n, "puregrind", 1, true)
-                        or string.find(n, "f2p", 1, true)
-                    if not isExcluded and ((kwA and string.find(n, kwA, 1, true)) or (kwB and string.find(n, kwB, 1, true))) then
-                        part = child
-                        break
-                    end
-                end
-            end
-            if not part then
-                return outMap, 0
-            end
+            return false
+        end
 
+        local function isPaginationText(rawTxt)
+            local s = string.lower(string.match(tostring(rawTxt or ""), "^%s*(.-)%s*$") or "")
+            if #s == 0 or s == "<" or s == ">" or s == "loading..." then
+                return true
+            end
+            if string.match(s, "^page%s*%d+") ~= nil
+                or string.match(s, "^places%s*%d+%s*%-%s*%d+") ~= nil
+                or string.match(s, "^%d+%s*%-%s*%d+$") ~= nil
+                or string.match(s, "^no%s+more%s+places") ~= nil
+                or string.match(s, "^these%s+places") ~= nil
+            then
+                return true
+            end
+            return false
+        end
+
+        local function parseContainerInto(root, stopRoot, outMap, outCount, numRawOnly)
             local indexedNames = {}
             local indexedPowers = {}
             local rowNames = {}
@@ -693,47 +724,18 @@ local function refreshTotalPowerLeaderboard(now)
                     return
                 end
                 local cleanName = normalizeLeaderboardName(rawName)
-                if #cleanName > 0 and outMap[cleanName] == nil then
-                    outMap[cleanName] = pVal
-                    outCount = outCount + 1
-                end
-            end
-
-            local function isPaginationControl(desc)
-                local cur = desc
-                while cur and cur ~= part do
-                    local cn = tostring(cur.Name or "")
-                    if cn == "PageBar" or cn == "DeepPage" or cn == "Prev_Btn" or cn == "Next_Btn" or cn == "Places_Txt" or string.sub(cn, 1, 8) == "FreeTab_" then
-                        return true
+                if #cleanName > 0 then
+                    if outMap[cleanName] == nil then
+                        outMap[cleanName] = pVal
+                        outCount = outCount + 1
+                    elseif pVal > outMap[cleanName] then
+                        outMap[cleanName] = pVal
                     end
-                    cur = cur.Parent
                 end
-                return false
             end
 
-            local function isPaginationText(rawTxt)
-                local s = string.lower(string.match(tostring(rawTxt or ""), "^%s*(.-)%s*$") or "")
-                if #s == 0 or s == "<" or s == ">" or s == "loading..." then
-                    return true
-                end
-                if string.match(s, "^page%s*%d+") ~= nil
-                    or string.match(s, "^places%s*%d+%s*%-%s*%d+") ~= nil
-                    or string.match(s, "^%d+%s*%-%s*%d+$") ~= nil
-                    or string.match(s, "^no%s+more%s+places") ~= nil
-                    or string.match(s, "^these%s+places") ~= nil
-                then
-                    return true
-                end
-                return false
-            end
-
-            local deepPage = part:FindFirstChild("DeepPage", true)
-            local isPagedAway = (deepPage ~= nil and deepPage:IsA("GuiObject") and deepPage.Visible == true)
-
-            local sf = part:FindFirstChild("ScrollingFrame", true)
-            local root = sf or part
             for _, desc in ipairs(root:GetDescendants()) do
-                if desc:IsA("TextLabel") and (not isPaginationControl(desc)) then
+                if desc:IsA("TextLabel") and (not isPaginationControl(desc, stopRoot)) then
                     local nm = string.lower(tostring(desc.Name or ""))
                     local txt = tostring(desc.Text or "")
                     if not isPaginationText(txt) then
@@ -744,7 +746,7 @@ local function refreshTotalPowerLeaderboard(now)
                                 indexedNames[nameIdx] = txt
                             end
                         elseif scoreIdx then
-                            local pVal = parseScoreLabel(desc)
+                            local pVal = parseScoreLabel(desc, numRawOnly)
                             if pVal then
                                 indexedPowers[scoreIdx] = pVal
                             end
@@ -753,11 +755,11 @@ local function refreshTotalPowerLeaderboard(now)
                             if string.find(nm, "name", 1, true) or string.find(nm, "player", 1, true) or string.find(nm, "user", 1, true) then
                                 rowNames[parentKey] = txt
                             elseif string.find(nm, "power", 1, true) or string.find(nm, "stat", 1, true) or string.find(nm, "value", 1, true) or string.find(nm, "score", 1, true) then
-                                local pVal = parseScoreLabel(desc)
+                                local pVal = parseScoreLabel(desc, numRawOnly)
                                 if pVal then
                                     rowPowers[parentKey] = pVal
                                 end
-                            else
+                            elseif numRawOnly ~= true then
                                 local rawName, rawScore = string.match(txt, "^%s*#?%d*[%.%)]?%s*([^%-:]+)%s*[%-%:]%s*(.+)%s*$")
                                 if rawName and rawScore then
                                     local pVal = State.parseShorthand(rawScore)
@@ -783,6 +785,41 @@ local function refreshTotalPowerLeaderboard(now)
                     storeEntry(rawName, pVal)
                 end
             end
+            return outMap, outCount
+        end
+
+        local function parseBoardPart(exactNames, kwA, kwB)
+            local outMap = {}
+            local outCount = 0
+            local part = nil
+            for _, ename in ipairs(exactNames) do
+                part = lbFolder:FindFirstChild(ename)
+                if part then
+                    break
+                end
+            end
+            if not part then
+                for _, child in ipairs(lbFolder:GetChildren()) do
+                    local n = string.lower(tostring(child.Name or ""))
+                    local isExcluded = string.find(n, "truegrinder", 1, true)
+                        or string.find(n, "puregrind", 1, true)
+                        or string.find(n, "time", 1, true)
+                    if not isExcluded and ((kwA and string.find(n, kwA, 1, true)) or (kwB and string.find(n, kwB, 1, true))) then
+                        part = child
+                        break
+                    end
+                end
+            end
+            if not part then
+                return outMap, 0, false
+            end
+
+            local deepPage = part:FindFirstChild("DeepPage", true)
+            local isPagedAway = (deepPage ~= nil and deepPage:IsA("GuiObject") and deepPage.Visible == true)
+
+            local sf = part:FindFirstChild("ScrollingFrame", true)
+            local root = sf or part
+            outMap, outCount = parseContainerInto(root, part, outMap, outCount, false)
             return outMap, outCount, isPagedAway
         end
 
@@ -791,8 +828,46 @@ local function refreshTotalPowerLeaderboard(now)
         fsMap, fsCount, fsPaged = parseBoardPart({ "FistStrengthLeaderBoardPart", "FistStrengthLeaderboardPart", "FistStrength" }, "fiststrength", "fist_strength")
         btMap, btCount, btPaged = parseBoardPart({ "BodyToughnessLeaderBoardPart", "BodyToughnessLeaderboardPart", "BodyToughness" }, "bodytoughness", "body_toughness")
         ppMap, ppCount, ppPaged = parseBoardPart({ "PsychicPowerLeaderBoardPart", "PsychicPowerLeaderboardPart", "PsychicPower" }, "psychicpower", "psychic_power")
+
+        local f2pPart = lbFolder:FindFirstChild("FreeToPlayLeaderBoardPart") or lbFolder:FindFirstChild("FreeToPlayLeaderboardPart")
+        if not f2pPart then
+            for _, child in ipairs(lbFolder:GetChildren()) do
+                local n = string.lower(tostring(child.Name or ""))
+                if string.find(n, "freetoplay", 1, true) or string.find(n, "f2p", 1, true) then
+                    f2pPart = child
+                    break
+                end
+            end
+        end
+        if f2pPart then
+            local surfaceGui = f2pPart:FindFirstChildWhichIsA("SurfaceGui") or f2pPart:FindFirstChild("SurfaceGui") or f2pPart
+            local f2pFrames = {
+                { name = "ScrollingFrame", key = "tp" },
+                { name = "ScrollingFrame_FS", key = "fs" },
+                { name = "ScrollingFrame_BT", key = "bt" },
+                { name = "ScrollingFrame_PP", key = "pp" },
+            }
+            for _, fInfo in ipairs(f2pFrames) do
+                local frame = surfaceGui:FindFirstChild(fInfo.name, true)
+                if frame then
+                    if fInfo.key == "tp" then
+                        tpMap, tpCount = parseContainerInto(frame, f2pPart, tpMap, tpCount, true)
+                    elseif fInfo.key == "fs" then
+                        fsMap, fsCount = parseContainerInto(frame, f2pPart, fsMap, fsCount, true)
+                    elseif fInfo.key == "bt" then
+                        btMap, btCount = parseContainerInto(frame, f2pPart, btMap, btCount, true)
+                    elseif fInfo.key == "pp" then
+                        ppMap, ppCount = parseContainerInto(frame, f2pPart, ppMap, ppCount, true)
+                    end
+                end
+            end
+        end
+
         powerIntelCache.lastPaged = { tp = tpPaged == true, fs = fsPaged == true, bt = btPaged == true, pp = ppPaged == true }
     end)
+    if not foundLbFolder then
+        return
+    end
     local prevCounts = type(powerIntelCache.boardCounts) == "table" and powerIntelCache.boardCounts or { tp = 0, fs = 0, bt = 0, pp = 0 }
     local paged = type(powerIntelCache.lastPaged) == "table" and powerIntelCache.lastPaged or {}
     local finalTpCount = powerIntelCache.lbCount or 0
@@ -886,13 +961,17 @@ function State.getPlayerLeaderboardTag(plr)
     elseif place <= 500 then
         tierColor = "#FFA53C"
     end
+    local resolvedBoard = board or "TP"
+    local isTimeBoard = (resolvedBoard == "PG" or resolvedBoard == "GT")
     local labelBoard = (board and #board > 0) and (board .. " ") or ""
     return {
-        board = board or "TP",
+        board = resolvedBoard,
         place = place,
         text = "[" .. labelBoard .. tostring(place) .. ord .. "]",
         tierColor = tierColor,
         tagVisible = (okVis and tagVis == true) or false,
+        isTimeBoard = isTimeBoard,
+        isPowerBoard = not isTimeBoard,
     }
 end
 
@@ -1019,6 +1098,10 @@ function State.estimatePlayerBTFromMaxHp(plrOrChar, realMaxHp)
 
     if hasExactBonus and sumHpBonusPct > 0 then
         hpPerBt = 10.0 * (1.0 + (sumHpBonusPct / 100.0))
+    elseif maxHp >= 1e29 then
+        hpPerBt = 100.0
+    elseif maxHp >= 1e25 then
+        hpPerBt = 85.0
     elseif maxHp >= 1e21 then
         hpPerBt = 73.0
     elseif maxHp >= 1e18 then
@@ -1731,6 +1814,22 @@ function State.getPendingTokenGift()
     return tonumber(v138State.tokenGift.pendingAmount) or 0
 end
 
+function State.getPendingTokenGiftInfo()
+    local tg = v138State.tokenGift
+    return {
+        amount = tonumber(tg.pendingAmount) or 0,
+        kind = tg.kind,
+        breakdown = tg.breakdown,
+        claimed = tg.claimed == true,
+        lastOfferAt = tonumber(tg.lastOfferAt) or 0,
+        lastClaimedAt = tonumber(tg.lastClaimedAt) or 0,
+    }
+end
+
+function State.setGuardianShatterHandler(fn)
+    v138State.guardian.onShatter = (type(fn) == "function") and fn or nil
+end
+
 function State.getGuardianInfo()
     local g = v138State.guardian
     local now = os.clock()
@@ -1865,21 +1964,74 @@ function State.getPowerSenseAlpha(plr)
     return nil
 end
 
-function State.getMultiplier(statCode)
-    local key = tostring(statCode) .. "Multiplier"
-    for _, src in ipairs({ State.getClientData(), mirroredData }) do
-        if type(src) == "table" then
-            local inv = type(src.Inventory) == "table" and src.Inventory or nil
-            if inv and inv[key] ~= nil then
-                return tonumber(inv[key]) or 1
+function State.getMultiplierBreakdown(statCode)
+    local stat = tostring(statCode or "")
+    local multKey = stat .. "Multiplier"
+    local paidKey = stat .. "MultiPaid"
+    local priceKey = "Next_" .. stat .. "Multiplier_Price"
+    local nextKey = "Next_" .. stat .. "Multiplier_Multi"
+    local rawBase, rawPaid, rawPrice, rawNext = nil, nil, nil, nil
+    for _, cand in ipairs({ State.getClientData(), mirroredData }) do
+        if type(cand) == "table" then
+            local inv = type(cand.Inventory) == "table" and cand.Inventory or nil
+            if rawBase == nil then
+                rawBase = (inv and inv[multKey] ~= nil) and inv[multKey] or cand[multKey]
             end
-            if src[key] ~= nil then
-                return tonumber(src[key]) or 1
+            if rawPaid == nil then
+                rawPaid = (inv and inv[paidKey] ~= nil) and inv[paidKey] or cand[paidKey]
+            end
+            if rawPrice == nil and cand[priceKey] ~= nil then
+                rawPrice = cand[priceKey]
+            end
+            if rawNext == nil and cand[nextKey] ~= nil then
+                rawNext = cand[nextKey]
             end
         end
     end
+    local base = tonumber(rawBase) or 1
+    local paid = math.max(0, tonumber(rawPaid) or 0)
+    local fullPrice = tonumber(rawPrice) or 0
+    local nextMulti = tonumber(rawNext) or 0
+    local paidRatio = 0
+    local effectiveMulti = base
+    local remainingPrice = (fullPrice > 0 and fullPrice < math.huge) and fullPrice or 0
+    if paid > 0 and fullPrice > 0 and fullPrice < math.huge and nextMulti > base then
+        paidRatio = math.clamp(paid / fullPrice, 0, 1)
+        effectiveMulti = base + (nextMulti - base) * paidRatio
+        remainingPrice = math.max(0, fullPrice - paid)
+    end
+    return {
+        base = base,
+        nextMulti = nextMulti,
+        fullPrice = fullPrice,
+        paid = paid,
+        remainingPrice = remainingPrice,
+        effectiveMulti = effectiveMulti,
+        paidRatio = paidRatio,
+        isPartial = (paid > 0 and remainingPrice > 0 and nextMulti > base),
+        isMaxed = (fullPrice <= 0 or fullPrice >= math.huge or nextMulti <= base),
+    }
+end
+
+function State.getMultiplier(statCode)
+    local stat = tostring(statCode or "")
+    local key = stat .. "Multiplier"
+    local hasKey = false
+    for _, src in ipairs({ State.getClientData(), mirroredData }) do
+        if type(src) == "table" then
+            local inv = type(src.Inventory) == "table" and src.Inventory or nil
+            if (inv and inv[key] ~= nil) or src[key] ~= nil then
+                hasKey = true
+                break
+            end
+        end
+    end
+    if hasKey then
+        local bd = State.getMultiplierBreakdown(stat)
+        return bd.effectiveMulti
+    end
     local fb = readGuiFallback()
-    local fbVal = fb["Multi_" .. tostring(statCode)]
+    local fbVal = fb["Multi_" .. stat]
     return tonumber(fbVal) or 1
 end
 
@@ -2435,12 +2587,14 @@ end
 
 function State.getSteadyTokenBurstCap()
     local rankTokMin = tonumber(State.getRankTokenPerMin()) or 0
-    return math.max(STEADY_TOKEN_BURST_CAP, math.floor(rankTokMin * 12))
+    return math.max(STEADY_TOKEN_BURST_CAP, math.floor(rankTokMin * 2.5))
 end
 
 function State.getSteadyTokenRatePerSec()
+    local rankTokMin = tonumber(State.getRankTokenPerMin()) or 0
+    local rankBaseline = math.max(0, rankTokMin / 60)
     if #steadyTokenEvents == 0 or steadyTokenWindowStartAt <= 0 then
-        return 0
+        return rankBaseline
     end
     local now = os.clock()
     local tokCutoff = now - STEADY_TOKEN_WINDOW_SEC
@@ -2448,29 +2602,46 @@ function State.getSteadyTokenRatePerSec()
         table.remove(steadyTokenEvents, 1)
     end
     if #steadyTokenEvents == 0 then
-        return 0
+        return rankBaseline
     end
+    local windowSpan = now - steadyTokenWindowStartAt
+    if windowSpan < 60 then
+        return rankBaseline
+    end
+    local burstCap = State.getSteadyTokenBurstCap()
     local sum = 0
     for _, ev in ipairs(steadyTokenEvents) do
-        sum = sum + (tonumber(ev.d) or 0)
+        local d = tonumber(ev.d) or 0
+        if d > 0 and d <= burstCap then
+            sum = sum + d
+        end
     end
-    local span = math.min(STEADY_TOKEN_WINDOW_SEC, math.max(1, now - steadyTokenWindowStartAt))
-    local rate = sum / span
-    if rate ~= rate or rate == math.huge or rate < 0 then
-        return 0
+    local span = math.min(STEADY_TOKEN_WINDOW_SEC, math.max(60, windowSpan))
+    local steadyRate = sum / span
+    if steadyRate ~= steadyRate or steadyRate == math.huge or steadyRate <= 0 then
+        return rankBaseline
     end
-    return rate
+    return steadyRate
 end
 
 function State.getTimeCoinInfo()
     local perCoin = math.max(1, tonumber(timeCoinState.perCoin) or 3600)
     local coins = math.max(0, tonumber(timeCoinState.coins) or 0)
+    local seconds = math.max(0, tonumber(timeCoinState.seconds) or 0)
     local coinsPerHour = math.max(1, math.floor(3600 / perCoin + 0.5))
     local nextCoinMin = 0
     if timeCoinState.loaded == true then
         local elapsed = math.max(0, os.clock() - (timeCoinState.updatedAt or os.clock()))
-        local remSec = perCoin - (tonumber(timeCoinState.seconds) or 0) - elapsed
-        nextCoinMin = math.clamp(math.ceil(remSec / 60), 1, 60)
+        local remSec = perCoin - seconds
+        if elapsed > 0 and perCoin > 0 then
+            local totalSec = seconds + elapsed
+            local extraCoins = math.floor(totalSec / perCoin)
+            if extraCoins > 0 then
+                coins = coins + extraCoins
+            end
+            remSec = perCoin - (totalSec % perCoin)
+        end
+        nextCoinMin = math.clamp(math.ceil(remSec / 60), 1, math.max(60, math.ceil(perCoin / 60)))
     end
     local passesCopy = {}
     local nextAffordablePass = nil
@@ -2863,11 +3034,16 @@ local function onMirroredClientEvent(...)
         local amount = tonumber(args[3]) or 0
         if action == "Offer" and amount > 0 then
             v138State.tokenGift.pendingAmount = amount
+            v138State.tokenGift.kind = (type(args[4]) == "string" and #args[4] > 0) and args[4] or nil
+            v138State.tokenGift.breakdown = type(args[5]) == "table" and args[5] or nil
             v138State.tokenGift.claimed = false
             v138State.tokenGift.lastOfferAt = os.clock()
         elseif action == "Claimed" then
             v138State.tokenGift.pendingAmount = 0
             v138State.tokenGift.claimed = true
+            v138State.tokenGift.lastClaimedAt = os.clock()
+            v138State.tokenGift.kind = nil
+            v138State.tokenGift.breakdown = nil
         end
     elseif ev == "GuardianState_Handler" then
         local g = v138State.guardian
@@ -2882,7 +3058,7 @@ local function onMirroredClientEvent(...)
             g.mission2Goal = math.max(1, tonumber(m2.Goal) or 300)
             g.powerSenseUnlocked = m2.Has == true
         end
-    elseif ev == "GuardianLink" or ev == "GuardianHit" then
+    elseif ev == "GuardianLink" then
         local function resolvePlayerRef(ref)
             if typeof(ref) == "Instance" and ref:IsA("Player") then
                 return ref
@@ -2911,10 +3087,48 @@ local function onMirroredClientEvent(...)
             if guardPlr and protectedPlr and guardPlr ~= protectedPlr then
                 links[protectedPlr.UserId] = {
                     guardian = guardPlr,
+                    guarded = protectedPlr,
                     seenAt = os.clock(),
                 }
             elseif protectedPlr then
                 links[protectedPlr.UserId] = nil
+            end
+        end
+    elseif ev == "GuardianHit" then
+        local function resolvePlayerRef(ref)
+            if typeof(ref) == "Instance" and ref:IsA("Player") then
+                return ref
+            elseif type(ref) == "number" then
+                local okP, plrObj = pcall(Players.GetPlayerByUserId, Players, ref)
+                return okP and plrObj or nil
+            elseif type(ref) == "string" and #ref > 0 then
+                return Players:FindFirstChild(ref)
+            end
+            return nil
+        end
+        local g = v138State.guardian
+        if args[3] == nil then
+            g.lastHitAt = os.clock()
+            g.lastHitPlayer = resolvePlayerRef(args[2])
+        else
+            local links = g.activeLinks
+            local guardPlr = resolvePlayerRef(args[2])
+            local protectedPlr = resolvePlayerRef(args[3])
+            if protectedPlr and protectedPlr.UserId ~= nil then
+                links[protectedPlr.UserId] = nil
+            end
+            if guardPlr and protectedPlr then
+                for uid, entry in pairs(links) do
+                    if entry and entry.guardian == guardPlr and (entry.guarded == protectedPlr or uid == protectedPlr.UserId) then
+                        links[uid] = nil
+                    end
+                end
+            end
+            g.lastShatterAt = os.clock()
+            g.lastShatterGuardian = guardPlr
+            g.lastShatterGuarded = protectedPlr
+            if type(g.onShatter) == "function" then
+                pcall(g.onShatter, guardPlr, protectedPlr)
             end
         end
     elseif ev == "PowerSense_Handler" then
@@ -3369,6 +3583,30 @@ function State.destroy()
         lastRawCframeAt = 0,
     }
     v138State = createV138State()
+    cachedRankInfo = nil
+    lastGuiFallbackAt = 0
+    cachedGuiStats = {}
+    timeCoinState = {
+        coins = 0,
+        perCoin = 3600,
+        seconds = 0,
+        updatedAt = 0,
+        loaded = false,
+        passes = {},
+        rows = {},
+        sells = {},
+        offers = {},
+        lastOfferAt = 0,
+    }
+    deltaKeyState = {
+        loaded = false,
+        lastReloadAt = 0,
+        renewedAt = 0,
+        expiresAt = 0,
+        durationSec = DELTA_KEY_DEFAULT_DURATION_SEC,
+        source = "untracked",
+        updatedAt = 0,
+    }
     State.resetRollingSamples()
 end
 
