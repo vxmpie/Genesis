@@ -53,9 +53,29 @@ function BrainService.evaluateDominoSnipe(opts)
     local weeklyTargets = type(o.weeklyTargets) == "table" and o.weeklyTargets or {}
     local superDominoEnabled = (Config.get("brain_super_domino_enabled") ~= false) or (o.bypassConfig == true)
     local now = os.clock()
+    local x2Active = (type(Registry.detectWeekendStatsStatus) == "function"
+        and Registry.detectWeekendStatsStatus() == "Active (x2)") and "1" or "0"
+    local cData = (type(State.getClientData) == "function") and State.getClientData() or nil
+    local mainQuestNo = (type(cData) == "table" and tonumber(cData.MainQuestNo)) or 0
+    local completedQuestCount = 0
+    for _, list in ipairs({ dailyTargets, weeklyTargets }) do
+        if type(list) == "table" then
+            for _, q in ipairs(list) do
+                if type(q) == "table" and q.met == true then
+                    completedQuestCount = completedQuestCount + 1
+                end
+            end
+        end
+    end
     local cacheKey = statLogBucket("FS")
         .. "|" .. statLogBucket("BT")
         .. "|" .. statLogBucket("PP")
+        .. "|" .. tostring(math.floor(tonumber(State.getMultiplier("FS")) or 0))
+        .. ":" .. tostring(math.floor(tonumber(State.getMultiplier("BT")) or 0))
+        .. ":" .. tostring(math.floor(tonumber(State.getMultiplier("PP")) or 0))
+        .. "|" .. x2Active
+        .. "|" .. tostring(mainQuestNo)
+        .. "|" .. tostring(completedQuestCount)
         .. "|" .. (o.hasDumbbellMobSync == true and "1" or "0")
         .. "|" .. (o.concurrentMsJf == true and "1" or "0")
         .. "|" .. tostring(#dailyTargets) .. ":" .. tostring(#weeklyTargets)
@@ -78,7 +98,7 @@ function BrainService.evaluateDominoSnipe(opts)
     local best = nil
     for _, stat in ipairs({ "FS", "BT", "PP" }) do
         local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
-        if okBp and type(bp) == "table" and bp.unlocked ~= false then
+        if okBp and type(bp) == "table" then
             local req = tonumber(bp.req) or 0
             local cur = tonumber(bp.current) or (tonumber(State.getStat(stat)) or 0)
             local jm = tonumber(bp.jumpMult) or 1
@@ -137,11 +157,12 @@ function BrainService.evaluateDominoSnipe(opts)
                             if type(list) == "table" then
                                 for _, q in ipairs(list) do
                                     if type(q) == "table"
-                                        and q.kind == "stat"
                                         and q.met ~= true
                                         and q.eligible == true
-                                        and q.statCode ~= nil
-                                        and q.statCode ~= stat
+                                        and (
+                                            (q.kind == "stat" and q.statCode ~= nil and q.statCode ~= stat)
+                                            or q.kind == "extra"
+                                        )
                                     then
                                         local qEta = tonumber(q.etaSec)
                                         if isFinitePositive(qEta) and qEta < minOtherQuestEtaSec then
@@ -157,6 +178,7 @@ function BrainService.evaluateDominoSnipe(opts)
                     local dominoSavedSec = 0
                     local overlapCount = 0
                     local overlapTokens = 0
+                    local etaFilterEnabled = (Config.get("q_periodic_eta_filter") == true)
 
                     for _, list in ipairs({ dailyTargets, weeklyTargets }) do
                         if type(list) == "table" then
@@ -169,17 +191,39 @@ function BrainService.evaluateDominoSnipe(opts)
                                 then
                                     local rem = tonumber(q.remaining) or 0
                                     local rSec = tonumber(q.resetSec) or math.huge
-                                    if curRate > 0 then
-                                        local qBefore = rem / curRate
-                                        local qAfter = rem / (curRate * jm)
-                                        if (investSec + qAfter) <= (rSec * 0.92) then
+                                    local postRem = math.max(0, rem - needDelta)
+                                    local qAfter = 0
+                                    local etaAllowed = true
+                                    if postRem > 0 and curRate > 0 then
+                                        local qBefore = nil
+                                        if type(Registry.estimatePiecewiseEta) == "function" then
+                                            local okPw, pwSec = pcall(Registry.estimatePiecewiseEta, stat, cur + rem, curRate)
+                                            if okPw and isFinitePositive(pwSec) then
+                                                qBefore = math.min(pwSec, 30 * 24 * 3600)
+                                            end
+                                        end
+                                        if qBefore == nil then
+                                            qBefore = postRem / curRate
+                                        end
+                                        qAfter = postRem / (curRate * jm)
+                                        local maxEtaMin = tonumber(q.capMin)
+                                            or (tostring(q.questType or "") == "Weekly"
+                                                and (tonumber(Config.get("q_weekly_max_eta_min")) or 720)
+                                                or (tonumber(Config.get("q_daily_max_eta_min")) or 120))
+                                        if etaFilterEnabled and maxEtaMin > 0 and qAfter > (maxEtaMin * 60) then
+                                            etaAllowed = false
+                                        end
+                                        if etaAllowed and (investSec + qAfter) <= (rSec * 0.92) then
                                             dominoSavedSec = math.min(
-                                                48 * 3600,
-                                                dominoSavedSec + math.min(24 * 3600, math.max(0, qBefore - qAfter))
+                                                14 * 24 * 3600,
+                                                dominoSavedSec + math.min(7 * 24 * 3600, math.max(0, qBefore - qAfter))
                                             )
                                         end
                                     end
-                                    if rem <= (needDelta * 1.15) and investSec <= (rSec * 0.92) then
+                                    local overlapDeadlineOk = (postRem <= 0)
+                                        and (investSec <= (rSec * 0.92))
+                                        or ((investSec + qAfter) <= (rSec * 0.92))
+                                    if etaAllowed and rem <= (needDelta * 1.15) and overlapDeadlineOk then
                                         overlapCount = overlapCount + 1
                                         overlapTokens = overlapTokens + (tonumber(q.rewardTokens) or 0)
                                     end
@@ -199,10 +243,10 @@ function BrainService.evaluateDominoSnipe(opts)
                         synergyMult = synergyMult + math.min(0.40, overlapCount * 0.15)
                     end
 
-                    local isQuickCliff = (jm >= 2 and investSec <= 1200 and pct >= 75)
-                    local isMegaCliff = (jm >= 20 and investSec <= 14400 and pct >= 20)
-                    local isDominoWin = (jm >= 5 and investSec <= 10800 and dominoSavedSec >= (investSec * 1.25))
                     local courtesyBlocked = (minOtherQuestEtaSec <= 3600)
+                    local isQuickCliff = (jm >= 2 and investSec <= 1200 and pct >= 75)
+                    local isMegaCliff = (not courtesyBlocked) and (jm >= 20 and investSec <= 14400 and pct >= 20)
+                    local isDominoWin = (jm >= 5 and investSec <= 10800 and dominoSavedSec >= (investSec * 1.25))
                     local isSuperDomino = superDominoEnabled
                         and (not courtesyBlocked)
                         and (jm >= 50)
@@ -284,8 +328,61 @@ function BrainService.evaluateDominoSnipe(opts)
     return best
 end
 
+-- --- Live Snipe Rationale Formatter ---
+function BrainService.formatLiveSnipeRationale(activeInfo)
+    if type(activeInfo) ~= "table" then
+        return "Standby"
+    end
+    local stat = tostring(activeInfo.stat or "")
+    local label = tostring(activeInfo.label or (stat .. " Next Tier"))
+    local jm = tonumber(activeInfo.jumpMult) or 1
+    local targetReq = tonumber(activeInfo.targetReq) or 0
+    local curVal = (stat ~= "" and tonumber(State.getStat(stat))) or 0
+    local remStat = math.max(0, targetReq - curVal)
+    local liveInvestSec = tonumber(activeInfo.etaSec) or 0
+    if stat ~= "" and remStat > 0 then
+        local curRate = 0
+        if type(Registry.estimateStatRatePerSec) == "function" then
+            local rawRate = Registry.estimateStatRatePerSec(stat, { useColdEstimate = true })
+            curRate = tonumber(rawRate) or 0
+        end
+        if isFinitePositive(curRate) then
+            if type(Registry.estimatePiecewiseEta) == "function" then
+                local okPw, pw = pcall(Registry.estimatePiecewiseEta, stat, targetReq, curRate)
+                if okPw and type(pw) == "number" and pw == pw and pw >= 0 then
+                    liveInvestSec = pw
+                else
+                    liveInvestSec = remStat / curRate
+                end
+            else
+                liveInvestSec = remStat / curRate
+            end
+        end
+    elseif targetReq > 0 and remStat <= 0 then
+        liveInvestSec = 0
+    end
+    local prefix = (activeInfo.isSuperDomino == true) and "Super-Domino" or "Snipe"
+    local rationale = string.format(
+        "%s %s %s (x%s): %s left",
+        prefix,
+        stat,
+        label,
+        State.formatNumber(jm),
+        State.formatDuration(liveInvestSec)
+    )
+    local dominoSavedSec = tonumber(activeInfo.dominoSavedSec) or 0
+    if dominoSavedSec >= 300 then
+        rationale = rationale .. string.format(" saves %s", State.formatDuration(dominoSavedSec))
+    end
+    local overlapCount = tonumber(activeInfo.overlapCount) or 0
+    if overlapCount > 0 then
+        rationale = rationale .. string.format(" +%dQ overlap", overlapCount)
+    end
+    return rationale
+end
+
 -- --- Quest-Funded Token Loan Evaluator ---
-function BrainService.evaluateQuestLoanUpgrade(anchorStat, activePrice, candidates, tokens, reserve, tokenRatePerSec, weeklyTargets, getUpgradeInfoFn)
+function BrainService.evaluateQuestLoanUpgrade(anchorStat, activePrice, candidates, tokens, reserve, tokenRatePerSec, periodicTargets, getUpgradeInfoFn)
     if Config.get("brain_domino_enabled") == false then
         return nil
     end
@@ -295,46 +392,65 @@ function BrainService.evaluateQuestLoanUpgrade(anchorStat, activePrice, candidat
     if aPrice <= 0 or tok == nil or res == nil then
         return nil
     end
-    if type(candidates) ~= "table" or type(weeklyTargets) ~= "table" or type(getUpgradeInfoFn) ~= "function" then
+    if type(candidates) ~= "table" or type(periodicTargets) ~= "table" or type(getUpgradeInfoFn) ~= "function" then
         return nil
     end
     if aPrice <= (tok - res) then
         return nil
     end
 
-    local rate = math.max(0, tonumber(tokenRatePerSec) or 0)
     local best = nil
     local seen = {}
     for _, c in ipairs(candidates) do
         local code = (type(c) == "table") and tostring(c.code or "") or tostring(c or "")
         if code ~= anchorStat and (code == "FS" or code == "BT" or code == "PP") and not seen[code] then
             seen[code] = true
-            local okInfo, rawPrice, rawNextMulti = pcall(getUpgradeInfoFn, code)
-            local secPrice = (okInfo and tonumber(rawPrice)) or 0
-            local secNextMulti = (okInfo and tonumber(rawNextMulti)) or 0
+            local bd = (type(State.getMultiplierBreakdown) == "function")
+                and State.getMultiplierBreakdown(code)
+                or nil
+            local okInfo, rawPrice, rawNextMulti, infoBd = pcall(getUpgradeInfoFn, code)
+            if type(infoBd) == "table" then
+                bd = infoBd
+            end
+            local secPrice = (okInfo and tonumber(rawPrice))
+                or ((type(bd) == "table" and tonumber(bd.remainingPrice)) or 0)
+            local secNextMulti = (okInfo and tonumber(rawNextMulti))
+                or ((type(bd) == "table" and tonumber(bd.nextMulti)) or 0)
             if secPrice > 0 and (tok - secPrice) >= res and secPrice <= (aPrice * 0.35) then
-                local curMulti = tonumber(State.getMultiplier(code)) or 0
-                local factor = (curMulti > 0 and secNextMulti > curMulti) and (secNextMulti / curMulti) or 2
+                local effectiveMulti = (type(bd) == "table" and tonumber(bd.effectiveMulti))
+                    or (tonumber(State.getMultiplier(code)) or 0)
+                local factor = (effectiveMulti > 0 and secNextMulti > effectiveMulti)
+                    and (secNextMulti / math.max(1, effectiveMulti))
+                    or 2
                 if factor > 1.01 then
-                    for _, q in ipairs(weeklyTargets) do
+                    for _, q in ipairs(periodicTargets) do
+                        local isEligible = (type(q) == "table" and q.eligible == true)
+                        local isUnlockableInfeasible = (type(q) == "table"
+                            and q.eligible == false
+                            and (q.skipReason == "eta_cap" or q.skipReason == "reset_deadline"))
                         if type(q) == "table"
                             and q.kind == "stat"
                             and q.statCode == code
                             and q.met ~= true
-                            and q.eligible == true
+                            and (isEligible or isUnlockableInfeasible)
                         then
                             local rewardTokens = tonumber(q.rewardTokens) or 0
                             local qEtaSec = tonumber(q.etaSec) or math.huge
                             local resetSec = tonumber(q.resetSec) or math.huge
-                            if rewardTokens >= (secPrice * 1.5) and qEtaSec > 0 and qEtaSec <= 14400 then
+                            local capMin = tonumber(q.capMin)
+                                or (tostring(q.questType or "") == "Weekly"
+                                    and (tonumber(Config.get("q_weekly_max_eta_min")) or 720)
+                                    or (tonumber(Config.get("q_daily_max_eta_min")) or 120))
+                            local capSec = (capMin > 0) and (capMin * 60) or 14400
+                            if rewardTokens >= (secPrice * 1.5) and isFinitePositive(qEtaSec) then
                                 local qNewEtaSec = qEtaSec / factor
                                 local qSavedSec = qEtaSec - qNewEtaSec
-                                if qSavedSec >= 300
-                                    and qNewEtaSec <= (resetSec * 0.92)
-                                    and ((qSavedSec * rate) + rewardTokens) >= (secPrice * 1.4)
-                                then
+                                local feasibleAfterBoost = isUnlockableInfeasible
+                                    and (qNewEtaSec <= capSec and qNewEtaSec <= (resetSec * 0.92))
+                                    or (qEtaSec <= 14400 and qNewEtaSec <= (resetSec * 0.92))
+                                if qSavedSec >= 300 and feasibleAfterBoost then
                                     local score = (rewardTokens - secPrice) / math.max(qNewEtaSec / 60, 1)
-                                    local questKey = tostring(q.questKey or q.name or (code .. "_Weekly"))
+                                    local questKey = tostring(q.questKey or q.name or (code .. "_" .. tostring(q.questType or "Periodic")))
                                     if best == nil
                                         or score > best.score
                                         or (score == best.score and qSavedSec > best.savedSec)

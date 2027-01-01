@@ -2123,7 +2123,7 @@ def test_upgrade_whitelist_and_quest_concurrent_contracts() -> None:
     up_src = (SPTS_SRC / "services/upgrade_service.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services/quest_service.lua").read_text(encoding="utf-8")
     match_block = up_src.split('if buyMode == "Match Active Training" then', 1)[1].split("if buyMode ==", 1)[0]
-    upgrade_stat_block = up_src.split("function UpgradeService.upgradeStat(statCode)", 1)[1].split("function UpgradeService.upgradeAllAffordable()", 1)[0]
+    upgrade_stat_block = up_src.split("function UpgradeService.upgradeStat(statCode, opts)", 1)[1].split("function UpgradeService.upgradeAllAffordable()", 1)[0]
     find_target_block = quest_src.split("local function findPrioritizedTarget(", 1)[1].split("function QuestService.getActiveTrainingEta(", 1)[0]
 
     check(
@@ -4583,7 +4583,7 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and "requestedFullInvBoot" in gear_src
         and "isUpgrading" in up_src
         and "upgradeBackoffUntil" in up_src
-        and "(afterPrice ~= price) or (afterMulti ~= beforeMulti)" in up_src
+        and "if baseUp or paidUp or priceChanged or tokensDeducted then" in up_src
         and "neededTokens = nextPrice + reserve" in up_src
         and "if factor > 1 and tokensEtaSec ~= nil then" in up_src,
     )
@@ -12051,7 +12051,7 @@ def test_v9_0_phase3_contracts() -> None:
         "secPrice <= (aPrice * 0.35)" in loan_fn
         and "rewardTokens >= (secPrice * 1.5)" in loan_fn
         and "qSavedSec >= 300" in loan_fn
-        and "((qSavedSec * rate) + rewardTokens) >= (secPrice * 1.4)" in loan_fn
+        and "qNewEtaSec <= (resetSec * 0.92)" in loan_fn
         and 'decision = "QUEST_LOAN_BUY"' in loan_fn
         and "brain.evaluateQuestLoanUpgrade(" in cliff_fn
         and 'loan.decision == "QUEST_LOAN_BUY"' in cliff_fn
@@ -15173,6 +15173,199 @@ def test_v10_0_phase_1a_contracts() -> None:
     )
 
 
+def test_v10_0_phase_1b_contracts() -> None:
+    """v10.0 Phase 1B: v1.41 Continuous Compounding Partial-Pay & Brain Math Overhaul."""
+    up_path = SPTS_SRC / "services" / "upgrade_service.lua"
+    brain_path = SPTS_SRC / "services" / "brain_service.lua"
+    up_src = up_path.read_text(encoding="utf-8")
+    brain_src = brain_path.read_text(encoding="utf-8")
+
+    # --- Test 1: getUpgradeInfo & upgradeStat partial-pay confirmation ---
+    info_fn = up_src.split("function UpgradeService.getUpgradeInfo(statCode)", 1)[1].split(
+        "function UpgradeService.getButtonLabel(", 1
+    )[0]
+    up_stat_fn = up_src.split("function UpgradeService.upgradeStat(statCode, opts)", 1)[1].split(
+        "function UpgradeService.upgradeAllAffordable()", 1
+    )[0]
+
+    def sim_partial_confirm(before_base, after_base, before_paid, after_paid, before_price, after_price, before_tok, after_tok, rem_price):
+        base_up = after_base > before_base
+        paid_up = after_paid > before_paid
+        price_chg = after_price != before_price
+        tok_ded = (before_tok - after_tok) >= max(1.0, min(before_tok, rem_price) * 0.5)
+        return base_up or paid_up or price_chg or tok_ded
+
+    check(
+        "v10.0.P1B.PartialPayConfirmAndCacheInvalidate",
+        "State.getMultiplierBreakdown(statCode)" in info_fn
+        and "return bd.remainingPrice, bd.nextMulti, bd" in info_fn
+        and "local allowPartial = (opts.allowPartial == true)" in up_stat_fn
+        and "if bd.isMaxed" in info_fn
+        and "bd.isMaxed or (tonumber(bd.remainingPrice) or 0) <= 0" in up_stat_fn
+        and "local paidUp = type(afterBd) == \"table\" and (tonumber(afterBd.paid) or 0) > beforePaid" in up_stat_fn
+        and "Registry.invalidateColdRateCache" in up_stat_fn
+        and sim_partial_confirm(100, 100, 0, 50000, 1000000, 1000000, 50000, 0, 1000000) is True
+        and sim_partial_confirm(100, 100, 0, 0, 1000000, 1000000, 50000, 50000, 1000000) is False,
+        "getUpgradeInfo 3-return + afterPaid > beforePaid + coldRateCache invalidate",
+    )
+
+    # --- Test 2: stepAuto reserve == 0 safety guard, cliff hold, & pacing ---
+    step_fn = up_src.split("function UpgradeService.stepAuto()", 1)[1].split(
+        "function UpgradeService.destroy()", 1
+    )[0]
+    up_destroy_fn = up_src.split("function UpgradeService.destroy()", 1)[1]
+
+    def sim_partial_allowed(reserve: float, tokens: float, rem_price: float, min_tok: float, elapsed: float) -> bool:
+        if reserve > 0:
+            return False
+        return tokens >= max(min_tok, rem_price * 0.01) or (elapsed >= 120 and tokens >= 10000)
+
+    check(
+        "v10.0.P1B.ReserveBlocksPartialPayAndPacing",
+        'Config.get("up_partial_pay_enabled") ~= false and reserve <= 0' in step_fn
+        and "detourRemainingPrice <= (targetBd.remainingPrice * 0.25)" in step_fn
+        and "((detourRemainingPrice - tokens) / steadyRate) <= 1200" in step_fn
+        and 'Config.get("up_partial_min_tokens")' in step_fn
+        and "targetBd.remainingPrice * 0.01" in step_fn
+        and "(now - lastPartialPayAt) >= 120 and tokens >= 10000" in step_fn
+        and "{ allowPartial = true }" in step_fn
+        and "UpgradeService._lastPartialPayAt = 0" in up_destroy_fn
+        and sim_partial_allowed(10000, 500000, 1000000, 50000, 200) is False
+        and sim_partial_allowed(0, 60000, 1000000, 50000, 10) is True
+        and sim_partial_allowed(0, 12000, 1000000, 50000, 125) is True
+        and sim_partial_allowed(0, 12000, 1000000, 50000, 30) is False,
+        "reserve>0 blocks partial pay + detour hold + pacing verified",
+    )
+
+    # --- Test 3: Cliff Detour rejects unused stats, rank fallback, longTerm, ROI fields, upgradeAllAffordable ---
+    steady_fn = up_src.split("local function getSteadyTokenRatePerSecSafe()", 1)[1].split(
+        "local function estimateStatUpgradeSavedSec(", 1
+    )[0]
+    cliff_fn = up_src.split("function UpgradeService.evaluateMultiBuyCliff(", 1)[1].split(
+        "-- --- Inspection ---", 1
+    )[0]
+    allowed_fn = up_src.split("function UpgradeService.getAllowedStats()", 1)[1].split(
+        "function UpgradeService.getAutoStatusText()", 1
+    )[0]
+    roi_fn = up_src.split("function UpgradeService.getTokenRoiInfo(", 1)[1].split(
+        "-- --- Manual & Auto Execution ---", 1
+    )[0]
+    all_aff_fn = up_src.split("function UpgradeService.upgradeAllAffordable()", 1)[1].split(
+        "-- --- Time Coins Pass ---", 1
+    )[0]
+    rank_pos = steady_fn.find("State.getRankTokenPerMin")
+    sess_pos = steady_fn.find("State.getSessionRates")
+
+    check(
+        "v10.0.P1B.CliffUnusedStatGuardAndUpgradeFixes",
+        rank_pos != -1 and sess_pos != -1 and rank_pos < sess_pos
+        and "(upgradeBackoffUntil[code] or 0) <= now" in cliff_fn
+        and "local isRelevant = (code == activeStat or code == State.activeTrainStat or code == State.activeTrainDualStat or activeQuestStats[code] == true)" in cliff_fn
+        and "periodicTargets," in cliff_fn
+        and "{ State.activeTrainStat, State.activeTrainDualStat, primary, dual, longTerm }" in allowed_fn
+        and "local hasShortQuestEta = (questEta ~= nil and questEta > 0 and questEta < 3600)" in allowed_fn
+        and "if hasHigherBp and not hasShortQuestEta then" in allowed_fn
+        and "marginalSpeedPerToken =" in roi_fn
+        and "(nextMulti - baseMulti) / math.max(1, effectiveMulti * fullPrice)" in roi_fn
+        and "paidRatio = paidRatio," in roi_fn
+        and "effectiveMulti = effectiveMulti," in roi_fn
+        and "(upgradeBackoffUntil[code] or 0) <= now" in all_aff_fn
+        and "failedThisPass[chosenStat] = true" in all_aff_fn,
+        f"rank_before_sess={rank_pos < sess_pos}",
+    )
+
+    # --- Test 4: buyEventNpcWithTimeCoins mutex + live offer match ---
+    npc_buy_fn = up_src.split("function UpgradeService.buyEventNpcWithTimeCoins(npcKey)", 1)[1].split(
+        "local function stepAutoTimeCoinPass(", 1
+    )[0]
+    check(
+        "v10.0.P1B.EventNpcTimeCoinMutexAndOfferMatch",
+        "if tcBuyState.buyInFlight then" in npc_buy_fn
+        and "tcBuyState.buyInFlight = true" in npc_buy_fn
+        and "tcBuyState.buyInFlight = false" in npc_buy_fn
+        and "local offerMatchesNpc = false" in npc_buy_fn
+        and "if offerMatchesNpc and (not f2pBlocked) and liveCoins >= offerPrice then" in npc_buy_fn,
+        "buyInFlight mutex + pcall cleanup + offerMatchesNpc verified",
+    )
+
+    # --- Test 5: BrainService postRem = rem - needDelta, piecewise qBefore, extra courtesy, cache key & live rationale ---
+    dom_fn = brain_src.split("function BrainService.evaluateDominoSnipe(", 1)[1].split(
+        "-- --- Live Snipe Rationale Formatter ---", 1
+    )[0]
+
+    def sim_post_rem_saved(rem: float, need_delta: float, cur_rate: float, jm: float) -> float:
+        post_rem = max(0.0, rem - need_delta)
+        if post_rem <= 0 or cur_rate <= 0:
+            return 0.0
+        q_before = post_rem / cur_rate
+        q_after = post_rem / (cur_rate * jm)
+        return min(7 * 24 * 3600.0, max(0.0, q_before - q_after))
+
+    check(
+        "v10.0.P1B.BrainPostRemPiecewiseAndCourtesy",
+        "bp.unlocked ~= false" not in dom_fn
+        and "local postRem = math.max(0, rem - needDelta)" in dom_fn
+        and "Registry.estimatePiecewiseEta, stat, cur + rem, curRate" in dom_fn
+        and "7 * 24 * 3600" in dom_fn
+        and 'Config.get("q_periodic_eta_filter") == true' in dom_fn
+        and 'or q.kind == "extra"' in dom_fn
+        and "local isMegaCliff = (not courtesyBlocked) and (jm >= 20 and investSec <= 14400 and pct >= 20)" in dom_fn
+        and "State.getMultiplier(\"FS\")" in dom_fn
+        and "mainQuestNo" in dom_fn
+        and "completedQuestCount" in dom_fn
+        and "function BrainService.formatLiveSnipeRationale(activeInfo)" in brain_src
+        and sim_post_rem_saved(50000, 85000, 10.0, 8.0) == 0.0
+        and sim_post_rem_saved(205000, 85000, 10.0, 8.0) == 10500.0,
+        f"postRem_before_bp={sim_post_rem_saved(50000, 85000, 10.0, 8.0)}, after_bp={sim_post_rem_saved(205000, 85000, 10.0, 8.0)}",
+    )
+
+    # --- Test 6: Daily + infeasible Quest Loan eligibility ---
+    loan_fn = brain_src.split("function BrainService.evaluateQuestLoanUpgrade(", 1)[1].split(
+        "-- --- Explainability Journal ---", 1
+    )[0]
+
+    def sim_loan_infeasible(eligible: bool, skip_reason: str | None, eta_sec: float, cap_sec: float, reset_sec: float, factor: float, rew: float, rem_price: float) -> bool:
+        if rew < rem_price * 1.5 or factor <= 1.01:
+            return False
+        new_eta = eta_sec / factor
+        saved = eta_sec - new_eta
+        if saved < 300:
+            return False
+        if not eligible:
+            if skip_reason not in ("eta_cap", "reset_deadline"):
+                return False
+            return new_eta <= cap_sec and new_eta <= (reset_sec * 0.92)
+        return eta_sec <= 14400 and new_eta <= (reset_sec * 0.92)
+
+    check(
+        "v10.0.P1B.DailyAndInfeasibleQuestLoan",
+        "((qSavedSec * rate) + rewardTokens) >= (secPrice * 1.4)" not in loan_fn
+        and "periodicTargets" in loan_fn
+        and 'q.skipReason == "eta_cap" or q.skipReason == "reset_deadline"' in loan_fn
+        and "State.getMultiplierBreakdown(code)" in loan_fn
+        and "bd.remainingPrice" in loan_fn
+        and "bd.effectiveMulti" in loan_fn
+        and sim_loan_infeasible(False, "eta_cap", 10800, 7200, 43200, 2.0, 50000, 20000) is True
+        and sim_loan_infeasible(False, "reset_deadline", 10800, 43200, 7000, 2.0, 50000, 20000) is True
+        and sim_loan_infeasible(False, "eta_cap", 20000, 7200, 43200, 2.0, 50000, 20000) is False,
+        "Daily + infeasible eta_cap/reset_deadline unlock + remainingPrice/effectiveMulti verified",
+    )
+
+    # --- Test 7: Local Budgets & Zero Cycles ---
+    up_top = sum(1 for ln in up_src.splitlines() if ln.startswith("local "))
+    brain_top = sum(1 for ln in brain_src.splitlines() if ln.startswith("local "))
+    check(
+        "v10.0.P1B.LocalBudgetsAndZeroCycles",
+        up_top <= 30
+        and brain_top <= 15
+        and 'require("services/train_service")' not in up_src
+        and 'require("services/combat_service")' not in up_src
+        and 'require("services/train_service")' not in brain_src
+        and 'require("services/combat_service")' not in brain_src,
+        f"up_top={up_top}/30, brain_top={brain_top}/15",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.2.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -15317,6 +15510,7 @@ def main() -> int:
     test_v9_2_phase4_contracts()
     test_v9_2_phase5_contracts()
     test_v10_0_phase_1a_contracts()
+    test_v10_0_phase_1b_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
