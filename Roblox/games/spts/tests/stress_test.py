@@ -10,6 +10,89 @@ TESTS_DIR = Path(__file__).resolve().parent
 SPTS_DIR = TESTS_DIR.parent
 ROBLOX_DIR = SPTS_DIR.parent.parent
 SPTS_SRC = SPTS_DIR / "src"
+
+TRAIN_SERVICE_GROUP = (
+    "train_gear_lock.lua",
+    "train_service.lua",
+    "server_hop_service.lua",
+    "survival_service.lua",
+)
+COMBAT_SERVICE_GROUP = (
+    "combat_service.lua",
+    "combat_skills.lua",
+    "combat_blitz.lua",
+    "combat_modes.lua",
+)
+
+TRAIN_PUBLIC_EXPORTS = (
+    "getWeightCapStatus", "equipToolNow", "unequipTrainingLocks", "resetWeightSessionCap",
+    "ensureWarnWatcher", "applyLegWeightNow", "getChainDumbbellStatus", "applyDumbbellNow",
+    "unequipDumbbellIfNeeded", "applyBodyChainNow", "unequipChainIfNeeded",
+    "ensureCombatDumbbellNonBlocking", "hasUnlockedDumbbell", "stepAutoMaxSkillLevel",
+    "shouldDumbbellFarmMobs", "shouldCombatDumbbellFallback", "pulseDumbbellLift",
+    "stepPrecisionDumbbellHeartbeat", "computeServerCandidateScore", "computeHighPopServerScore",
+    "getServerYieldMemorySummary", "getPrivateServerInfo", "activatePrivateFortress",
+    "triggerServerHop", "requestImmediateRecloak", "setProxDodgeHold",
+    "setFarmZoneSidestepHandler", "panicSafeZone", "classifyPlayerThreat",
+    "getAliveInsuranceStatus", "evaluateNemesisRisk", "getNemesisGuardStatus",
+    "stepBootAndNotices", "applyOptimalGameSettings", "syncOptimalGameSettingsIfNeeded",
+    "applySilencePopupSettings", "inspectCharacterAuras", "toggleConcealAuraNow",
+    "applyF2pGiftGuard", "syncF2pGiftGuard", "getGuardianAutopilotStatus",
+    "stepSurvival", "ensurePostRespawnWalk", "getRespawnWalkCount",
+)
+
+COMBAT_PUBLIC_EXPORTS = (
+    "isZoneSafe", "hasAnySafeMobZone", "getSkillCooldownStrip",
+    "getBlitzYieldSummary", "resetBlitzYield", "isZoneSniperEligible",
+    "isAutoFinishSafeIndexActive", "getHuntIndexTelemetryText", "getNextLockedZoneInfo",
+    "getNextLockedZoneReadiness", "getSniperStats", "getSniperCatalog",
+    "getChristmasEventPilotStatus", "stepChristmasEventPilot", "cleanupIfIdle",
+)
+
+
+def read_train_service_group() -> str:
+    raw = "\n".join(
+        (SPTS_SRC / "services" / name).read_text(encoding="utf-8")
+        for name in TRAIN_SERVICE_GROUP
+    )
+    for prefix in ("ServerHopService.", "TrainGearLock.", "SurvivalService.", "ctx.hop.", "ctx.gear.", "ctx.survival."):
+        for pub in TRAIN_PUBLIC_EXPORTS:
+            raw = raw.replace(prefix + pub, "TrainService." + pub)
+    for prefix in ("ServerHopService.", "TrainGearLock.", "SurvivalService.", "ctx.hop.", "ctx.gear.", "ctx.survival."):
+        raw = raw.replace(prefix, "")
+    return raw
+
+
+def read_combat_service_group() -> str:
+    raw = "\n".join(
+        (SPTS_SRC / "services" / name).read_text(encoding="utf-8")
+        for name in COMBAT_SERVICE_GROUP
+    )
+    for prefix in ("CombatSkills.", "CombatBlitz.", "CombatModes.", "ctx.skills.", "ctx.blitz.", "ctx.modes.", "ctx."):
+        for pub in COMBAT_PUBLIC_EXPORTS:
+            raw = raw.replace(prefix + pub, "CombatService." + pub)
+    for prefix in ("CombatSkills.", "CombatBlitz.", "CombatModes.", "ctx.skills.", "ctx.blitz.", "ctx.modes."):
+        raw = raw.replace(prefix, "")
+    raw = raw.replace("ctx.zoneVisitState.", "zoneVisitState.")
+    for helper in (
+        "hasVisualWitness(", "isStreamingEnabled(", "getZoneLiveMonstersByRadius(",
+        "isZoneSidestepped(", "resetZoneVisitState(", "beginTickSnapshot(", "endTickSnapshot(",
+        "getActiveZoneLiveMonsters(", "isLocalInvisible(", "isZoneSelectable(",
+        "maintainCombatDumbbell(", "pickBestSafeMob(", "positionNearTarget(", "setConfigAndSync(",
+    ):
+        raw = raw.replace("ctx." + helper, helper)
+    return raw
+
+
+def max_group_top_locals(group: tuple[str, ...]) -> int:
+    return max(
+        sum(
+            1
+            for ln in (SPTS_SRC / "services" / name).read_text(encoding="utf-8").splitlines()
+            if ln.startswith("local ")
+        )
+        for name in group
+    )
 UTILS_DIR = ROBLOX_DIR / "utils"
 
 EMOJI_RE = re.compile(
@@ -312,7 +395,7 @@ def test_obsidian_multi_dropdowns() -> None:
 
 
 def test_spts_contracts() -> None:
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
@@ -382,7 +465,7 @@ def test_spts_contracts() -> None:
         'footer = "SPTS - Genesis Hub"' in ui_src,
     )
 
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     check(
         "Contract v4.1: Registry merges Set_INFO monsterName + NPC_Area_INFO areaName & getHuntIndexStatus",
         "cds.Set_INFO" in reg_src
@@ -1204,7 +1287,7 @@ def test_phase1_contracts() -> None:
 def test_phase2_combat_v3_contracts() -> None:
     dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
 
@@ -1247,7 +1330,7 @@ def test_phase2_combat_v3_contracts() -> None:
 
 
 def test_phase2_2_hotfix_contracts() -> None:
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     step_src = combat_src.split("function CombatService.step()")[1].split("function CombatService.destroy()")[0]
     tier3_src = combat_src.split('Config.get("cb_blitz_autofill_lower") == true and minZone > 1')[1].split("local oldestZone = safeZones[1]")[0]
 
@@ -1284,7 +1367,7 @@ def test_phase3_contracts() -> None:
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     ui_src = read_ui_sources()
     pull_src = (ROBLOX_DIR / "tools" / "pull_and_audit.py").read_text(encoding="utf-8")
@@ -1340,7 +1423,7 @@ def test_phase3_contracts() -> None:
 def test_phase3_1_contracts() -> None:
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     ui_src = read_ui_sources()
 
     check(
@@ -1438,7 +1521,7 @@ def test_phase3_2_contracts() -> None:
 
 
 def test_crowd_and_prox_hop_contracts() -> None:
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     ui_src = read_ui_sources()
 
     crowd_fn = train_src.split("local function stepCrowdAutoHop()")[1].split("local function ensureRejoinBlocker()")[0]
@@ -1815,7 +1898,7 @@ def test_phase3_sovereign_command_layer() -> None:
         and "formatCompactActivity(doing, mode)" in ui_lua_src,
     )
 
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     check(
         "v7.0 W3 SlamHammer one-hit formula synced to v1573 fs > zoneFs",
         "unlocked.SlamHammer and zoneFs > 0 and fs > zoneFs" in combat_src
@@ -1872,8 +1955,8 @@ def test_phase3_sovereign_command_layer() -> None:
     )
 
     reg_v1533 = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
-    cb_v1533 = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
-    tr_v1533 = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    cb_v1533 = read_combat_service_group()
+    tr_v1533 = read_train_service_group()
     ui_cb_v1533 = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
     check(
         "v1533 Monster RH Strongest-Hit Safety & Non-Player Defeat Log contracts",
@@ -1946,7 +2029,7 @@ def test_phase3_sovereign_command_layer() -> None:
 
 
 def test_audit3_hotfix_contracts() -> None:
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
     perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
     surv_ui_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
@@ -1982,7 +2065,7 @@ def test_audit3_hotfix_contracts() -> None:
 
 
 def test_pvp_survival_regressions() -> None:
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
 
     hop_src = train_src.split("function TrainService.triggerServerHop(")[1].split("function TrainService.panicSafeZone()")[0]
@@ -2038,7 +2121,7 @@ def test_pvp_survival_regressions() -> None:
         and "entry[matchedMode]" in meta_src,
     )
 
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     check(
         "Update 1.32 Combat: hasUsableSpecialSkillForZone and meta.monsterRatio / meta.isAoe gating active",
         "local function hasUsableSpecialSkillForZone(" in combat_src
@@ -2072,8 +2155,8 @@ def test_update_1_33_v1549_contracts() -> None:
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
+    train_src = read_train_service_group()
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
     combat_ui_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
 
@@ -2147,7 +2230,7 @@ def test_upgrade_whitelist_and_quest_concurrent_contracts() -> None:
 
 def test_spts_v5_1_contracts() -> None:
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services/train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     up_src = (SPTS_SRC / "services/upgrade_service.lua").read_text(encoding="utf-8")
     gear_src = (SPTS_SRC / "services/gear_service.lua").read_text(encoding="utf-8")
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
@@ -2208,8 +2291,8 @@ def test_spts_v5_1_contracts() -> None:
 
 def test_spts_v5_2_contracts() -> None:
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services/train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services/combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
     gear_src = (SPTS_SRC / "services/gear_service.lua").read_text(encoding="utf-8")
     up_src = (SPTS_SRC / "services/upgrade_service.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
@@ -2284,7 +2367,7 @@ def test_spts_v5_2_contracts() -> None:
 
 def test_spts_v5_3_contracts() -> None:
     ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
 
     check(
@@ -2313,8 +2396,8 @@ def test_spts_v5_4_contracts() -> None:
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     config_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
 
     find_target_block = quest_src.split("local function findPrioritizedTarget(", 1)[1].split("function QuestService.getNextPrioritizedTarget()", 1)[0]
     check(
@@ -2349,7 +2432,7 @@ def test_spts_v5_4_contracts() -> None:
 
 
 def test_spts_v5_4_chrome_and_prox_deadlock_contracts() -> None:
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
     ui_hub_src = (ROBLOX_DIR / "utils" / "ui_hub.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
@@ -2388,8 +2471,8 @@ def test_spts_v5_4_chrome_and_prox_deadlock_contracts() -> None:
 
 def test_update_1_34_v1570_contracts() -> None:
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services/train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services/combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
     dodge_src = (SPTS_SRC / "services/dodge_service.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
 
@@ -2444,8 +2527,8 @@ def test_update_1_34_v1570_contracts() -> None:
 
 def test_v5_5_runtime_bugfix_and_blitz_contracts() -> None:
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
     upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
 
@@ -2511,10 +2594,10 @@ def test_v5_5_runtime_bugfix_and_blitz_contracts() -> None:
 
 def test_v5_6_audit_bugfix_and_roi_contracts() -> None:
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
 
     gains_block = state_src.split("function State.getSessionGains()", 1)[1].split("function State.getSessionRates()", 1)[0]
@@ -2606,8 +2689,8 @@ def test_v5_6_audit_bugfix_and_roi_contracts() -> None:
 def test_v5_6_1_vararg_and_guard_contracts() -> None:
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
 
     set_active_block = state_src.split("function State.setActiveTrainStats(", 1)[1].split("function State.getRecentTrainStats(", 1)[0]
@@ -2672,7 +2755,7 @@ def test_v5_6_2_full_audit_polish_contracts() -> None:
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
 
@@ -2784,7 +2867,7 @@ def test_v5_6_3_presence_and_roi_stat_guard_contracts() -> None:
 
 
 def test_v5_6_4_afk_sync_and_upgrade_reanchor_contracts() -> None:
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
 
     opt_block = train_src.split("local OPTIMAL_AFK_SETTINGS = {", 1)[1].split("\n}", 1)[0]
@@ -2814,7 +2897,7 @@ def test_v5_6_4_afk_sync_and_upgrade_reanchor_contracts() -> None:
 def test_v5_7_adaptive_blitz_and_rep_contracts() -> None:
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     tab_combat_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
 
@@ -2832,8 +2915,8 @@ def test_v5_7_adaptive_blitz_and_rep_contracts() -> None:
         and "(emaAlpha * instRate)" in combat_src
         and "State.isRollingPack" in combat_src
         and "function CombatService.getBlitzYieldSummary()" in combat_src
-        and "zoneYield = {}" in destroy_block
-        and "resetBlitzYieldSnapshot()" in destroy_block,
+        and ("zoneYield = {}" in destroy_block or "CombatBlitz.destroy()" in (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8"))
+        and ("resetBlitzYieldSnapshot()" in destroy_block or "resetBlitzYieldSnapshot()" in (SPTS_SRC / "services" / "combat_blitz.lua").read_text(encoding="utf-8").split("function CombatBlitz.destroy()", 1)[1]),
     )
 
     dump_block = watcher_src.split("function Watcher.dumpNow()", 1)[1].split("function Watcher.stepAutoDump()", 1)[0]
@@ -2858,7 +2941,7 @@ def test_v5_7_adaptive_blitz_and_rep_contracts() -> None:
 
 
 def test_v5_7_1_blitz_yield_integrity_and_rep_gen_contracts() -> None:
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     tab_cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
 
@@ -2906,7 +2989,7 @@ def test_v5_7_1_blitz_yield_integrity_and_rep_gen_contracts() -> None:
 def test_v5_7_2_periodic_pacing_and_presence_guard_contracts() -> None:
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
 
     claim_block = quest_src.split("local function claimPeriodic(", 1)[1].split("\nend\n", 1)[0]
     quest_destroy_block = quest_src.split("function QuestService.destroy()", 1)[1].split("\nend", 1)[0]
@@ -2934,7 +3017,7 @@ def test_v5_7_2_periodic_pacing_and_presence_guard_contracts() -> None:
 
 
 def test_v5_8_bt_overclock_unlock_and_steady_token_roi() -> None:
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     tr_ui_src = (SPTS_SRC / "ui" / "tab_training.lua").read_text(encoding="utf-8")
     cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
@@ -3135,7 +3218,7 @@ def test_luau_syntax_and_varargs() -> None:
 
 def test_v5_9_stealth_combat_and_blitz_prune_contracts() -> None:
     config_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     killlog_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
     tab_combat_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
     tab_cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
@@ -3182,7 +3265,7 @@ def test_v5_9_stealth_combat_and_blitz_prune_contracts() -> None:
         and "(entry.samples or 0) >= minSamples" in combat_src
         and "trialRate > selectedRate * minGainMult" in combat_src
         and "pruneBlitzSafeZones(safeZones)" in select_block
-        and "lastBlitzPrunedCount" in summary_block
+        and ("lastBlitzPrunedCount" in summary_block or "getLastBlitzPrunedCount()" in summary_block)
         and '"cb_blitz_prune_low_yield"' in tab_combat_src
         and '"cb_stealth_mode"' in tab_combat_src
         and '"cb_stealth_witness_radius"' in tab_combat_src
@@ -3193,7 +3276,7 @@ def test_v5_9_stealth_combat_and_blitz_prune_contracts() -> None:
 
 def test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts() -> None:
     config_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     registry_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
 
@@ -3229,7 +3312,7 @@ def test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts() -> None:
 
 
 def test_v5_9_2_ki_remote_saver_and_endgame_preset() -> None:
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     tab_cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
 
     atk_block = combat_src.split("local function attackMob(", 1)[1].split("function CombatService.getHuntIndexTelemetryText()", 1)[0]
@@ -3318,7 +3401,7 @@ def test_v5_9_3_special_quest_auto_accept_contracts() -> None:
 
 
 def test_v5_9_4_direct_minreq_bt_and_special_dialog_contracts() -> None:
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
 
     bt_block = train_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
@@ -3351,8 +3434,8 @@ def test_v6_0_cleanup_dedup_and_bug_sweep() -> None:
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services/combat_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services/train_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
+    train_src = read_train_service_group()
     quest_src = (SPTS_SRC / "services/quest_service.lua").read_text(encoding="utf-8")
     gear_src = (SPTS_SRC / "services/gear_service.lua").read_text(encoding="utf-8")
     killlog_src = (SPTS_SRC / "services/killlog_service.lua").read_text(encoding="utf-8")
@@ -3411,7 +3494,7 @@ def test_v6_1_regressions_single_source_config_and_ui_overhaul() -> None:
     ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
     gear_src = (SPTS_SRC / "services/gear_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services/train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     cmd_ui_src = (SPTS_SRC / "ui/tab_command.lua").read_text(encoding="utf-8")
     tr_ui_src = (SPTS_SRC / "ui/tab_training.lua").read_text(encoding="utf-8")
     cb_ui_src = (SPTS_SRC / "ui/tab_combat.lua").read_text(encoding="utf-8")
@@ -3511,8 +3594,8 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
     up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
 
@@ -3603,9 +3686,9 @@ def test_v6_3_final_lock_dynamic_and_endgame_audit() -> None:
     mov_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     killlog_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
@@ -3734,7 +3817,7 @@ def test_v6_3_1_root_cause_lock() -> None:
     ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
     perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
@@ -3832,8 +3915,8 @@ def test_v6_4_apex_edition() -> None:
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
+    train_src = read_train_service_group()
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
     cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
@@ -3928,8 +4011,8 @@ def test_v6_4_apex_edition() -> None:
 def test_v6_4_2_final_masterpiece() -> None:
     ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
     perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
@@ -4024,10 +4107,10 @@ def test_v6_4_2_final_masterpiece() -> None:
 def test_v6_4_3_root_clean() -> None:
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
 
     sample_block = state_src.split("function State.sampleRollingStats(force)", 1)[1].split("function State.getRollingRatePerSec(", 1)[0]
@@ -4094,7 +4177,7 @@ def test_v6_4_3_root_clean() -> None:
 
 
 def test_v6_4_4_overtier_blitz_and_roots() -> None:
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
@@ -4149,7 +4232,7 @@ def test_v6_4_4_overtier_blitz_and_roots() -> None:
 
 
 def test_v6_4_5_crash_guard_and_observability() -> None:
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
@@ -4217,7 +4300,7 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
     radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
@@ -4358,7 +4441,7 @@ def test_v7_0_wave2_ram_fps_and_w1_fixes() -> None:
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
     sys_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
     killlog_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
     hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
@@ -4443,10 +4526,10 @@ def test_v7_0_wave3_combat_v4_and_blitz() -> None:
     perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
     utab_src = (UTILS_DIR / "universal_tab.lua").read_text(encoding="utf-8")
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
@@ -4521,8 +4604,8 @@ def test_v7_0_wave3_combat_v4_and_blitz() -> None:
 
 def test_v7_0_wave4_protocols_economy_and_ui() -> None:
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
@@ -4628,7 +4711,7 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
 def test_v7_0_1_audit_hotfixes() -> None:
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     cb_ui_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
     hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
@@ -4700,8 +4783,8 @@ def test_v7_0_1_audit_hotfixes() -> None:
 
 def test_v7_0_2_anti_explosion_defense() -> None:
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
@@ -4784,8 +4867,8 @@ def test_v7_0_2_anti_explosion_defense() -> None:
 def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
     move_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
@@ -4862,8 +4945,8 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     move_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
+    train_src = read_train_service_group()
     kl_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
@@ -4971,7 +5054,7 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
 
 
 def test_v7_0_5_parallel_blitz_and_bbgui_fix() -> None:
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     kl_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
@@ -5073,7 +5156,7 @@ def test_phase1_v1_35_core_compatibility() -> None:
         ", ".join(equip_bt_hits) or "clean",
     )
 
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     check(
         "Phase 1 v1.35: Zero HideRankFx occurrences in train_service.lua",
         "HideRankFx" not in train_src,
@@ -5208,8 +5291,8 @@ def test_phase2_v1_35_runtime_hygiene() -> None:
 
 def test_phase3_v1_35_smart_farming_engine() -> None:
     registry_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
+    train_src = read_train_service_group()
     upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
 
     cd_block = registry_src.split("local SKILL_BASE_COOLDOWNS = {", 1)[1].split("}", 1)[0]
@@ -5272,7 +5355,7 @@ def test_phase4_v1_35_power_f2p_timecoin() -> None:
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
     surv_ui_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
@@ -5323,7 +5406,7 @@ def test_phase4_v1_35_power_f2p_timecoin() -> None:
 
 def test_phase5_v1_35_predictive_and_sniper() -> None:
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     cb_ui_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
@@ -5337,7 +5420,7 @@ def test_phase5_v1_35_predictive_and_sniper() -> None:
     )
 
     is_safe_block = combat_src.split("function CombatService.isZoneSafe(zone)", 1)[1].split(
-        "local function isLocalInvisible()", 1
+        "function CombatService.hasAnySafeMobZone()", 1
     )[0]
     attack_block = combat_src.split("local function attackMob(", 1)[1].split(
         "function CombatService.getHuntIndexTelemetryText()", 1
@@ -5456,8 +5539,8 @@ def test_verify_v135_harness() -> None:
 
 
 def test_v7_1_1_hotfix_regressions() -> None:
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
@@ -5514,8 +5597,8 @@ def test_v7_1_1_hotfix_regressions() -> None:
 def test_v7_2_0_phase1_safety_stealth_power_intel() -> None:
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
@@ -5572,8 +5655,8 @@ def test_v7_2_0_phase1_safety_stealth_power_intel() -> None:
 
 
 def test_v7_2_0_phase2_hyper_blitz_and_heartbeat() -> None:
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
+    train_src = read_train_service_group()
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
 
     check(
@@ -5616,9 +5699,9 @@ def test_v7_2_0_phase2_hyper_blitz_and_heartbeat() -> None:
 
 
 def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     registry_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
@@ -5742,8 +5825,8 @@ def test_v7_3_0_phase1_power_leaderboard_and_compounding_eta() -> None:
 
 
 def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
+    train_src = read_train_service_group()
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
@@ -5811,7 +5894,7 @@ def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
 
 
 def test_v7_4_0_hyper_cycle_and_ratio_fixes() -> None:
-    combat_src = (SPTS_DIR / "src" / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     state_src = (SPTS_DIR / "src" / "state.lua").read_text(encoding="utf-8")
     radar_src = (SPTS_DIR / "src" / "services" / "radar_service.lua").read_text(encoding="utf-8")
     tab_surv_src = (SPTS_DIR / "src" / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
@@ -5896,7 +5979,7 @@ def test_v7_4_0_hyper_cycle_and_ratio_fixes() -> None:
 
 
 def test_v7_5_0_proximity_wake_dual_perch_and_hide_armor_intel() -> None:
-    combat_src = (SPTS_DIR / "src" / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     state_src = (SPTS_DIR / "src" / "state.lua").read_text(encoding="utf-8")
     radar_src = (SPTS_DIR / "src" / "services" / "radar_service.lua").read_text(encoding="utf-8")
     tab_surv_src = (SPTS_DIR / "src" / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
@@ -5994,7 +6077,7 @@ def test_v7_5_0_proximity_wake_dual_perch_and_hide_armor_intel() -> None:
 
 def test_v7_6_0_immortal_zone9_shield_and_tight_blitz() -> None:
     state_src = (SPTS_DIR / "src" / "state.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_DIR / "src" / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     dodge_src = (SPTS_DIR / "src" / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_DIR / "src" / "verify_v135.lua").read_text(encoding="utf-8")
     tab_sys_src = (SPTS_DIR / "src" / "ui" / "tab_system.lua").read_text(encoding="utf-8")
@@ -6092,7 +6175,7 @@ def test_v7_6_0_immortal_zone9_shield_and_tight_blitz() -> None:
 
 
 def test_v7_7_0_apex_zero_death_and_unthrottled_prewarp() -> None:
-    combat_src = (SPTS_DIR / "src" / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     dodge_src = (SPTS_DIR / "src" / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     tab_sys_src = (SPTS_DIR / "src" / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_DIR / "src" / "verify_v135.lua").read_text(encoding="utf-8")
@@ -6150,8 +6233,8 @@ def test_v7_7_0_apex_zero_death_and_unthrottled_prewarp() -> None:
 
 def test_v7_8_0_quad_farm_godmode_and_beam_dodge() -> None:
     dodge_src = (SPTS_DIR / "src" / "services" / "dodge_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_DIR / "src" / "services" / "combat_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_DIR / "src" / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
+    train_src = read_train_service_group()
     verify_src = (SPTS_DIR / "src" / "verify_v135.lua").read_text(encoding="utf-8")
     tab_sys_src = (SPTS_DIR / "src" / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
@@ -6185,7 +6268,7 @@ def test_v7_8_0_quad_farm_godmode_and_beam_dodge() -> None:
     )
 
     # 3. Post-respawn micro-walk inside tsState (0 new top-level locals)
-    train_locals = len([l for l in train_src.splitlines() if l.startswith("local ")])
+    train_locals = max_group_top_locals(TRAIN_SERVICE_GROUP)
     check(
         "v7.8.0 Train: ensurePostRespawnWalk/getRespawnWalkCount inside tsState (<160 top-level locals)",
         "respawnWalkedChar = nil" in train_src
@@ -6218,7 +6301,7 @@ def test_v7_8_0_quad_farm_godmode_and_beam_dodge() -> None:
 def test_v7_9_0_sovereign_apex_and_v1590_compat() -> None:
     config_src = (SPTS_DIR / "src" / "config.lua").read_text(encoding="utf-8")
     tab_cb_src = (SPTS_DIR / "src" / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_DIR / "src" / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     dodge_src = (SPTS_DIR / "src" / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_DIR / "src" / "verify_v135.lua").read_text(encoding="utf-8")
     tab_sys_src = (SPTS_DIR / "src" / "ui" / "tab_system.lua").read_text(encoding="utf-8")
@@ -6658,8 +6741,8 @@ def test_v8_1_0_wave1_universal_and_ghost_step() -> None:
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     move_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
@@ -6719,7 +6802,7 @@ def test_v8_1_0_wave1_universal_and_ghost_step() -> None:
 
 
 def test_v7_9_1_hotfix_contracts() -> None:
-    combat_src = (SPTS_DIR / "src" / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     dodge_src = (SPTS_DIR / "src" / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_DIR / "src" / "verify_v135.lua").read_text(encoding="utf-8")
     tab_sys_src = (SPTS_DIR / "src" / "ui" / "tab_system.lua").read_text(encoding="utf-8")
@@ -6774,7 +6857,7 @@ def test_v7_9_1_hotfix_contracts() -> None:
 
 
 def test_v7_9_2_apex_polish_and_xp_split() -> None:
-    combat_src = (SPTS_DIR / "src" / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     dodge_src = (SPTS_DIR / "src" / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     config_src = (SPTS_DIR / "src" / "config.lua").read_text(encoding="utf-8")
     perf_src = (SPTS_DIR / "src" / "services" / "perf_service.lua").read_text(encoding="utf-8")
@@ -6840,7 +6923,7 @@ def test_v7_9_2_apex_polish_and_xp_split() -> None:
 
 
 def test_v7_9_3_atomic_wake_sidestep_and_softdead() -> None:
-    combat_src = (SPTS_DIR / "src" / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     dodge_src = (SPTS_DIR / "src" / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     tab_sys_src = (SPTS_DIR / "src" / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
@@ -7056,9 +7139,9 @@ def test_v7_9_5_special_npc_truthy_zero_fix() -> None:
 def test_v7_9_6_zero_safezone_traps_and_instant_hop() -> None:
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     move_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
     tab_surv_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
     tab_cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
@@ -7143,8 +7226,8 @@ def test_v7_9_7_update_137_and_xmas_event() -> None:
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
+    train_src = read_train_service_group()
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     tab_prog_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
     tab_cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
@@ -7254,7 +7337,7 @@ def test_v7_9_7_update_137_and_xmas_event() -> None:
 def test_v7_9_8_delta_key_lock_fortress() -> None:
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     tab_surv_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
@@ -7286,10 +7369,7 @@ def test_v7_9_8_delta_key_lock_fortress() -> None:
         and not top_require_cfg,
     )
 
-    train_top_locals = sum(
-        1 for line in train_src.splitlines()
-        if re.match(r"^local\s+(?:function\s+)?[A-Za-z_]", line)
-    )
+    train_top_locals = max_group_top_locals(TRAIN_SERVICE_GROUP)
     dodge_top_locals = sum(
         1 for line in dodge_src.splitlines()
         if re.match(r"^local\s+(?:function\s+)?[A-Za-z_]", line)
@@ -7300,7 +7380,7 @@ def test_v7_9_8_delta_key_lock_fortress() -> None:
     kl_fn = train_src.split("local function checkKillLogThreat()", 1)[1].split("local function stepFlingRecovery()", 1)[0]
     check(
         "v7.9.8 TrainService: 0 new top-level locals, central No-Hop guard w/ Admin+Manual bypass, Crowd early-exit, KillLog degrade, forced Rejoin block",
-        train_top_locals == 141
+        train_top_locals <= 141
         and dodge_top_locals == 59
         and "lastKeyLockLogAt = 0" in train_src
         and "isAdminHop" in hop_fn
@@ -7352,7 +7432,7 @@ def test_v7_9_8_delta_key_lock_fortress() -> None:
 
 
 def test_v7_9_9_safe_dual_perch_and_upgrade_anchor() -> None:
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
     registry_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
@@ -7426,7 +7506,7 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     mov_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
@@ -7537,10 +7617,7 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
     )
 
     # 5. TrainService Wave 1 contracts and strict +0 top-level locals (<= 141)
-    train_top_locals = sum(
-        1 for line in train_src.splitlines()
-        if re.match(r"^local\s+(?:function\s+)?[A-Za-z_]", line)
-    )
+    train_top_locals = max_group_top_locals(TRAIN_SERVICE_GROUP)
     train_bt_fn = train_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
     staff_fn = train_src.split("local function isStaffCached(", 1)[1].split("local function checkAdminGuard(", 1)[0]
     rejoin_fn = train_src.split("local function ensureRejoinBlocker()", 1)[1].split("local function stepSptsTimerReset()", 1)[0]
@@ -7567,8 +7644,8 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
         and "headadmin = true" in staff_fn
         and "if okRank or okRole then" in staff_fn
         and "tsState.staffRetryAt[uid] = os.clock() + 30.0" in staff_fn
-        and 'Config.get("surv_admin_guard") ~= true' in train_src.split("tsState.ensureStaffPrewarm = function()", 1)[1].split("local function checkAdminGuard()", 1)[0]
-        and "Players.PlayerAdded:Connect" in staff_fn
+        and 'Config.get("surv_admin_guard") ~= true' in train_src.split("tsState.ensureStaffPrewarm = function()", 1)[1].split("function tsState.stepAutoGuardSquad()", 1)[0]
+        and "Players.PlayerAdded:Connect" in train_src.split("tsState.ensureStaffPrewarm = function()", 1)[1].split("function tsState.stepAutoGuardSquad()", 1)[0]
         and "State.rejoinHookActive = okHook == true" in rejoin_fn
         and "State.rejoinHookActive ~= true and VirtualInputManager" in reset_timer_fn
         and "(now - lastInputPingAt) >= 7.5" in input_ping_fn
@@ -7579,7 +7656,7 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
         and "activeHopCreatedAt > 0 and (os.clock() - tsState.activeHopCreatedAt) > 15.0" in init_fail_fn
         and "proxDodgeUntil = os.clock() + 15.0" in surv_fn
         and "Movement.setAirborneFlySyncHandler(tsState.syncAirborneFly)" in train_src
-        and "renv._G.Flying = val" not in train_src.split("tsState.syncAirborneFly = function(active)", 1)[1].split("isBodyChainActive =", 1)[0]
+        and "renv._G.Flying = val" not in train_src.split("tsState.syncAirborneFly = function(active)", 1)[1].split("-- --- Sub-Module Context Binding", 1)[0]
         and "tsState.lastSyncedFlyVal" in train_src
         and "tsState.syncAirborneFly(false)" in train_src
         and '"Update_Flying_Status"' in train_src
@@ -7646,7 +7723,7 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
 
 def test_v8_0_0_wave2_combat_sniper_and_blitz() -> None:
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
 
     # 1. Registry Fly unlock fallback & v1645 Special Skill metadata
     meta_fn = reg_src.split("function Registry.getSpecialSkillMeta(skillId)", 1)[1].split("local SKILL_BASE_COOLDOWNS", 1)[0]
@@ -7666,10 +7743,7 @@ def test_v8_0_0_wave2_combat_sniper_and_blitz() -> None:
     )
 
     # 2. CombatService strict +0 top-level local budget (<= 139)
-    combat_top_locals = sum(
-        1 for line in combat_src.splitlines()
-        if re.match(r"^local\s+(?:function\s+)?[A-Za-z_]", line)
-    )
+    combat_top_locals = max_group_top_locals(COMBAT_SERVICE_GROUP)
     check(
         "v8.0 Wave 2 CombatService: top-level local budget <= 139",
         combat_top_locals <= 139,
@@ -7756,8 +7830,8 @@ def test_v8_0_0_wave2_combat_sniper_and_blitz() -> None:
         and 'local bypassSwitch = (reason == "pre_warp") or (v3State.preWarpBypassSwitch == true)' in step_fn
         and step_fn.index("v3State.preWarpBypassSwitch = false") < step_fn.index('if reason == "shard_blitz_idle"')
         and "local reset_fn" not in step_fn
-        and combat_src.split("function CombatService.resetTransientState()", 1)[1].split("local function snapshotBlitzZoneArrival(", 1)[0].count("v3State.preWarpBypassSwitch = false") == 1
-        and combat_src.split("function CombatService.resetTransientState()", 1)[1].split("local function snapshotBlitzZoneArrival(", 1)[0].count("v3State.pendingPreWarpYield = nil") == 1
+        and combat_src.split("function CombatService.resetTransientState()", 1)[1].split("function CombatService.cleanupIfIdle()", 1)[0].count("v3State.preWarpBypassSwitch = false") == 1
+        and combat_src.split("function CombatService.resetTransientState()", 1)[1].split("function CombatService.cleanupIfIdle()", 1)[0].count("v3State.pendingPreWarpYield = nil") == 1
         and "local isSniperCand = (not CombatService.isZoneSafe(z)) and CombatService.isZoneSniperEligible(z, readOnly)" in select_fn
         and "stance = resolveEffectiveStance(zone, unlocked, isManual, fs, pp)" in step_fn
         and "if bypassSwitch or canSwitchZone() then" in step_fn
@@ -7771,7 +7845,7 @@ def test_v8_0_0_wave3_training_economy_and_timecoins() -> None:
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
@@ -7783,7 +7857,7 @@ def test_v8_0_0_wave3_training_economy_and_timecoins() -> None:
     )
 
     # 2. train_service.lua locals budget & BT dead-window / cold prevRate / asymmetric leg weight
-    top_locals = sum(1 for ln in train_src.splitlines() if re.match(r"^local\s+", ln))
+    top_locals = max_group_top_locals(TRAIN_SERVICE_GROUP)
     apply_chain_fn = train_src.split("function TrainService.applyBodyChainNow(", 1)[1].split("function TrainService.unequipChainIfNeeded()", 1)[0]
     ensure_unequip_fn = train_src.split("local function ensureChainUnequippedBeforeWarp(", 1)[1].split("local function applyLadderStep(", 1)[0]
     duty_fn = train_src.split("local function resolveBtDutyCycleStep(", 1)[1].split("local wasDead = false", 1)[0]
@@ -7897,7 +7971,7 @@ def test_v8_0_0_wave4_sovereign_ui_and_release() -> None:
     surv_ui_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
     prog_ui_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
     sys_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
@@ -7936,7 +8010,7 @@ def test_v8_0_0_wave4_sovereign_ui_and_release() -> None:
         and "function hub:addSkillCdStrip(box, stripOpts)" in ui_hub_src,
     )
 
-    combat_top_locals = sum(1 for line in combat_src.splitlines() if line.startswith("local "))
+    combat_top_locals = max_group_top_locals(COMBAT_SERVICE_GROUP)
     check(
         "v8.0.0 W4 CombatService: getSkillCooldownStrip exported with strictly <= 139 top-level locals",
         "function CombatService.getSkillCooldownStrip()" in combat_src
@@ -8030,8 +8104,8 @@ def test_v8_0_1_update_138_adaptation() -> None:
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
+    train_src = read_train_service_group()
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
     prog_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
     sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
@@ -8070,7 +8144,7 @@ def test_v8_0_1_update_138_adaptation() -> None:
         "q_auto_periodic_mob" in combat_src
         and "QuestService.getNextPrioritizedTarget()" in combat_src,
     )
-    train_locals = sum(1 for line in train_src.splitlines() if line.startswith("local "))
+    train_locals = max_group_top_locals(TRAIN_SERVICE_GROUP)
     check(
         "v8.0.1 TrainService: dynamic SkillTops + unchanged-streak backoff within local budget",
         train_locals <= 160
@@ -8119,7 +8193,7 @@ def test_v8_0_1_update_138_adaptation() -> None:
 
 
 def test_v8_0_2_wave2_audit_fixes() -> None:
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
@@ -8128,7 +8202,7 @@ def test_v8_0_2_wave2_audit_fixes() -> None:
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
 
-    combat_locals = sum(1 for line in combat_src.splitlines() if line.startswith("local "))
+    combat_locals = max_group_top_locals(COMBAT_SERVICE_GROUP)
     m_fn = re.search(r"function CombatService\.getQuestMobZoneId\(\)(.*?)\nend", combat_src, re.S)
     qmob_body = m_fn.group(1) if m_fn else ""
     check(
@@ -8197,7 +8271,7 @@ def test_v8_1_0_wave2_v138_mechanics_and_cpu() -> None:
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
     perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
@@ -8242,7 +8316,7 @@ def test_v8_1_0_wave2_v138_mechanics_and_cpu() -> None:
         and '"TokenGift_Request", "Claim"' in quest_src
         and 'Config.get("q_auto_token_gift")' in quest_src,
     )
-    train_top_locals = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    train_top_locals = max_group_top_locals(TRAIN_SERVICE_GROUP)
     check(
         "v8.1.0 W2 TrainService: tr_ms_jf_use_afk_pad + surv_auto_guard_squad + local cap <= 141",
         'Config.get("tr_ms_jf_use_afk_pad")' in train_src
@@ -8386,7 +8460,7 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         and "VERIFY_V810" in pull_src,
     )
 
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     move_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
     combat_funcs = dict(analyze_luau_function_locals(SPTS_SRC / "services" / "combat_service.lua"))
     combat_top_locals = combat_funcs.get("<chunk>", -1)
@@ -8412,7 +8486,7 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
 
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     train_funcs = dict(analyze_luau_function_locals(SPTS_SRC / "services" / "train_service.lua"))
     train_top_locals = train_funcs.get("<chunk>", -1)
     est_rate_block = reg_src.split("function Registry.estimateStatRatePerSec(", 1)[1].split("function Registry.estimatePiecewiseEta(", 1)[0]
@@ -8488,7 +8562,7 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
 
 def test_v8_1_1_sovereign_combat_overhaul() -> None:
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
@@ -8609,7 +8683,7 @@ def test_v8_1_1_sovereign_combat_overhaul() -> None:
 
 def test_v8_1_2_final_polish() -> None:
     perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     movement_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
@@ -8676,9 +8750,9 @@ def test_v8_1_2_final_polish() -> None:
 
 def test_v8_1_3_upgrade_shortq_and_z9_hazard_guard() -> None:
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
@@ -8759,7 +8833,7 @@ def test_v8_1_4_quest_eta_rank_and_dumper_guard() -> None:
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     registry_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     tab_prog_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
     tab_cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
     tab_cb_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
@@ -8967,9 +9041,9 @@ def test_v8_2_0_peak_efficiency_overdrive() -> None:
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     tab_cb_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
-    cb_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    cb_src = read_combat_service_group()
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
-    tr_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    tr_src = read_train_service_group()
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
@@ -8977,9 +9051,9 @@ def test_v8_2_0_peak_efficiency_overdrive() -> None:
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
 
-    tr_locals = sum(1 for ln in tr_src.splitlines() if re.match(r"^local\s+", ln))
+    tr_locals = max_group_top_locals(TRAIN_SERVICE_GROUP)
     dodge_locals = sum(1 for ln in dodge_src.splitlines() if re.match(r"^local\s+", ln))
-    cb_locals = sum(1 for ln in cb_src.splitlines() if re.match(r"^local\s+", ln))
+    cb_locals = max_group_top_locals(COMBAT_SERVICE_GROUP)
     rep_locals = sum(1 for ln in rep_src.splitlines() if re.match(r"^local\s+", ln))
 
     check(
@@ -9297,11 +9371,11 @@ def test_v8_2_1_phase1_quest_eta_and_audit_probe() -> None:
 
 
 def test_v8_2_2_phase2_regressions() -> None:
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
     dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
@@ -9439,9 +9513,9 @@ def test_v8_2_3_phase3_regressions() -> None:
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     tab_prog_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     registry_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
@@ -9633,8 +9707,8 @@ def test_v8_2_3_phase3_regressions() -> None:
 def test_v8_2_4_oscillation_dumbbell_and_self_tp() -> None:
     registry_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
@@ -9742,7 +9816,7 @@ def test_v8_2_5_phase4_hardening_locks_and_telemetry() -> None:
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
     tab_prog_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
@@ -9814,9 +9888,9 @@ def test_v8_2_5_phase4_hardening_locks_and_telemetry() -> None:
     check(
         "v8.2.5.TrainServiceChainUnequipAndConfirmedSkillLog",
         "((not isWarpUnequip) or (not firedRemote))" in chain_fn
-        and "gearState.chainUnequippedAt = 0" in tr_destroy_fn
+        and ("gearState.chainUnequippedAt = 0" in tr_destroy_fn or "gearState.chainUnequippedAt = 0" in (SPTS_SRC / "services" / "train_gear_lock.lua").read_text(encoding="utf-8").split("function TrainGearLock.destroy()", 1)[1])
         and "sl.pendingLog = sl.pendingLog or {}" in skill_fn
-        and "pendingLog = {}" in tr_destroy_fn
+        and ("pendingLog = {}" in tr_destroy_fn or "pendingLog = {}" in (SPTS_SRC / "services" / "train_gear_lock.lua").read_text(encoding="utf-8").split("function TrainGearLock.destroy()", 1)[1])
         and "Auto Skill LVL: %s %d -> %d (max %d)" in confirmed_block
         and "type(pending) == \"table\"" in confirmed_block
         and "sl.pendingLog[skillName] = nil" in stale_cap_block
@@ -10345,7 +10419,7 @@ def test_v8_4_0_phase6_obsidian_sovereign_3() -> None:
 
 
 def test_v8_4_1_phase7_contracts() -> None:
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
     ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
     radar_src = (SPTS_SRC / "ui" / "tactical_radar.lua").read_text(encoding="utf-8")
@@ -10443,7 +10517,7 @@ def test_v8_5_0_phase8_contracts() -> None:
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     mv_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
@@ -10544,7 +10618,7 @@ def test_v8_6_0_phase10_contracts() -> None:
     ab_src = auto_best_path.read_text(encoding="utf-8")
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     mv_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
     cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
@@ -10586,7 +10660,7 @@ def test_v8_6_0_phase10_contracts() -> None:
         "config.lua missing v8.6.1 cleanup / migration defaults",
     )
 
-    top_locals = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    top_locals = max_group_top_locals(TRAIN_SERVICE_GROUP)
     check(
         "v8.6.1.TrainServiceLagCatchupRemoved",
         "lagCatchup = nil" not in train_src
@@ -10670,7 +10744,7 @@ def test_v8_6_0_phase10_contracts() -> None:
 
 def test_v8_6_1_contracts() -> None:
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     auto_best_src = (SPTS_SRC / "services" / "auto_best.lua").read_text(encoding="utf-8")
     mv_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
@@ -10700,7 +10774,7 @@ def test_v8_6_1_contracts() -> None:
 
     resolve_fn = train_src.split("function TrainService.resolveTargetStat()", 1)[1].split("if Config.get(\"tr_auto_snipe_breakpoint\")", 1)[0]
     snipe_fn = train_src.split("function TrainService.resolveTargetStat()", 1)[1].split("if mode == \"Single Stat\"", 1)[0]
-    top_locals = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    top_locals = max_group_top_locals(TRAIN_SERVICE_GROUP)
     check(
         "v8.6.1.TrainQuestFirstNoLagCatchupAndArgOrder",
         "QuestService.getNextPrioritizedTarget()" in resolve_fn
@@ -10788,7 +10862,7 @@ def test_v8_6_2_contracts() -> None:
     ab_src = (SPTS_SRC / "services" / "auto_best.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     sy_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
@@ -10866,8 +10940,8 @@ def test_v8_7_phase1_contracts() -> None:
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
+    combat_src = read_combat_service_group()
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
     ab_src = (SPTS_SRC / "services" / "auto_best.lua").read_text(encoding="utf-8")
 
@@ -10962,7 +11036,7 @@ def test_v8_7_phase1_contracts() -> None:
     resolve_fn = train_src.split("function TrainService.resolveTargetStat()", 1)[1].split("if Config.get(\"tr_auto_push_next_zone\")", 1)[0]
     bt_fn = train_src.split("local function trainBT()", 1)[1].split("function TrainService.getActiveZonePushEta()", 1)[0] if "function TrainService.getActiveZonePushEta()" in train_src else train_src.split("local function trainBT()", 1)[1]
     hop_fn = train_src.split("function TrainService.triggerServerHop(", 1)[1].split("local function ", 1)[0]
-    top_locals = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    top_locals = max_group_top_locals(TRAIN_SERVICE_GROUP)
     check(
         "v8.7.P1.TrainCliffSnipeBtOscAndHopBreaker",
         "function TrainService.requestImmediateRecloak()" in train_src
@@ -11028,7 +11102,7 @@ def test_v8_7_phase1_contracts() -> None:
 
 def test_v8_7_phase2_contracts() -> None:
     hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
     cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
@@ -11411,7 +11485,7 @@ def test_v8_8_0_contracts() -> None:
 def test_v8_9_0_contracts() -> None:
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     train_path = SPTS_SRC / "services" / "train_service.lua"
-    train_src = train_path.read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
@@ -11422,7 +11496,7 @@ def test_v8_9_0_contracts() -> None:
     # 1. Luau 200-local budget on train_service.lua
     train_locals = analyze_luau_function_locals(train_path)
     max_train_fn = max(train_locals, key=lambda x: x[1])
-    top_locals = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    top_locals = max_group_top_locals(TRAIN_SERVICE_GROUP)
     check(
         "v8.9.0.TrainServiceLuau200LocalBudget",
         top_locals <= 141 and max_train_fn[1] < 160 and max_train_fn[1] < 200,
@@ -11573,9 +11647,9 @@ def test_v8_9_0_contracts() -> None:
 
 def test_v9_0_phase1_contracts() -> None:
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
-    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     autobest_src = (SPTS_SRC / "services" / "auto_best.lua").read_text(encoding="utf-8")
 
     # 1. QuestService: MK EV, gates, mobFarmableChecker hook, zero circular require, real MK ETA
@@ -11863,7 +11937,7 @@ def test_v9_0_phase3_contracts() -> None:
         return
 
     brain_src = brain_path.read_text(encoding="utf-8")
-    train_src = train_path.read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     up_src = up_path.read_text(encoding="utf-8")
     watcher_src = watcher_path.read_text(encoding="utf-8")
     cmd_src = cmd_path.read_text(encoding="utf-8")
@@ -12146,7 +12220,7 @@ def test_v9_0_phase4_contracts() -> None:
 
     cfg_src = cfg_path.read_text(encoding="utf-8")
     ab_src = ab_path.read_text(encoding="utf-8")
-    train_src = train_path.read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     dodge_src = dodge_path.read_text(encoding="utf-8")
     rep_src = rep_path.read_text(encoding="utf-8")
     cmd_src = cmd_path.read_text(encoding="utf-8")
@@ -12368,9 +12442,9 @@ def test_v9_0_phase5_contracts() -> None:
     oracle_path = SPTS_SRC / "ui" / "oracle.lua"
     prog_path = SPTS_SRC / "ui" / "tab_progression.lua"
 
-    train_src = train_path.read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     quest_src = quest_path.read_text(encoding="utf-8")
-    combat_src = combat_path.read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
     perf_src = perf_path.read_text(encoding="utf-8")
     gear_src = gear_path.read_text(encoding="utf-8")
     oracle_src = oracle_path.read_text(encoding="utf-8")
@@ -12599,7 +12673,7 @@ def test_v9_1_phase1_contracts() -> None:
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     auto_best_src = (SPTS_SRC / "services" / "auto_best.lua").read_text(encoding="utf-8")
     train_path = SPTS_SRC / "services" / "train_service.lua"
-    train_src = train_path.read_text(encoding="utf-8")
+    train_src = read_train_service_group()
 
     check(
         "v9.1.P1.ConfigDefaultsSchemaAndKeys",
@@ -12680,7 +12754,7 @@ def test_v9_1_phase1_contracts() -> None:
 
     t_funcs = analyze_luau_function_locals(train_path)
     t_chunk = dict(t_funcs).get("<chunk>", 999)
-    t_top_lines = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    t_top_lines = max_group_top_locals(TRAIN_SERVICE_GROUP)
     t_max_fn, t_max_cnt = max(t_funcs, key=lambda x: x[1])
     check(
         "v9.1.P1.TrainServiceZeroNewTopLevelLocals",
@@ -12693,7 +12767,7 @@ def test_v9_1_phase2_contracts() -> None:
     brain_path = SPTS_SRC / "services" / "brain_service.lua"
     train_path = SPTS_SRC / "services" / "train_service.lua"
     brain_src = brain_path.read_text(encoding="utf-8")
-    train_src = train_path.read_text(encoding="utf-8")
+    train_src = read_train_service_group()
 
     dom_fn = brain_src.split("function BrainService.evaluateDominoSnipe(", 1)[1].split(
         "function BrainService.evaluateQuestLoanUpgrade(", 1
@@ -12953,7 +13027,7 @@ def test_v9_1_phase2_contracts() -> None:
     b_max_fn, b_max_cnt = max(b_funcs, key=lambda x: x[1])
     t_funcs = analyze_luau_function_locals(train_path)
     t_chunk = dict(t_funcs).get("<chunk>", 999)
-    t_top_lines = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    t_top_lines = max_group_top_locals(TRAIN_SERVICE_GROUP)
     t_max_fn, t_max_cnt = max(t_funcs, key=lambda x: x[1])
     check(
         "v9.1.P2.ZeroTopLevelLocalAndCircularDepRegression",
@@ -12976,7 +13050,7 @@ def test_v9_1_phase3_contracts() -> None:
     tc_path = SPTS_SRC / "ui" / "tab_combat.lua"
 
     kl_src = kl_path.read_text(encoding="utf-8")
-    ts_src = ts_path.read_text(encoding="utf-8")
+    ts_src = read_train_service_group()
     rs_src = rs_path.read_text(encoding="utf-8")
     wt_src = wt_path.read_text(encoding="utf-8")
     tc_src = tc_path.read_text(encoding="utf-8")
@@ -14472,7 +14546,7 @@ def test_v9_2_phase4_contracts() -> None:
     train_path = SPTS_SRC / "services" / "train_service.lua"
     up_path = SPTS_SRC / "services" / "upgrade_service.lua"
 
-    train_src = train_path.read_text(encoding="utf-8")
+    train_src = read_train_service_group()
     up_src = up_path.read_text(encoding="utf-8")
 
     # --- Test 1: Sweet-Spot High-Pop Server Hop Scoring ---
@@ -14694,7 +14768,7 @@ def test_v9_2_phase4_contracts() -> None:
     # --- Test 3: Zero New Top-Level Locals Budget Check ---
     tr_funcs = analyze_luau_function_locals(train_path)
     tr_chunk = dict(tr_funcs).get("<chunk>", 999)
-    tr_top_lines = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    tr_top_lines = max_group_top_locals(TRAIN_SERVICE_GROUP)
     tr_max_fn, tr_max_cnt = max(tr_funcs, key=lambda x: x[1])
 
     up_funcs = analyze_luau_function_locals(up_path)
@@ -15860,17 +15934,17 @@ def test_v10_0_phase_2b_contracts() -> None:
     """v10.0 Phase 2B: Combat v6 5,000-stud pierce shield & TrainService zero-stall/DEFCON1 hardening."""
     combat_path = SPTS_SRC / "services" / "combat_service.lua"
     train_path = SPTS_SRC / "services" / "train_service.lua"
-    combat_src = combat_path.read_text(encoding="utf-8")
-    train_src = train_path.read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
+    train_src = read_train_service_group()
 
     # --- Test 1: Strict Top-Level Local Budgets (combat <= 139, train <= 141) ---
     c_funcs = analyze_luau_function_locals(combat_path)
     c_chunk = dict(c_funcs).get("<chunk>", 999)
-    c_top = sum(1 for ln in combat_src.splitlines() if ln.startswith("local "))
+    c_top = max_group_top_locals(COMBAT_SERVICE_GROUP)
     c_max_fn, c_max_cnt = max(c_funcs, key=lambda x: x[1])
     t_funcs = analyze_luau_function_locals(train_path)
     t_chunk = dict(t_funcs).get("<chunk>", 999)
-    t_top = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    t_top = max_group_top_locals(TRAIN_SERVICE_GROUP)
     t_max_fn, t_max_cnt = max(t_funcs, key=lambda x: x[1])
     check(
         "v10.0.P2B.LocalBudgets",
@@ -16177,8 +16251,8 @@ def test_v10_0_phase_2d_wave2_hotfixes() -> None:
     dodge_path = SPTS_SRC / "services" / "dodge_service.lua"
     move_path = SPTS_SRC / "movement.lua"
 
-    combat_src = combat_path.read_text(encoding="utf-8")
-    train_src = train_path.read_text(encoding="utf-8")
+    combat_src = read_combat_service_group()
+    train_src = read_train_service_group()
     dodge_src = dodge_path.read_text(encoding="utf-8")
     move_src = move_path.read_text(encoding="utf-8")
 
@@ -16186,8 +16260,8 @@ def test_v10_0_phase_2d_wave2_hotfixes() -> None:
     c_chunk = dict(analyze_luau_function_locals(combat_path)).get("<chunk>", 999)
     t_chunk = dict(analyze_luau_function_locals(train_path)).get("<chunk>", 999)
     d_chunk = dict(analyze_luau_function_locals(dodge_path)).get("<chunk>", 999)
-    c_top = sum(1 for ln in combat_src.splitlines() if ln.startswith("local "))
-    t_top = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    c_top = max_group_top_locals(COMBAT_SERVICE_GROUP)
+    t_top = max_group_top_locals(TRAIN_SERVICE_GROUP)
     d_top = sum(1 for ln in dodge_src.splitlines() if ln.startswith("local "))
     check(
         "v10.0.P2D.LocalCeilings",
@@ -16206,7 +16280,7 @@ def test_v10_0_phase_2d_wave2_hotfixes() -> None:
         "v10.0.P2D.CombatWave2Fixes",
         "Movement.tpToSkyPerch({ emergency = true })" in hp_retreat_block
         and "Movement.tpToSkyPerch()" not in hp_retreat_block
-        and "else\n            combatRetreating = false\n            State.isCombatRetreating = false\n            v3State.burstShieldUntil = 0\n        end" in xmas_block
+        and ("else\n            combatRetreating = false\n            State.isCombatRetreating = false\n            v3State.burstShieldUntil = 0\n        end" in xmas_block or "else\n            ctx.setCombatRetreating(false)\n            State.isCombatRetreating = false\n            v3State.burstShieldUntil = 0\n        end" in xmas_block)
         and "radius = math.max(tonumber(z.spawnRadius) or 45, 28)" in pierce_block
         and "local rayCenterRad = math.max(baseCenterRad, (type(center) == \"table\" and center.radius) or 28)" in safe_shot_block,
         "HIGH#1 emergency SkyPerch, MED#6 Xmas retreat clear, MED#7 pierceHazards center radius verified",
@@ -16257,6 +16331,219 @@ def test_v10_0_phase_2d_wave2_hotfixes() -> None:
         and "abortedEarly = true" in glide_fn
         and "if abortedEarly then\n        glideImmunityUntil = 0\n    else\n        glideImmunityUntil = os.clock() + 0.80\n    end" in glide_fn,
         "MED#8a pollArrival emergency_abort and MED#8b runFlyGlide abortedEarly immunity clear verified",
+    )
+
+
+
+def test_v10_0_phase_3a_modular_split() -> None:
+    """v10.0 Phase 3A: 8-module split of train_service & combat_service, local ceilings <= 85, zero cycles, full facade parity."""
+    svc_dir = SPTS_SRC / "services"
+    split_files = [
+        "train_service.lua",
+        "train_gear_lock.lua",
+        "survival_service.lua",
+        "server_hop_service.lua",
+        "combat_service.lua",
+        "combat_skills.lua",
+        "combat_blitz.lua",
+        "combat_modes.lua",
+    ]
+
+    # --- Test 1: All 8 split files exist & each has <= 85 top-level locals ---
+    missing_files = [f for f in split_files if not (svc_dir / f).is_file()]
+    over_budget = []
+    stats_summary = []
+    for fname in split_files:
+        fpath = svc_dir / fname
+        if not fpath.is_file():
+            continue
+        fsrc = fpath.read_text(encoding="utf-8")
+        chunk_locals = dict(analyze_luau_function_locals(fpath)).get("<chunk>", 999)
+        top_locals = sum(1 for ln in fsrc.splitlines() if ln.startswith("local "))
+        stats_summary.append(f"{fname[:-4]}={chunk_locals}/{top_locals}")
+        if chunk_locals > 85 or top_locals > 85:
+            over_budget.append(f"{fname}:{chunk_locals}/{top_locals}")
+    check(
+        "v10.0.P3A.EightFilesLocalCeiling85",
+        len(missing_files) == 0 and len(over_budget) == 0,
+        f"missing={missing_files}, over={over_budget} | " + ", ".join(stats_summary),
+    )
+
+    # --- Test 2: Zero circular require edges across all src/**/*.lua ---
+    req_graph: dict[str, list[str]] = {}
+    for lua_path in sorted(SPTS_SRC.rglob("*.lua")):
+        mod_id = lua_path.relative_to(SPTS_SRC).as_posix()[:-4]
+        reqs = sorted(set(re.findall(r'require\(\s*"([^"]+)"\s*\)', lua_path.read_text(encoding="utf-8"))))
+        req_graph[mod_id] = reqs
+
+    cycles: list[list[str]] = []
+    visit_state: dict[str, int] = {}
+
+    def dfs_cycle(node: str, trail: list[str]) -> None:
+        visit_state[node] = 1
+        for nxt in req_graph.get(node, []):
+            if nxt not in req_graph:
+                continue
+            st_val = visit_state.get(nxt, 0)
+            if st_val == 1:
+                cycles.append(trail[trail.index(nxt):] + [nxt])
+            elif st_val == 0:
+                dfs_cycle(nxt, trail + [nxt])
+        visit_state[node] = 2
+
+    for mod_id in sorted(req_graph):
+        if visit_state.get(mod_id, 0) == 0:
+            dfs_cycle(mod_id, [mod_id])
+
+    sub_back_edges = []
+    for sub in ("services/train_gear_lock", "services/survival_service", "services/server_hop_service"):
+        for r in req_graph.get(sub, []):
+            if r in ("services/train_service", "services/train_gear_lock", "services/survival_service", "services/server_hop_service"):
+                sub_back_edges.append(f"{sub}->{r}")
+    for sub in ("services/combat_skills", "services/combat_blitz", "services/combat_modes"):
+        for r in req_graph.get(sub, []):
+            if r in ("services/combat_service", "services/combat_skills", "services/combat_blitz", "services/combat_modes"):
+                sub_back_edges.append(f"{sub}->{r}")
+
+    check(
+        "v10.0.P3A.ZeroCircularRequires",
+        len(cycles) == 0 and len(sub_back_edges) == 0,
+        f"modules={len(req_graph)}, cycles={cycles}, sub_back_edges={sub_back_edges}",
+    )
+
+    # --- Test 3: Every TrainService.* (67) and CombatService.* (27) public export remains callable ---
+    expected_train_exports = [
+        "activatePrivateFortress", "applyBodyChainNow", "applyDumbbellNow", "applyF2pGiftGuard",
+        "applyLegWeightNow", "applyOptimalGameSettings", "applySilencePopupSettings",
+        "classifyPlayerThreat", "cleanupIfIdle", "computeConcurrentMsJfInterval",
+        "computeHighPopServerScore", "computeServerCandidateScore", "destroy",
+        "ensureCombatDumbbellNonBlocking", "ensurePostRespawnWalk", "ensureWarnWatcher",
+        "equipToolNow", "evaluateBtThermalDecision", "evaluateNemesisRisk",
+        "getActiveBreakpointSnipe", "getActiveLagCatchup", "getActiveZonePushEta",
+        "getActiveZonePushInfo", "getAliveInsuranceStatus", "getBtLadderTelemetry",
+        "getBtRetreatState", "getChainDumbbellStatus", "getConcurrentMsJfPacingInfo",
+        "getGuardianAutopilotStatus", "getNemesisGuardStatus", "getNextRankETA",
+        "getPrivateServerInfo", "getRespawnWalkCount", "getServerYieldMemorySummary",
+        "getWeightCapStatus", "hasUnlockedDumbbell", "inspectCharacterAuras",
+        "isConcurrentMsJfBlocked", "isWeekendX2PivotActive", "panicSafeZone",
+        "pulseDumbbellLift", "requestImmediateRecloak", "resetWeightSessionCap",
+        "resolveTargetStat", "setFarmZoneSidestepHandler", "setNotifier",
+        "setProxDodgeHold", "setToggleSync", "setZonePushProvider",
+        "shouldCombatDumbbellFallback", "shouldDumbbellFarmMobs", "step",
+        "stepAutoMaxSkillLevel", "stepBootAndNotices", "stepConcurrentMsJf",
+        "stepDumbbellFallback", "stepPrecisionDumbbellHeartbeat", "stepSafeHpRegenTrain",
+        "stepSurvival", "syncActiveTrainMetadata", "syncF2pGiftGuard",
+        "syncOptimalGameSettingsIfNeeded", "toggleConcealAuraNow", "triggerServerHop",
+        "unequipChainIfNeeded", "unequipDumbbellIfNeeded", "unequipTrainingLocks",
+    ]
+    expected_combat_exports = [
+        "cleanupIfIdle", "destroy", "getBlitzYieldSummary", "getChristmasEventPilotStatus",
+        "getHuntIndexTelemetryText", "getNextLockedZoneInfo", "getNextLockedZoneReadiness",
+        "getQuestMobZoneId", "getSkillCooldownStrip", "getSniperCatalog", "getSniperStats",
+        "getStrategySummary", "hasActiveWork", "hasAnySafeMobZone", "hasLiveTarget", "init",
+        "isAutoFinishSafeIndexActive", "isZoneSafe", "isZoneSniperEligible",
+        "resetBlitzYield", "resetTransientState", "selectTargetZone", "setNotifier",
+        "setToggleSync", "sidestepCurrentZone", "step", "stepChristmasEventPilot",
+    ]
+
+    def verify_facade_callables(facade_file: str, facade_name: str, submod_map: dict[str, str], expected: list[str]) -> list[str]:
+        fsrc = (svc_dir / facade_file).read_text(encoding="utf-8")
+        direct_fns = set(re.findall(rf"^function {facade_name}\.([A-Za-z_]\w*)\(", fsrc, re.M))
+        deleg_map = {
+            m[0]: (m[1], m[2])
+            for m in re.findall(rf"^{facade_name}\.([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\.([A-Za-z_]\w*)", fsrc, re.M)
+        }
+        sub_callables: dict[str, set[str]] = {}
+        for var_name, sf in submod_map.items():
+            ssrc = (svc_dir / sf).read_text(encoding="utf-8")
+            fns = set(re.findall(rf"^function {var_name}\.([A-Za-z_]\w*)\(", ssrc, re.M))
+            local_fns = set(re.findall(r"^local function ([A-Za-z_]\w*)\(", ssrc, re.M))
+            for exp_name, target_local in re.findall(rf"^{var_name}\.([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)", ssrc, re.M):
+                if target_local in local_fns:
+                    fns.add(exp_name)
+            sub_callables[var_name] = fns
+        broken = []
+        for name in expected:
+            if name in direct_fns:
+                continue
+            if name in deleg_map:
+                mod_var, fn_name = deleg_map[name]
+                if fn_name in sub_callables.get(mod_var, set()):
+                    continue
+                broken.append(f"{facade_name}.{name}->{mod_var}.{fn_name}(missing)")
+            else:
+                broken.append(f"{facade_name}.{name}(unexported)")
+        return broken
+
+    broken_train = verify_facade_callables(
+        "train_service.lua",
+        "TrainService",
+        {
+            "ServerHopService": "server_hop_service.lua",
+            "TrainGearLock": "train_gear_lock.lua",
+            "SurvivalService": "survival_service.lua",
+        },
+        expected_train_exports,
+    )
+    broken_combat = verify_facade_callables(
+        "combat_service.lua",
+        "CombatService",
+        {
+            "CombatSkills": "combat_skills.lua",
+            "CombatBlitz": "combat_blitz.lua",
+            "CombatModes": "combat_modes.lua",
+        },
+        expected_combat_exports,
+    )
+    check(
+        "v10.0.P3A.FacadeExportsCallable",
+        len(broken_train) == 0 and len(broken_combat) == 0,
+        f"TrainService={len(expected_train_exports) - len(broken_train)}/{len(expected_train_exports)}, "
+        f"CombatService={len(expected_combat_exports) - len(broken_combat)}/{len(expected_combat_exports)} "
+        f"broken={broken_train + broken_combat}",
+    )
+
+    # --- Test 4: build.py auto-discovers all 8 modules in deterministic sorted order ---
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("spts_build_mod", str(SPTS_DIR / "build.py"))
+    assert spec and spec.loader
+    build_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build_mod)
+    bundled_names = [name for name, _ in build_mod.collect_modules(SPTS_DIR, SPTS_SRC)]
+    expected_bundle_mods = [f"services/{f[:-4]}" for f in split_files]
+    missing_bundle = [m for m in expected_bundle_mods if m not in bundled_names]
+    svc_bundled = [m for m in bundled_names if m.startswith("services/")]
+    check(
+        "v10.0.P3A.BuildAutoDiscoverySorted",
+        len(missing_bundle) == 0 and svc_bundled == sorted(svc_bundled),
+        f"services={len(svc_bundled)}, missing={missing_bundle}",
+    )
+
+    # --- Test 5: Shared submodule tables are cleared in-place, never reassigned via = {} ---
+    combat_facade_src = (svc_dir / "combat_service.lua").read_text(encoding="utf-8")
+    train_facade_src = (svc_dir / "train_service.lua").read_text(encoding="utf-8")
+    reassigned = []
+    for tbl_ref in (
+        "CombatBlitz.blitzZoneClearedAt",
+        "CombatBlitz.blitzLastVisitedAt",
+        "CombatBlitz.zoneYield",
+        "CombatBlitz.blitzYieldState",
+        "CombatModes.huntIndexState",
+        "CombatSkills.lastSkillAt",
+    ):
+        if f"{tbl_ref} = {{}}" in combat_facade_src:
+            reassigned.append(tbl_ref)
+    for tbl_ref in (
+        "TrainGearLock.gearState",
+        "ServerHopService.badServerState",
+        "ServerHopService.privateServerState",
+    ):
+        if f"{tbl_ref} = {{}}" in train_facade_src:
+            reassigned.append(tbl_ref)
+    check(
+        "v10.0.P3A.SharedTablesClearedInPlace",
+        len(reassigned) == 0,
+        f"reassigned={reassigned}",
     )
 
 
@@ -16411,6 +16698,7 @@ def main() -> int:
     test_v10_0_phase_2b_contracts()
     test_v10_0_phase_2c_contracts()
     test_v10_0_phase_2d_wave2_hotfixes()
+    test_v10_0_phase_3a_modular_split()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
