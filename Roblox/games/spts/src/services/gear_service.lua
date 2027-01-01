@@ -40,6 +40,11 @@ local VERIFIED_SMART_SLOT_SET = {
     Wing = true,
 }
 local SMART_SWAP_DEBOUNCE_SEC = 6.0
+local SMART_MULTI_SLOT_PACE_SEC = 0.55
+local slotBackoffUntil = {}
+local pendingSlotEquip = {}
+local mirroredEquipment = nil
+local smartSyncMeta = { dual = nil, invSeq = -1, paceSec = 0.55 }
 local needShardNpcProximity = false
 local isAutoRolling = false
 local isRollInFlight = false
@@ -67,8 +72,14 @@ local function ensureInvRemoteHook()
             lastRngResultSeq = lastRngResultSeq + 1
         elseif ev == "Inv_Handler" then
             local action = args[2]
-            if action == "ItemAdded" or action == "ItemUpdated" or action == "Full" then
+            local payload = args[3]
+            if action == "ItemAdded" or action == "ItemUpdated" or action == "Full" or action == "EquipmentUpdated" then
                 lastInvDeltaSeq = lastInvDeltaSeq + 1
+            end
+            if action == "Full" and type(payload) == "table" and type(payload.Equipment) == "table" then
+                mirroredEquipment = payload.Equipment
+            elseif action == "EquipmentUpdated" and type(payload) == "table" then
+                mirroredEquipment = payload
             end
         end
     end)
@@ -233,17 +244,33 @@ function GearService.isPackOwned(packId, prebuiltGroups)
     if #packItems == 0 then
         return false, 0, 0
     end
+    local data = State.getClientData()
     local ownedGroups = prebuiltGroups
     if type(ownedGroups) ~= "table" then
-        local data = State.getClientData()
         local itemCfg = Registry.getItemConfig()
         local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
         ownedGroups = buildOwnedItemGroups(data, cfgItems)
     end
+    local requireTopWing = Config.get("pack_require_top_wing") ~= false
+    local rawItems = type(data) == "table" and type(data.Items) == "table" and data.Items or {}
+    local itemIndex = type(data) == "table"
+        and type(data.UnlocksLog) == "table"
+        and type(data.UnlocksLog.ItemIndex) == "table"
+        and data.UnlocksLog.ItemIndex
+        or {}
 
     local ownedCount = 0
     for _, entry in ipairs(packItems) do
-        if ownedGroups[entry.groupKey] or ownedGroups[entry.key] then
+        local itemId = tostring(entry.key or "")
+        local isBaseTopWing = (string.match(itemId, "^Wing%d+$") ~= nil)
+        if requireTopWing and isBaseTopWing then
+            local rawQty = rawItems[itemId]
+            local qty = type(rawQty) == "number" and rawQty
+                or (type(rawQty) == "table" and (tonumber(rawQty.Amount or rawQty.Count or rawQty.Value or rawQty.Qty) or 0) or 0)
+            if qty > 0 or itemIndex[itemId] == true then
+                ownedCount = ownedCount + 1
+            end
+        elseif ownedGroups[entry.groupKey] or ownedGroups[entry.key] then
             ownedCount = ownedCount + 1
         end
     end
@@ -351,7 +378,8 @@ function GearService.getEquippableSkinItems()
             local itemType = type(meta) == "table" and meta.Type or nil
             if itemType == "Armor" or itemType == "Wing" or itemType == "Aura" then
                 local slotName = (itemType == "Armor" and meta.Category) or itemType
-                local eqId = activeSkins[slotName]
+                local rawEq = activeSkins[slotName]
+                local eqId = (type(rawEq) == "table") and (rawEq.UID or rawEq.itemID or rawEq.ItemId or rawEq.ItemID) or rawEq
                 table.insert(out, {
                     uid = itemId,
                     name = tostring(meta.Name or itemId),
@@ -535,10 +563,10 @@ function GearService.rollPack(packId, count, opts)
         local function fireNearNpc()
             local liveHrp = State.getHRP()
             if not npcPos or not liveHrp or State.isQuestTalking == true then
-                return beforeShards
+                return beforeShards, true
             end
             if not State.acquireActionLock("gear_roll_npc", 4.0) then
-                return beforeShards
+                return beforeShards, true
             end
             State.isRollingPack = true
             local after = beforeShards
@@ -557,7 +585,7 @@ function GearService.rollPack(packId, count, opts)
             if not ok then
                 Watcher.recordAction("GEAR", "fireNearNpc error: " .. tostring(err))
             end
-            return after
+            return after, false
         end
 
         local afterShards = beforeShards
@@ -566,7 +594,11 @@ function GearService.rollPack(packId, count, opts)
             if deferNpcTp then
                 return false
             end
-            afterShards = fireNearNpc()
+            local aborted = false
+            afterShards, aborted = fireNearNpc()
+            if aborted then
+                return false
+            end
             confirmed = hasRollConfirmed(afterShards)
             if not confirmed then
                 needShardNpcProximity = false
@@ -580,10 +612,13 @@ function GearService.rollPack(packId, count, opts)
             afterShards = State.getStat("Shards")
             confirmed = hasRollConfirmed(afterShards)
             if allowProximity and (not deferNpcTp) and (not confirmed) and beforeShards >= totalCost and npcPos and distToNpc > 20 then
-                afterShards = fireNearNpc()
-                confirmed = hasRollConfirmed(afterShards)
-                if confirmed then
-                    needShardNpcProximity = true
+                local aborted = false
+                afterShards, aborted = fireNearNpc()
+                if not aborted then
+                    confirmed = hasRollConfirmed(afterShards)
+                    if confirmed then
+                        needShardNpcProximity = true
+                    end
                 end
             end
         end
@@ -684,22 +719,27 @@ function GearService.buyNextUnownedShopItem(respectReserve)
 end
 
 local function getEquippedFunctionalAura(data, cfgItems)
-    if type(data) ~= "table" then
-        return nil
-    end
-    for _, fieldName in ipairs({ "Equipped", "Equipment", "EquippedItems" }) do
-        local tbl = data[fieldName]
-        if type(tbl) == "table" then
-            if tbl.Aura ~= nil then
-                return tbl.Aura
+    local sources = {}
+    if type(data) == "table" then
+        for _, fieldName in ipairs({ "Equipped", "Equipment", "EquippedItems" }) do
+            if type(data[fieldName]) == "table" then
+                table.insert(sources, data[fieldName])
             end
-            if cfgItems then
-                for k, v in pairs(tbl) do
-                    local cand = (type(v) == "string" or type(v) == "number") and v or k
-                    local meta = cfgItems[cand]
-                    if type(meta) == "table" and meta.Type == "Aura" then
-                        return cand
-                    end
+        end
+    end
+    if type(mirroredEquipment) == "table" then
+        table.insert(sources, mirroredEquipment)
+    end
+    for _, tbl in ipairs(sources) do
+        if tbl.Aura ~= nil then
+            return tbl.Aura
+        end
+        if cfgItems then
+            for k, v in pairs(tbl) do
+                local cand = (type(v) == "string" or type(v) == "number") and v or k
+                local meta = cfgItems[cand]
+                if type(meta) == "table" and meta.Type == "Aura" then
+                    return cand
                 end
             end
         end
@@ -913,20 +953,26 @@ local function scoreItemForContext(meta, context)
     local pp = tonumber(st.PsychicPower) or 0
     local ms = tonumber(st.MovementSpeed) or 0
     local jf = tonumber(st.JumpForce) or 0
+    local dualStat = State.activeTrainDualStat
+    local dualBonus = 0
+    if dualStat and dualStat ~= context then
+        local dualMap = { FS = fs, BT = bt, PP = pp, MS = ms, JF = jf }
+        dualBonus = (dualMap[dualStat] or 0) * 0.45
+    end
     if context == "PvP" then
         return (dmg * 1200) + (hp * 4) + ((fs + pp) * 0.5) + (bt * 0.5)
     elseif context == "Combat" then
         return (dmg * 1000) + ((fs + pp) * 0.5) + (hp * 0.05)
     elseif context == "BT" then
-        return bt + hp
+        return bt + hp + dualBonus
     elseif context == "FS" then
-        return fs + (dmg * 0.01)
+        return fs + (dmg * 0.01) + dualBonus
     elseif context == "PP" then
-        return pp + (dmg * 0.01)
+        return pp + (dmg * 0.01) + dualBonus
     elseif context == "MS" then
-        return ms + (jf * 0.01)
+        return ms + (jf * 0.01) + dualBonus
     elseif context == "JF" then
-        return jf + (ms * 0.01)
+        return jf + (ms * 0.01) + dualBonus
     end
     return dmg + bt + fs + pp
 end
@@ -965,24 +1011,29 @@ end
 
 local function getEquippedNonAuraBySlot(data, cfgItems, slotSet)
     local equipped = {}
-    if type(data) ~= "table" then
-        return equipped
-    end
     local activeSlotSet = type(slotSet) == "table" and slotSet or select(2, resolveDynamicSmartSlots(cfgItems))
-    for _, fieldName in ipairs({ "Equipped", "Equipment", "EquippedItems" }) do
-        local tbl = data[fieldName]
-        if type(tbl) == "table" then
-            for k, v in pairs(tbl) do
-                local itemId = (type(v) == "string" or type(v) == "number") and v or k
-                local meta = type(cfgItems) == "table" and cfgItems[itemId] or nil
-                if type(meta) == "table" and meta.Type ~= "Aura" then
-                    local slotName = (meta.Type == "Armor" and meta.Category) or meta.Type
-                    if slotName and activeSlotSet[tostring(slotName)] then
-                        equipped[tostring(slotName)] = itemId
-                    end
-                elseif activeSlotSet[tostring(k)] and itemId ~= nil and itemId ~= false and itemId ~= "" then
-                    equipped[tostring(k)] = itemId
+    local sources = {}
+    if type(data) == "table" then
+        for _, fieldName in ipairs({ "Equipped", "Equipment", "EquippedItems" }) do
+            if type(data[fieldName]) == "table" then
+                table.insert(sources, data[fieldName])
+            end
+        end
+    end
+    if type(mirroredEquipment) == "table" then
+        table.insert(sources, mirroredEquipment)
+    end
+    for _, tbl in ipairs(sources) do
+        for k, v in pairs(tbl) do
+            local itemId = (type(v) == "string" or type(v) == "number") and v or k
+            local meta = type(cfgItems) == "table" and cfgItems[itemId] or nil
+            if type(meta) == "table" and meta.Type ~= "Aura" then
+                local slotName = (meta.Type == "Armor" and meta.Category) or meta.Type
+                if slotName and activeSlotSet[tostring(slotName)] and equipped[tostring(slotName)] == nil then
+                    equipped[tostring(slotName)] = itemId
                 end
+            elseif activeSlotSet[tostring(k)] and itemId ~= nil and itemId ~= false and itemId ~= "" and equipped[tostring(k)] == nil then
+                equipped[tostring(k)] = itemId
             end
         end
     end
@@ -996,12 +1047,16 @@ local function stepSmartLoadout(now)
     if State.isRollingPack == true or State.isDead == true or State.isEvading == true then
         return false
     end
-    if (now - lastSmartSwapAt) < SMART_SWAP_DEBOUNCE_SEC then
+    local paceSec = smartSyncMeta.paceSec or SMART_MULTI_SLOT_PACE_SEC
+    if (now - lastSmartSwapAt) < paceSec then
         return false
     end
     local context = resolveSmartLoadoutContext()
     lastSmartContext = context
-    if lastSmartScanSeq == lastInvDeltaSeq
+    local dualChanged = (context ~= "PvP" and context ~= "Combat" and State.activeTrainDualStat ~= smartSyncMeta.dual)
+    if (not dualChanged)
+        and next(pendingSlotEquip) == nil
+        and lastSmartScanSeq == lastInvDeltaSeq
         and lastSmartScanContext == context
         and lastSmartScanAt > 0
         and (now - lastSmartScanAt) < SMART_SCAN_REFRESH_SEC
@@ -1015,11 +1070,24 @@ local function stepSmartLoadout(now)
     if not items or not cfgItems or next(cfgItems) == nil then
         return false
     end
-    lastSmartScanSeq = lastInvDeltaSeq
-    lastSmartScanContext = context
-    lastSmartScanAt = now
     local smartSlots, smartSlotSet = resolveDynamicSmartSlots(cfgItems)
     local currentBySlot = getEquippedNonAuraBySlot(data, cfgItems, smartSlotSet)
+
+    for pSlot, pInfo in pairs(pendingSlotEquip) do
+        if type(pInfo) == "table" then
+            if tostring(currentBySlot[pSlot] or "") == tostring(pInfo.uid) then
+                pendingSlotEquip[pSlot] = nil
+                slotBackoffUntil[pSlot] = nil
+            elseif (now - (tonumber(pInfo.at) or 0)) >= 1.5 then
+                slotBackoffUntil[pSlot] = now + 20.0
+                pendingSlotEquip[pSlot] = nil
+                Watcher.recordAction("GEAR", string.format("Smart Gear backoff %s (20s)", tostring(pSlot)))
+            end
+        else
+            pendingSlotEquip[pSlot] = nil
+        end
+    end
+
     local bestBySlot = {}
     for itemId, rawQty in pairs(items) do
         local qty = type(rawQty) == "number" and rawQty
@@ -1049,11 +1117,14 @@ local function stepSmartLoadout(now)
     for _, slotName in ipairs(smartSlots) do
         local best = bestBySlot[slotName]
         local curId = currentBySlot[slotName]
-        if best and best.score > 0 and tostring(curId or "") ~= tostring(best.uid) then
+        local isBackedOff = (slotBackoffUntil[slotName] or 0) > now
+        local isPending = pendingSlotEquip[slotName] ~= nil
+        if (not isBackedOff) and (not isPending) and best and best.score > 0 and tostring(curId or "") ~= tostring(best.uid) then
             local ok = State.fireRemoteThrottled("smart_gear_" .. slotName, 1.0, { "InvRequest", "Equip", { UID = best.uid } })
             if ok then
                 lastSmartSwapAt = now
-                currentBySlot[slotName] = best.uid
+                smartSyncMeta.paceSec = SMART_MULTI_SLOT_PACE_SEC
+                pendingSlotEquip[slotName] = { uid = best.uid, at = now }
                 lastSmartEquipped[slotName] = best.name
                 swappedSlot = slotName
                 swappedName = best.name
@@ -1063,6 +1134,14 @@ local function stepSmartLoadout(now)
         elseif curId ~= nil and cfgItems[curId] then
             lastSmartEquipped[slotName] = tostring(cfgItems[curId].Name or curId)
         end
+    end
+
+    if swappedSlot == nil and next(pendingSlotEquip) == nil then
+        lastSmartScanSeq = lastInvDeltaSeq
+        lastSmartScanContext = context
+        lastSmartScanAt = now
+        smartSyncMeta.dual = (context ~= "PvP" and context ~= "Combat") and State.activeTrainDualStat or nil
+        smartSyncMeta.paceSec = SMART_MULTI_SLOT_PACE_SEC
     end
     return swappedSlot ~= nil, swappedSlot, swappedName
 end
@@ -1146,9 +1225,10 @@ function GearService.stepAuto()
     end
 
     local curInvCount = countInventoryItems()
-    local shouldAdvanceInvCount = (lastInvCount < 0) or (curInvCount <= lastInvCount) or (Config.get("gear_auto_best") ~= true)
+    local autoBestActive = (Config.get("gear_auto_best") == true and Config.get("gear_smart_loadout_enabled") ~= true)
+    local shouldAdvanceInvCount = (lastInvCount < 0) or (curInvCount <= lastInvCount) or (not autoBestActive)
     if lastInvCount >= 0 and curInvCount > lastInvCount then
-        if Config.get("gear_auto_best") == true and (now - lastEquipBestAt) >= 3.0 then
+        if autoBestActive and (now - lastEquipBestAt) >= 3.0 then
             GearService.equipBestNow()
             shouldAdvanceInvCount = true
         end
@@ -1158,10 +1238,19 @@ function GearService.stepAuto()
     end
 
     local desiredPresenceStat = (resolveSmartLoadoutContext() == "PvP") and "PvP" or State.activeTrainStat
+    local desiredDualStat = (desiredPresenceStat == "PvP") and nil or State.activeTrainDualStat
     if Config.get("gear_auto_best_on_stat_switch") == true and desiredPresenceStat ~= nil and (not State.isDead) and (not State.isEvading) then
+        local dualChanged = (desiredDualStat ~= smartSyncMeta.dual)
+        local invChanged = (lastInvDeltaSeq ~= smartSyncMeta.invSeq)
         if desiredPresenceStat ~= lastSeenTrainStat then
             lastSeenTrainStat = desiredPresenceStat
             trainStatChangedAt = now
+        elseif dualChanged then
+            smartSyncMeta.dual = desiredDualStat
+            lastPresenceSyncStat = nil
+            trainStatChangedAt = now
+        elseif invChanged then
+            lastPresenceSyncStat = nil
         end
         local settleSec = (desiredPresenceStat == "PvP") and 0.4 or 1.5
         local equipCd = (desiredPresenceStat == "PvP") and 1.5 or 5.0
@@ -1170,9 +1259,13 @@ function GearService.stepAuto()
             if presenceRes == nil then
                 if GearService.equipBestNow() then
                     lastPresenceSyncStat = lastSeenTrainStat
+                    smartSyncMeta.dual = desiredDualStat
+                    smartSyncMeta.invSeq = lastInvDeltaSeq
                 end
             elseif presenceRes == true then
                 lastPresenceSyncStat = lastSeenTrainStat
+                smartSyncMeta.dual = desiredDualStat
+                smartSyncMeta.invSeq = lastInvDeltaSeq
             end
         end
     end
@@ -1286,14 +1379,6 @@ function GearService.stepAuto()
                 end
             end
             if chosenCount <= 0 then
-                for _, mult in ipairs({ 9, 3, 1 }) do
-                    if mult <= rollCount and packPrice > 0 and (shards - reserve) >= (packPrice * mult) then
-                        chosenCount = mult
-                        break
-                    end
-                end
-            end
-            if chosenCount <= 0 then
                 return
             end
             rollCount = chosenCount
@@ -1331,6 +1416,12 @@ function GearService.destroy()
     lastSmartScanSeq = -1
     lastSmartScanContext = nil
     lastSmartScanAt = 0
+    slotBackoffUntil = {}
+    pendingSlotEquip = {}
+    mirroredEquipment = nil
+    smartSyncMeta.dual = nil
+    smartSyncMeta.invSeq = -1
+    smartSyncMeta.paceSec = SMART_MULTI_SLOT_PACE_SEC
     shopCollectState.lastBuyAt = 0
     shopCollectState.backoffById = {}
 end

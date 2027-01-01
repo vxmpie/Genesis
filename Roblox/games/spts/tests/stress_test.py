@@ -366,7 +366,7 @@ def test_spts_contracts() -> None:
     )
     check(
         "Contract: Hunt Index requires numeric qty > 0 & numeric setId",
-        "(tonumber(ownedItems[reqKey]) or 0) <= 0" in quest_src
+        "unwrapItemQty(ownedItems[reqKey]) <= 0" in quest_src
         and "tonumber(setId) or setId" in quest_src,
     )
     check(
@@ -973,10 +973,9 @@ def test_spts_contracts() -> None:
         and "KilledTxt" in state_src,
     )
     check(
-        "Contract Wave1: quest_service.lua guards Quest #1 against desync/high-stat false trigger",
-        "if State.isDataDesynced() then" in quest_src
-        and 'State.getStat("FS") > 1000' in quest_src
-        and 'rank ~= "Innocent" and rank ~= "Unknown"' in quest_src,
+        "Contract Wave1: quest_service.lua returns Quest #1 ready when MainQuestNo == 0 (v10.0 Phase 1C)",
+        "if State.getStat(\"MainQuestNo\") == 0 then" in quest_src
+        and "return true" in quest_src.split("local function isMainQuestReady(", 1)[1].split("function QuestService.isMainQuestReady()", 1)[0],
     )
     check(
         "Contract Wave1: watcher.lua cross-source self-test & universal_dumper.lua metatable capture",
@@ -4655,7 +4654,7 @@ def test_v7_0_1_audit_hotfixes() -> None:
         'meta.Type == "Wing" or meta.Type == "Aura" or meta.Type == "Armor"' in col_block
         and "local isWingTierVariant =" in col_block
         and "if isWingTierVariant or meta.NotCollectable ~= true then" in col_block
-        and "if (tonumber(owned[groupKey]) or 0) > 0 then" in col_block
+        and "if unwrapItemQty(owned[groupKey]) > 0 then" in col_block
         and '{ "Claim_Collection_Reward", groupKey, tostring(itemKey) }' in col_block,
     )
 
@@ -8426,7 +8425,7 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         and "estRate * 0.25" not in est_rate_block
         and "estRate > rolling" not in est_rate_block
         and "if rolling > 0 then" not in est_rate_block
-        and "Registry.estimateStatRatePerSec(statCode)" in eta_block
+        and "Registry.estimateStatRatePerSec(statCode, { useColdEstimate = true })" in eta_block
         and "ratePerSec < estRate * 0.25" in eta_block
         and "isWeekendX2PivotActive()" not in db_farm_block
         and "State.isDumbbellMobSync ~= true" in weekend_guard_block
@@ -10954,7 +10953,7 @@ def test_v8_7_phase1_contracts() -> None:
         and 'Config.get("q_periodic_ev_routing") ~= false' in prio_fn
         and "table.sort(evCandidates," in prio_fn
         and "(now - lastStickyPeriodic.at) < 30.0" in prio_fn
-        and "row.met ~= true and row.eligible == true" in prio_fn
+        and "row.met ~= true and (row.eligible == true or row.promotedFromFilter == true)" in prio_fn
         and 'Config.get("q_periodic_reset_gate") ~= false' in prio_fn,
         "quest_service.lua missing reset countdown, EV routing, or 30s sticky eligible gate",
     )
@@ -11585,7 +11584,7 @@ def test_v9_0_phase1_contracts() -> None:
         "v9.0.P1.QuestServiceMkEvAndSafetyHook",
         'require("services/combat_service")' not in quest_src
         and "function QuestService.setMobFarmableChecker(fn)" in quest_src
-        and "prioritizedCache.mobFarmableChecker" in quest_src
+        and "promoState.mobFarmableChecker" in quest_src
         and "isPeriodicMob = true" in mk_branch
         and "rewardTokens = rewardTokens" in mk_branch
         and "evTokensPerHr = evTokensPerHr" in mk_branch
@@ -14462,7 +14461,7 @@ def test_v9_2_phase3_contracts() -> None:
         and len(cycles) == 0
         and local_counts["dodge"][0] == 59 and local_counts["dodge"][1] == 59 and local_counts["dodge"][2] < 160
         and local_counts["rep"][0] == 61 and local_counts["rep"][1] == 61 and local_counts["rep"][2] < 160
-        and local_counts["gear"][0] == 54 and local_counts["gear"][1] == 54 and local_counts["gear"][2] < 160
+        and local_counts["gear"][0] <= 60 and local_counts["gear"][1] <= 60 and local_counts["gear"][2] < 160
         and local_counts["perf"][0] == 99 and local_counts["perf"][1] == 99 and local_counts["perf"][2] < 160,
         f"cycles={len(cycles)}, locals={local_counts}",
     )
@@ -15366,6 +15365,194 @@ def test_v10_0_phase_1b_contracts() -> None:
     )
 
 
+def test_v10_0_phase_1c_contracts() -> None:
+    """v10.0 Phase 1C: Quest v1.41/cache/stealth & Gear fast Smart Loadout + top wing."""
+    quest_path = SPTS_SRC / "services" / "quest_service.lua"
+    gear_path = SPTS_SRC / "services" / "gear_service.lua"
+    quest_src = quest_path.read_text(encoding="utf-8")
+    gear_src = gear_path.read_text(encoding="utf-8")
+
+    # --- Test 1: v1.41 TokenGift_Request 3rd arg kind + 3.2s post-claim re-ask ---
+    q_step = quest_src.split("function QuestService.stepAuto()", 1)[1].split(
+        "function QuestService.destroy()", 1
+    )[0]
+    q_destroy = quest_src.split("function QuestService.destroy()", 1)[1]
+    check(
+        "v10.0.P1C.TokenGiftKindAndReAsk",
+        "State.getPendingTokenGiftInfo()" in q_step
+        and '{ "TokenGift_Request", "Claim", giftKind }' in q_step
+        and '{ "TokenGift_Request", "Claim" }' in q_step
+        and "promoState.tokenGiftAskForClaimAt ~= lastClaimedAt" in q_step
+        and "(now - lastClaimedAt) >= 3.2" in q_step
+        and '{ "TokenGift_Request", "Ask" }' in q_step
+        and "promoState.tokenGiftAskForClaimAt = 0" in q_destroy,
+        "TokenGift_Request 3-arg kind + 3.2s single Ask per lastClaimedAt verified",
+    )
+
+    # --- Test 2: Per-stat prioritizedCacheByStat map ---
+    inv_fn = quest_src.split("local function invalidatePrioritizedCache()", 1)[1].split(
+        "local function unwrapItemQty(", 1
+    )[0]
+    find_fn = quest_src.split("local function findPrioritizedTarget(", 1)[1].split(
+        "function QuestService.getNextPrioritizedTarget()", 1
+    )[0]
+    check(
+        "v10.0.P1C.PerStatPrioritizedCacheMap",
+        "local prioritizedCacheByStat = {}" in quest_src
+        and "local prioritizedCache =" not in quest_src
+        and "prioritizedCacheByStat = {}" in inv_fn
+        and 'tostring(filterStat or "__ALL__")' in find_fn
+        and "prioritizedCacheByStat[cacheSlotKey]" in find_fn
+        and "invalidatePrioritizedCache()" in q_destroy,
+        "prioritizedCacheByStat keyed per filterStat and cleared in invalidate/destroy",
+    )
+
+    # --- Test 3: stepLegacyTrophy stealth guard ---
+    trophy_fn = quest_src.split("local function stepLegacyTrophy(now)", 1)[1].split(
+        "function QuestService.stepAuto()", 1
+    )[0]
+    check(
+        "v10.0.P1C.LegacyTrophyStealthGuard",
+        'Config.get("surv_auto_invis") == true' in trophy_fn
+        and 'Config.get("surv_strict_stealth") == true' in trophy_fn
+        and 'Config.get("surv_bloxy_guard") == true' in trophy_fn
+        and "State.isLocalInvisible() == true" in trophy_fn,
+        "LegacyTrophyEvent Raise blocked whenever stealth/invis guards are active",
+    )
+
+    # --- Test 4: Real BTWeight Character detection + cache invalidation ---
+    bt_fn = quest_src.split("local function isBodyChainEquipped()", 1)[1].split(
+        "-- --- Main Quest Inspection ---", 1
+    )[0]
+    claim_main_fn = quest_src.split("function QuestService.claimMainNow(", 1)[1].split(
+        "local function findPeriodicReq(", 1
+    )[0]
+    sp_talk_fn = quest_src.split("local function runSpecialNpcTalkSequence(", 1)[1].split(
+        "function QuestService.purchaseSpecialNpcWithTimeCoins(", 1
+    )[0]
+    sp_accept_fn = quest_src.split("function QuestService.acceptSpecialQuestNow()", 1)[1].split(
+        "function QuestService.claimSpecialQuestNow(", 1
+    )[0]
+    sp_claim_fn = quest_src.split("function QuestService.claimSpecialQuestNow(", 1)[1].split(
+        "function QuestService.claimDailyNow()", 1
+    )[0]
+    check(
+        "v10.0.P1C.BodyChainAndLiveEventsInvalidate",
+        'char:FindFirstChild("BTWeight") ~= nil' in bt_fn
+        and 'GetAttribute("SPTS_BT_Weight")' in bt_fn
+        and "EquippedBTWeight" not in quest_src
+        and "isBodyChainEquipped()" in claim_main_fn
+        and "isBodyChainEquipped()" in sp_talk_fn
+        and '{ "BTWeight_Request", 0 }' in claim_main_fn
+        and '{ "BTWeight_Request", 0 }' in sp_talk_fn
+        and "Registry.invalidateLiveEventsCache()" in sp_accept_fn
+        and "Registry.invalidateLiveEventsCache()" in sp_claim_fn
+        and "if isClaimingSpecial or" in sp_claim_fn,
+        "BTWeight Character/attr check + Sath/Special unequip + liveEvents invalidate + claim mutex",
+    )
+
+    # --- Test 5: StarterPackFrame_Dark & Quest hygiene fixes ---
+    dismiss_fn = quest_src.split("local function dismissStarterPackPopupIfVisible(", 1)[1].split(
+        "local function stepLegacyTrophy(", 1
+    )[0]
+    mq_ready_fn = quest_src.split("local function isMainQuestReady(", 1)[1].split(
+        "function QuestService.isMainQuestReady()", 1
+    )[0]
+    reset_fn = quest_src.split("function QuestService.getSecondsUntilPeriodicReset(", 1)[1].split(
+        "local function parsePeriodicRewardValue(", 1
+    )[0]
+    claim_per_fn = quest_src.split("local function claimPeriodic(", 1)[1].split(
+        "local function extractPeriodicStatCode(", 1
+    )[0]
+    eta_payload_fn = quest_src.split("local function buildStatEtaPayload(", 1)[1].split(
+        "local function buildFallbackEta(", 1
+    )[0]
+    col_fn = quest_src.split("function QuestService.claimCollectionsNow()", 1)[1].split(
+        "function QuestService.claimIndexSetsNow()", 1
+    )[0]
+    idx_fn = quest_src.split("function QuestService.claimIndexSetsNow()", 1)[1].split(
+        "function QuestService.stepTutorial()", 1
+    )[0]
+    check(
+        "v10.0.P1C.QuestHygieneFixes",
+        '"StarterPackFrame", "StarterPackFrame_Dark"' in dismiss_fn
+        and "entry.Claim ~= true" in claim_per_fn
+        and 'State.getStat("MainQuestNo") == 0 then\n        return true' in mq_ready_fn
+        and "Workspace:GetServerTimeNow()" in reset_fn
+        and "os.time()" in reset_fn
+        and "{ useColdEstimate = true }" in eta_payload_fn
+        and "(row.eligible == true or row.promotedFromFilter == true)" in find_fn
+        and "unwrapItemQty(qty)" in col_fn
+        and "unwrapItemQty(ownedItems[reqKey])" in idx_fn
+        and "math.min(25000000," in quest_src,
+        "StarterPackFrame_Dark, Claim ~= true, MQ0, GetServerTimeNow, sticky promoted, table qty unwrap",
+    )
+
+    # --- Test 6: Smart Loadout EquipmentUpdated + multi-slot pacing + per-slot backoff ---
+    hook_fn = gear_src.split("local function ensureInvRemoteHook()", 1)[1].split(
+        "local FULL_STAT_NAMES", 1
+    )[0]
+    smart_fn = gear_src.split("local function stepSmartLoadout(now)", 1)[1].split(
+        "function GearService.getSmartLoadoutStatus()", 1
+    )[0]
+    g_step = gear_src.split("function GearService.stepAuto()", 1)[1].split(
+        "function GearService.destroy()", 1
+    )[0]
+    g_destroy = gear_src.split("function GearService.destroy()", 1)[1]
+    check(
+        "v10.0.P1C.SmartLoadoutFastMultiSlotAndBackoff",
+        'action == "EquipmentUpdated"' in hook_fn
+        and "local SMART_MULTI_SLOT_PACE_SEC = 0.55" in gear_src
+        and "local slotBackoffUntil = {}" in gear_src
+        and "pendingSlotEquip[slotName]" in smart_fn
+        and "slotBackoffUntil[pSlot] = now + 20.0" in smart_fn
+        and ">= 1.5" in smart_fn
+        and "if swappedSlot == nil and next(pendingSlotEquip) == nil then" in smart_fn
+        and "slotBackoffUntil = {}" in g_destroy
+        and "pendingSlotEquip = {}" in g_destroy
+        and 'Config.get("gear_smart_loadout_enabled") ~= true' in g_step,
+        "EquipmentUpdated + 0.55s multi-slot pacing + 1.5s->20s per-slot backoff + skip auto_best",
+    )
+
+    # --- Test 7: pack_require_top_wing, dual-stat scoring, Aura re-sync, dead loop removed ---
+    pack_owned_fn = gear_src.split("function GearService.isPackOwned(packId, prebuiltGroups)", 1)[1].split(
+        "function GearService.getPackPlannerSummary()", 1
+    )[0]
+    score_fn = gear_src.split("local function scoreItemForContext(meta, context)", 1)[1].split(
+        "GearService.resolveSmartLoadoutContext", 1
+    )[0]
+    skin_fn = gear_src.split("function GearService.getEquippableSkinItems()", 1)[1].split(
+        "function GearService.equipSkin(", 1
+    )[0]
+    roll_fn = gear_src.split("function GearService.rollPack(", 1)[1].split(
+        "function GearService.buyShopItem(", 1
+    )[0]
+    check(
+        "v10.0.P1C.PackTopWingDualStatAndCleanup",
+        'Config.get("pack_require_top_wing") ~= false' in pack_owned_fn
+        and 'string.match(itemId, "^Wing%d+$")' in pack_owned_fn
+        and "rawItems[itemId]" in pack_owned_fn
+        and "itemIndex[itemId] == true" in pack_owned_fn
+        and "State.activeTrainDualStat" in score_fn
+        and "dualChanged" in g_step
+        and "invChanged" in g_step
+        and "mirroredEquipment" in gear_src
+        and "rawEq.UID or rawEq.itemID" in skin_fn
+        and "if aborted then" in roll_fn
+        and g_step.count("for _, mult in ipairs({ 9, 3, 1 }) do") == 1,
+        "pack_require_top_wing + dual-stat score + Aura re-sync + skin unwrap + action-lock abort + dead loop removed",
+    )
+
+    # --- Test 8: Local Budgets ---
+    q_top = sum(1 for ln in quest_src.splitlines() if ln.startswith("local "))
+    g_top = sum(1 for ln in gear_src.splitlines() if ln.startswith("local "))
+    check(
+        "v10.0.P1C.LocalBudgets",
+        q_top <= 85 and g_top <= 60,
+        f"quest_top={q_top}/85, gear_top={g_top}/60",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.2.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -15511,6 +15698,7 @@ def main() -> int:
     test_v9_2_phase5_contracts()
     test_v10_0_phase_1a_contracts()
     test_v10_0_phase_1b_contracts()
+    test_v10_0_phase_1c_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

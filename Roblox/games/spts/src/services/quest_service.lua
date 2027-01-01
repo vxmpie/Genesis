@@ -45,13 +45,17 @@ local lastSpecialClaimAt = 0
 local lastSpecialAcceptAt = 0
 local specialAcceptBackoffUntil = {}
 local specialClaimBackoffUntil = {}
-local lastStarterPackDismissAt = 0
-local lastTokenGiftClaimAt = 0
-local lastLegacyTrophyAt = 0
-local prioritizedCache = { at = 0, key = "", result = nil, promotedDailyKey = nil, mobFarmableChecker = nil }
+local promoState = {
+    starterPackDismissAt = 0,
+    tokenGiftClaimAt = 0,
+    tokenGiftAskForClaimAt = 0,
+    legacyTrophyAt = 0,
+    mobFarmableChecker = nil,
+}
+local prioritizedCacheByStat = {}
 
 function QuestService.setMobFarmableChecker(fn)
-    prioritizedCache.mobFarmableChecker = type(fn) == "function" and fn or nil
+    promoState.mobFarmableChecker = type(fn) == "function" and fn or nil
 end
 local lastPromotedDailyKey = nil
 local lastStickyPeriodic = { key = nil, questType = nil, at = 0, cacheKeyBase = "" }
@@ -139,16 +143,32 @@ local function pickPreResetSprintTarget(bucketTargets, skipMsJf, concurrentMsJfB
 end
 
 local function invalidatePrioritizedCache()
-    prioritizedCache.at = 0
-    prioritizedCache.key = ""
-    prioritizedCache.result = nil
-    prioritizedCache.promotedDailyKey = nil
+    prioritizedCacheByStat = {}
     lastPromotedDailyKey = nil
     lastStickyPeriodic.key = nil
     lastStickyPeriodic.questType = nil
     lastStickyPeriodic.at = 0
     lastStickyPeriodic.cacheKeyBase = ""
     clearSprintState()
+end
+
+local function unwrapItemQty(raw)
+    if type(raw) == "number" then
+        return raw
+    end
+    if type(raw) == "table" then
+        return tonumber(raw.Amount or raw.Count or raw.Value or raw.Qty) or 0
+    end
+    return tonumber(raw) or 0
+end
+
+local function isBodyChainEquipped()
+    local char = State.getCharacter()
+    if char and char:FindFirstChild("BTWeight") ~= nil then
+        return true
+    end
+    local btAttr = LocalPlayer and tonumber(LocalPlayer:GetAttribute("SPTS_BT_Weight")) or 0
+    return (btAttr or 0) > 0
 end
 
 local function isSurvivalBusy()
@@ -173,16 +193,6 @@ local function isMainQuestReady(q)
         return false
     end
     if State.getStat("MainQuestNo") == 0 then
-        if State.isDataDesynced() then
-            return false
-        end
-        if State.getStat("FS") > 1000 or State.getStat("BT") > 1000 or State.getStat("PP") > 1000 then
-            return false
-        end
-        local rank = State.getStat("Rank")
-        if rank ~= "Innocent" and rank ~= "Unknown" then
-            return false
-        end
         return true
     end
     local data = State.getClientData()
@@ -669,6 +679,15 @@ function QuestService.claimMainNow(force)
                 hum:UnequipTools()
             end)
         end
+        if isBodyChainEquipped() then
+            State.fireRemote({ "BTWeight_Request", 0 })
+            task.wait(0.12)
+            if hum then
+                pcall(function()
+                    hum:UnequipTools()
+                end)
+            end
+        end
 
         Movement.tpToSafeZone()
         task.wait(0.25)
@@ -883,7 +902,16 @@ local function findPeriodicReq(info, dataKey, qKey)
 end
 
 function QuestService.getSecondsUntilPeriodicReset(questType, nowUtcEpoch)
-    local epoch = tonumber(nowUtcEpoch) or os.time()
+    local nowServer = nil
+    if nowUtcEpoch == nil then
+        local okSrv, srvTime = pcall(function()
+            return Workspace:GetServerTimeNow()
+        end)
+        if okSrv and type(srvTime) == "number" and srvTime > 0 then
+            nowServer = math.floor(srvTime)
+        end
+    end
+    local epoch = tonumber(nowUtcEpoch) or nowServer or os.time()
     local t = os.date("!*t", epoch)
     local secOfDay = (t.hour * 3600) + (t.min * 60) + t.sec
     local targetSec = 5 * 3600
@@ -949,9 +977,9 @@ local function extractPeriodicRewardTokens(info, dataKey, qKey, questType)
         end
     end
     local tier = tonumber(string.match(tostring(qKey or ""), "(%d+)$")) or 1
-    local exp = math.clamp(tier - 1, 0, 8)
+    local exp = math.clamp(tier - 1, 0, 5)
     local base = (questType == "Weekly") and 50000 or 10000
-    return base * (3 ^ exp)
+    return math.min(25000000, base * (3 ^ exp))
 end
 
 local function claimPeriodic(remoteTag, dataKey)
@@ -969,7 +997,7 @@ local function claimPeriodic(remoteTag, dataKey)
     local readyKeys = {}
     for qKey, entry in pairs(bag) do
         local cdKey = remoteTag .. ":" .. tostring(qKey)
-        if type(entry) == "table" and entry.Claim == false and (periodicClaimAttemptAt[cdKey] or 0) <= now then
+        if type(entry) == "table" and entry.Claim ~= true and (periodicClaimAttemptAt[cdKey] or 0) <= now then
             local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
             local req = tonumber(entry.req or entry.Req or entry.Max or entry.Goal) or 0
             if req <= 0 then
@@ -1116,8 +1144,8 @@ local function collectPeriodicTargets(questType, dataKey)
                     local etaCapFeasible = (not etaFilter) or (maxEtaMin <= 0) or (estSec <= (maxEtaMin * 60))
                     local resetFeasible = (not resetGateEnabled) or (estSec <= (resetSec * 0.92))
                     local mobFarmable = true
-                    if type(prioritizedCache.mobFarmableChecker) == "function" then
-                        local okMf, resMf = pcall(prioritizedCache.mobFarmableChecker)
+                    if type(promoState.mobFarmableChecker) == "function" then
+                        local okMf, resMf = pcall(promoState.mobFarmableChecker)
                         mobFarmable = (not okMf) or (resMf == true)
                     end
                     local feasible = etaCapFeasible and resetFeasible and mobFarmable
@@ -1476,8 +1504,10 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         tostring(metadataLoading),
         tostring(State.getStat("MainQuestNo")),
     }, "|")
-    if prioritizedCache.key == cacheKey and prioritizedCache.at > 0 and (now - prioritizedCache.at) < 1.0 then
-        return prioritizedCache.result
+    local cacheSlotKey = tostring(filterStat or "__ALL__")
+    local slotCache = prioritizedCacheByStat[cacheSlotKey]
+    if slotCache and slotCache.key == cacheKey and slotCache.at > 0 and (now - slotCache.at) < 1.0 then
+        return slotCache.result
     end
     local getterMap = {
         Daily = QuestService.getDailyQuestTargets,
@@ -1492,20 +1522,70 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
             bucketTargets[bucket] = getter()
         end
     end
+    local function isUrgentDaily(t)
+        if type(t) ~= "table" or t.questType ~= "Daily" then
+            return false
+        end
+        local etaSec = tonumber(t.etaSec) or math.huge
+        local resetSecNum = tonumber(t.resetSec) or 0
+        local resetSecLim = tonumber(t.resetSec) or math.huge
+        return etaSec <= (resetSecNum * 0.92) and resetSecLim <= (etaSec + 7200)
+    end
+    local evRoutingEnabled = Config.get("q_periodic_ev_routing") ~= false
     local underlyingStat = tostring(Config.get("tr_fallback_stat") or "BT")
     for _, bucket in ipairs(order) do
-        local targets = bucketTargets[bucket]
-        if targets then
-            local found = false
-            for _, t in ipairs(targets) do
-                if t.eligible == true and t.statCode ~= nil and t.statCode ~= "MS" and t.statCode ~= "JF" then
-                    underlyingStat = tostring(t.statCode)
-                    found = true
-                    break
+        local isPeriodicBucket = (bucket == "Daily" or bucket == "Weekly")
+        if evRoutingEnabled and isPeriodicBucket then
+            local evPool = {}
+            for _, pBucket in ipairs({ "Daily", "Weekly" }) do
+                local pRows = bucketTargets[pBucket]
+                if type(pRows) == "table" then
+                    for _, t in ipairs(pRows) do
+                        if t.eligible == true and t.statCode ~= nil and t.statCode ~= "MS" and t.statCode ~= "JF" then
+                            table.insert(evPool, t)
+                        end
+                    end
                 end
             end
-            if found then
+            if #evPool > 0 then
+                table.sort(evPool, function(a, b)
+                    local ua = isUrgentDaily(a)
+                    local ub = isUrgentDaily(b)
+                    if ua ~= ub then
+                        return ua
+                    end
+                    local eva = tonumber(a.evTokensPerHr) or 0
+                    local evb = tonumber(b.evTokensPerHr) or 0
+                    if eva ~= evb then
+                        return eva > evb
+                    end
+                    local ea = tonumber(a.etaSec) or math.huge
+                    local eb = tonumber(b.etaSec) or math.huge
+                    if ea ~= eb then
+                        return ea < eb
+                    end
+                    if a.questType ~= b.questType then
+                        return a.questType == "Daily"
+                    end
+                    return tostring(a.questKey or "") < tostring(b.questKey or "")
+                end)
+                underlyingStat = tostring(evPool[1].statCode)
                 break
+            end
+        else
+            local targets = bucketTargets[bucket]
+            if targets then
+                local found = false
+                for _, t in ipairs(targets) do
+                    if t.eligible == true and t.statCode ~= nil and t.statCode ~= "MS" and t.statCode ~= "JF" then
+                        underlyingStat = tostring(t.statCode)
+                        found = true
+                        break
+                    end
+                end
+                if found then
+                    break
+                end
             end
         end
     end
@@ -1514,7 +1594,6 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         and (Config.get("surv_strict_stealth") ~= true or Config.get("tr_concurrent_ms_jf_allow_stationary") == true)
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
-    local evRoutingEnabled = Config.get("q_periodic_ev_routing") ~= false
     local weeklyBucketIdx = nil
     for i, b in ipairs(order) do
         if b == "Weekly" then
@@ -1546,15 +1625,6 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
                 break
             end
         end
-    end
-    local function isUrgentDaily(t)
-        if type(t) ~= "table" or t.questType ~= "Daily" then
-            return false
-        end
-        local etaSec = tonumber(t.etaSec) or math.huge
-        local resetSecNum = tonumber(t.resetSec) or 0
-        local resetSecLim = tonumber(t.resetSec) or math.huge
-        return etaSec <= (resetSecNum * 0.92) and resetSecLim <= (etaSec + 7200)
     end
     local chosen = nil
     local chosenBucket = nil
@@ -1708,7 +1778,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
                     local pRows = bucketTargets[pBucket]
                     if type(pRows) == "table" then
                         for _, row in ipairs(pRows) do
-                            if type(row) == "table" and tostring(row.questKey or "") == lastStickyPeriodic.key and row.met ~= true and row.eligible == true then
+                            if type(row) == "table" and tostring(row.questKey or "") == lastStickyPeriodic.key and row.met ~= true and (row.eligible == true or row.promotedFromFilter == true) then
                                 stickyMatch = row
                                 break
                             end
@@ -1752,10 +1822,12 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
             clearSprintState()
         end
     end
-    prioritizedCache.at = now
-    prioritizedCache.key = cacheKey
-    prioritizedCache.result = chosen
-    prioritizedCache.promotedDailyKey = promotedDailyKey
+    prioritizedCacheByStat[cacheSlotKey] = {
+        at = now,
+        key = cacheKey,
+        result = chosen,
+        promotedDailyKey = promotedDailyKey,
+    }
     return chosen
 end
 
@@ -1769,7 +1841,7 @@ local function buildStatEtaPayload(statCode, questType, questLabel, current, req
     local remaining = math.max(0, reqNum - curNum)
     local ratePerSec = tonumber(State.getRollingRatePerSec(statCode)) or 0
     local rawEstRate = (type(Registry.estimateStatRatePerSec) == "function")
-        and Registry.estimateStatRatePerSec(statCode)
+        and Registry.estimateStatRatePerSec(statCode, { useColdEstimate = true })
         or 0
     local estRate = tonumber(rawEstRate) or 0
     if ratePerSec <= 0 or (estRate > 0 and ((State.activeTrainStat ~= statCode and State.activeTrainDualStat ~= statCode) or ratePerSec < estRate * 0.25)) then
@@ -2096,11 +2168,14 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
             task.wait(0.12)
         end
 
-        local data = State.getClientData()
-        local liveBtWeight = type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
-        if liveBtWeight > 0 then
+        if isBodyChainEquipped() then
             State.fireRemote({ "BTWeight_Request", 0 })
             task.wait(0.12)
+            if hum then
+                pcall(function()
+                    hum:UnequipTools()
+                end)
+            end
         end
 
         local curHrp = State.getHRP()
@@ -2270,6 +2345,9 @@ function QuestService.acceptSpecialQuestNow()
     isAcceptingSpecial = true
     local okTalk, talkErr = runSpecialNpcTalkSequence(targetNpc.key, targetNpc.talkDistance, targetQuest.id, false)
     isAcceptingSpecial = false
+    if okTalk and type(Registry.invalidateLiveEventsCache) == "function" then
+        Registry.invalidateLiveEventsCache()
+    end
     if not okTalk then
         local untilAt = os.clock() + 30.0
         specialAcceptBackoffUntil[targetQuest.id] = untilAt
@@ -2296,7 +2374,7 @@ end
 
 function QuestService.claimSpecialQuestNow(targetQuestId)
     local now = os.clock()
-    if (now - lastSpecialClaimAt) < 10.0 or State.isQuestTalking == true or State.isRollingPack == true or State.isCombatEngaged == true or isSurvivalBusy() then
+    if isClaimingSpecial or (now - lastSpecialClaimAt) < 10.0 or State.isQuestTalking == true or State.isRollingPack == true or State.isCombatEngaged == true or isSurvivalBusy() then
         return false
     end
     lastSpecialClaimAt = now
@@ -2322,7 +2400,12 @@ function QuestService.claimSpecialQuestNow(targetQuestId)
     if not readyNpc then
         return false
     end
+    isClaimingSpecial = true
     local okTalk = runSpecialNpcTalkSequence(readyNpc.key, readyNpc.talkDistance, readyQuestId, true)
+    isClaimingSpecial = false
+    if okTalk and type(Registry.invalidateLiveEventsCache) == "function" then
+        Registry.invalidateLiveEventsCache()
+    end
     if okTalk and isSpecialQuestStateSatisfied(readyQuestId, true) then
         invalidatePrioritizedCache()
         Watcher.recordAction("EVENT_QUEST", "Claimed Special Quest via " .. tostring(readyNpc.key))
@@ -2358,7 +2441,7 @@ function QuestService.claimCollectionsNow()
 
     if type(cfgItems) == "table" then
         for itemKey, qty in pairs(owned) do
-            if (tonumber(qty) or 0) > 0 then
+            if unwrapItemQty(qty) > 0 then
                 local meta = cfgItems[itemKey]
                 if type(meta) == "table" and (meta.Type == "Wing" or meta.Type == "Aura" or meta.Type == "Armor") then
                     local hasGroup = (meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "")
@@ -2372,7 +2455,7 @@ function QuestService.claimCollectionsNow()
                             end
                             sentGroup[groupKey] = true
                             collectionClaimBackoffUntil[groupKey] = os.clock() + 30.0
-                            if (tonumber(owned[groupKey]) or 0) > 0 then
+                            if unwrapItemQty(owned[groupKey]) > 0 then
                                 State.fireRemote({ "Claim_Collection_Reward", groupKey })
                             elseif isWingTierVariant then
                                 State.fireRemote({ "Claim_Collection_Reward", groupKey, tostring(itemKey) })
@@ -2432,7 +2515,7 @@ function QuestService.claimIndexSetsNow()
                             local count = 0
                             for _, reqKey in pairs(reqItems) do
                                 count = count + 1
-                                if (tonumber(ownedItems[reqKey]) or 0) <= 0 then
+                                if unwrapItemQty(ownedItems[reqKey]) <= 0 then
                                     allOwned = false
                                     break
                                 end
@@ -2580,20 +2663,19 @@ end
 
 -- --- Auto Step ---
 local function dismissStarterPackPopupIfVisible(now)
-    if (now - lastStarterPackDismissAt) < 5.0 then
+    if (now - promoState.starterPackDismissAt) < 5.0 then
         return
     end
-    lastStarterPackDismissAt = now
+    promoState.starterPackDismissAt = now
     pcall(function()
         local sg = getQuestScreenGui()
-        local spFrame = sg and sg:FindFirstChild("StarterPackFrame") or nil
-        if not spFrame then
-            local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-            spFrame = pg and pg:FindFirstChild("StarterPackFrame", true) or nil
-        end
-        local popup = spFrame and spFrame:FindFirstChild("Popup") or nil
-        if popup and popup:IsA("GuiObject") and popup.Visible == true then
-            popup.Visible = false
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        for _, frameName in ipairs({ "StarterPackFrame", "StarterPackFrame_Dark" }) do
+            local spFrame = (sg and sg:FindFirstChild(frameName)) or (pg and pg:FindFirstChild(frameName, true)) or nil
+            local popup = spFrame and spFrame:FindFirstChild("Popup") or nil
+            if popup and popup:IsA("GuiObject") and popup.Visible == true then
+                popup.Visible = false
+            end
         end
     end)
 end
@@ -2602,10 +2684,17 @@ local function stepLegacyTrophy(now)
     if Config.get("q_auto_claim_legacy_trophy") ~= true then
         return false
     end
+    if Config.get("surv_auto_invis") == true
+        or Config.get("surv_strict_stealth") == true
+        or Config.get("surv_bloxy_guard") == true
+        or State.isLocalInvisible() == true
+    then
+        return false
+    end
     if isSurvivalBusy() or State.isRollingPack or State.isQuestTalking then
         return false
     end
-    if (now - lastLegacyTrophyAt) < 45.0 then
+    if (now - promoState.legacyTrophyAt) < 45.0 then
         return false
     end
     local ev = ReplicatedStorage:FindFirstChild("LegacyTrophyEvent")
@@ -2631,7 +2720,7 @@ local function stepLegacyTrophy(now)
     if not trophyTool then
         return false
     end
-    lastLegacyTrophyAt = now
+    promoState.legacyTrophyAt = now
     local okFire = pcall(function()
         ev:FireServer("Raise")
     end)
@@ -2646,11 +2735,18 @@ function QuestService.stepAuto()
     dismissStarterPackPopupIfVisible(now)
     stepLegacyTrophy(now)
     if Config.get("q_auto_token_gift") ~= false then
-        local amt = tonumber(State.getPendingTokenGift()) or 0
-        if amt > 0 and (now - lastTokenGiftClaimAt) >= 15.0 then
-            lastTokenGiftClaimAt = now
-            State.fireRemote({ "TokenGift_Request", "Claim" })
-            Watcher.recordAction("TOKEN_GIFT", "Claiming v1.38 Token Gift (+" .. State.formatNumber(amt) .. ")")
+        local giftInfo = State.getPendingTokenGiftInfo()
+        local amt = type(giftInfo) == "table" and (tonumber(giftInfo.amount) or 0) or 0
+        local giftKind = (type(giftInfo) == "table" and type(giftInfo.kind) == "string" and #giftInfo.kind > 0) and giftInfo.kind or nil
+        local lastClaimedAt = type(giftInfo) == "table" and (tonumber(giftInfo.lastClaimedAt) or 0) or 0
+        if amt > 0 and (now - promoState.tokenGiftClaimAt) >= 15.0 then
+            promoState.tokenGiftClaimAt = now
+            State.fireRemote(giftKind and { "TokenGift_Request", "Claim", giftKind } or { "TokenGift_Request", "Claim" })
+            Watcher.recordAction("TOKEN_GIFT", string.format("Claiming v1.41 Token Gift (+%s%s)", State.formatNumber(amt), giftKind and (", " .. giftKind) or ""))
+        elseif lastClaimedAt > 0 and promoState.tokenGiftAskForClaimAt ~= lastClaimedAt and (now - lastClaimedAt) >= 3.2 then
+            promoState.tokenGiftAskForClaimAt = lastClaimedAt
+            State.fireRemote({ "TokenGift_Request", "Ask" })
+            Watcher.recordAction("TOKEN_GIFT", "Re-asking TokenGift_Request after claim")
         end
     end
     if Config.get("q_auto_main") == true and (not isClaimingMain) and (not State.isRollingPack) and (not isSurvivalBusy()) and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
@@ -2696,10 +2792,8 @@ function QuestService.stepAuto()
         end)
     end
     if Config.get("event_auto_claim_enabled") == true and (not isClaimingSpecial) and (not State.isQuestTalking) and (not State.isRollingPack) and (not isSurvivalBusy()) and (now - lastSpecialClaimAt) >= 15.0 then
-        isClaimingSpecial = true
         task.spawn(function()
             pcall(QuestService.claimSpecialQuestNow)
-            isClaimingSpecial = false
         end)
     end
 end
@@ -2722,8 +2816,10 @@ function QuestService.destroy()
     lastSpecialAcceptAt = 0
     specialAcceptBackoffUntil = {}
     specialClaimBackoffUntil = {}
-    lastTokenGiftClaimAt = 0
-    lastLegacyTrophyAt = 0
+    promoState.starterPackDismissAt = 0
+    promoState.tokenGiftClaimAt = 0
+    promoState.tokenGiftAskForClaimAt = 0
+    promoState.legacyTrophyAt = 0
     invalidatePrioritizedCache()
 end
 
