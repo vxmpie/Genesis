@@ -241,6 +241,16 @@ local function buildOwnedItemGroups(data, cfgItems)
     return ownedGroups
 end
 
+function GearService.buildOwnedItemGroups(data, cfgItems)
+    local srcData = type(data) == "table" and data or State.getClientData()
+    local srcCfgItems = cfgItems
+    if type(srcCfgItems) ~= "table" then
+        local itemCfg = Registry.getItemConfig()
+        srcCfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
+    end
+    return buildOwnedItemGroups(srcData, srcCfgItems)
+end
+
 function GearService.isPackOwned(packId, prebuiltGroups)
     local packItems = Registry.getPackItems(packId)
     if #packItems == 0 then

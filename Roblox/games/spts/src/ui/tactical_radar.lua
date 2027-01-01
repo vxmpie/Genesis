@@ -27,12 +27,13 @@ local COLOR_DANGER = Color3.fromHex("F87171")
 local COLOR_MUTED = Color3.fromHex("94A3B8")
 local COLOR_TEXT = Color3.fromHex("F1F5F9")
 
-local SCOPE_SIZE = 158
+local SCOPE_SIZE = 178
 local SCOPE_HALF = SCOPE_SIZE * 0.5
-local BLIP_PAD = 9
+local BLIP_PAD = 11
 local MAX_ZONE_BLIPS = 12
 local MAX_PLAYER_BLIPS = 12
 local MAX_AR_BEACONS = 4
+local TOUCH_BLIP_HITBOX = 18
 
 local ZOOM_LEVELS = {
     { label = "1x", range = 450, text = "450m" },
@@ -62,6 +63,44 @@ local function ensureIdentity(hub)
     if hub and type(hub.ensureIdentity) == "function" then
         pcall(hub.ensureIdentity, hub)
     end
+end
+
+local function resolveAccentColor(hub)
+    if type(hub) == "table" and type(hub.getAccentColor) == "function" then
+        local ok, col = pcall(hub.getAccentColor, hub)
+        if ok and typeof(col) == "Color3" then
+            return col
+        end
+    end
+    return COLOR_GOLD
+end
+
+local function subscribeThemeAccent(hub, callback)
+    if type(hub) ~= "table" or type(hub.onThemeAccentChanged) ~= "function" then
+        return nil
+    end
+    local ok, sub = pcall(function()
+        return hub:onThemeAccentChanged(callback)
+    end)
+    if not ok then
+        return nil
+    end
+    if type(sub) == "function" then
+        return sub
+    end
+    if type(sub) == "table" and type(sub.Disconnect) == "function" then
+        return function()
+            pcall(sub.Disconnect, sub)
+        end
+    end
+    if typeof(sub) == "RBXScriptConnection" then
+        return function()
+            pcall(function()
+                sub:Disconnect()
+            end)
+        end
+    end
+    return nil
 end
 
 local function makeCorner(parent, radiusScale, radiusOffset)
@@ -217,8 +256,8 @@ local function buildShell(parent)
 
     local root = Instance.new("Frame")
     root.Name = "RadarRoot"
-    root.Size = UDim2.fromOffset(176, 202)
-    root.Position = UDim2.new(1, -190, 0, 62)
+    root.Size = UDim2.fromOffset(196, 232)
+    root.Position = UDim2.new(1, -210, 0, 62)
     root.BackgroundColor3 = COLOR_BG
     root.BorderSizePixel = 0
     root.Active = true
@@ -237,7 +276,7 @@ local function buildShell(parent)
 
     local header = Instance.new("Frame")
     header.Name = "Header"
-    header.Size = UDim2.new(1, 0, 0, 24)
+    header.Size = UDim2.new(1, 0, 0, 28)
     header.Position = UDim2.fromOffset(0, 2)
     header.BackgroundColor3 = COLOR_CARD
     header.BorderSizePixel = 0
@@ -245,8 +284,8 @@ local function buildShell(parent)
     header.Parent = root
 
     local titleLbl = Instance.new("TextLabel")
-    titleLbl.Size = UDim2.fromOffset(42, 22)
-    titleLbl.Position = UDim2.fromOffset(8, 1)
+    titleLbl.Size = UDim2.fromOffset(40, 24)
+    titleLbl.Position = UDim2.fromOffset(8, 2)
     titleLbl.BackgroundTransparency = 1
     titleLbl.Font = Enum.Font.GothamBold
     titleLbl.TextSize = 10
@@ -256,11 +295,11 @@ local function buildShell(parent)
     titleLbl.Parent = header
 
     local rangeLbl = Instance.new("TextLabel")
-    rangeLbl.Size = UDim2.fromOffset(36, 22)
-    rangeLbl.Position = UDim2.fromOffset(48, 1)
+    rangeLbl.Size = UDim2.fromOffset(40, 24)
+    rangeLbl.Position = UDim2.fromOffset(49, 2)
     rangeLbl.BackgroundTransparency = 1
     rangeLbl.Font = Enum.Font.GothamMedium
-    rangeLbl.TextSize = 9
+    rangeLbl.TextSize = 10
     rangeLbl.TextColor3 = COLOR_MUTED
     rangeLbl.TextXAlignment = Enum.TextXAlignment.Left
     rangeLbl.Text = ZOOM_LEVELS[2].text
@@ -269,13 +308,13 @@ local function buildShell(parent)
     local function makeMicroBtn(name, text, xOffset, width)
         local b = Instance.new("TextButton")
         b.Name = name
-        b.Size = UDim2.fromOffset(width, 16)
-        b.Position = UDim2.new(1, xOffset, 0, 4)
+        b.Size = UDim2.fromOffset(math.max(28, width), 24)
+        b.Position = UDim2.new(1, xOffset, 0, 2)
         b.BackgroundColor3 = COLOR_BG
         b.BorderSizePixel = 0
         b.AutoButtonColor = false
         b.Font = Enum.Font.GothamBold
-        b.TextSize = 9
+        b.TextSize = 10
         b.TextColor3 = COLOR_TEXT
         b.Text = text
         b.Parent = header
@@ -284,15 +323,15 @@ local function buildShell(parent)
         return b, st
     end
 
-    local zoomBtn = makeMicroBtn("ZoomBtn", ZOOM_LEVELS[2].label, -76, 24)
-    local arBtn, arStroke = makeMicroBtn("ArBtn", "AR", -48, 24)
-    local closeBtn = makeMicroBtn("CloseBtn", "X", -20, 16)
+    local zoomBtn = makeMicroBtn("ZoomBtn", ZOOM_LEVELS[2].label, -100, 30)
+    local arBtn, arStroke = makeMicroBtn("ArBtn", "AR", -66, 30)
+    local closeBtn = makeMicroBtn("CloseBtn", "X", -32, 28)
     closeBtn.TextColor3 = COLOR_DANGER
 
     local scope = Instance.new("Frame")
     scope.Name = "Scope"
     scope.Size = UDim2.fromOffset(SCOPE_SIZE, SCOPE_SIZE)
-    scope.Position = UDim2.fromOffset(9, 28)
+    scope.Position = UDim2.fromOffset(9, 34)
     scope.BackgroundColor3 = COLOR_SCOPE
     scope.BorderSizePixel = 0
     scope.ClipsDescendants = true
@@ -331,12 +370,12 @@ local function buildShell(parent)
     end
 
     local northLbl = Instance.new("TextLabel")
-    northLbl.Size = UDim2.fromOffset(14, 10)
+    northLbl.Size = UDim2.fromOffset(16, 12)
     northLbl.AnchorPoint = Vector2.new(0.5, 0)
     northLbl.Position = UDim2.new(0.5, 0, 0, 2)
     northLbl.BackgroundTransparency = 1
     northLbl.Font = Enum.Font.GothamBold
-    northLbl.TextSize = 8
+    northLbl.TextSize = 10
     northLbl.TextColor3 = COLOR_MUTED
     northLbl.Text = "N"
     northLbl.ZIndex = 2
@@ -369,11 +408,11 @@ local function buildShell(parent)
 
     local footer = Instance.new("TextLabel")
     footer.Name = "Footer"
-    footer.Size = UDim2.new(1, -14, 0, 14)
-    footer.Position = UDim2.fromOffset(7, 187)
+    footer.Size = UDim2.new(1, -16, 0, 16)
+    footer.Position = UDim2.fromOffset(8, 214)
     footer.BackgroundTransparency = 1
     footer.Font = Enum.Font.GothamMedium
-    footer.TextSize = 9
+    footer.TextSize = 11
     footer.TextColor3 = COLOR_MUTED
     footer.TextXAlignment = Enum.TextXAlignment.Left
     footer.TextTruncate = Enum.TextTruncate.AtEnd
@@ -408,31 +447,41 @@ local function createBlipPools(scope, guiParent, conns, hub)
         local btn = Instance.new("TextButton")
         btn.Name = "ZoneBlip_" .. tostring(i)
         btn.AnchorPoint = Vector2.new(0.5, 0.5)
-        btn.Size = UDim2.fromOffset(10, 10)
-        btn.BackgroundColor3 = COLOR_ACTIVE
+        btn.Size = UDim2.fromOffset(TOUCH_BLIP_HITBOX, TOUCH_BLIP_HITBOX)
+        btn.BackgroundTransparency = 1
         btn.BorderSizePixel = 0
         btn.AutoButtonColor = false
         btn.Text = ""
         btn.Visible = false
         btn.ZIndex = 4
         btn.Parent = scope
-        makeCorner(btn, 1, 0)
-        makeStroke(btn, COLOR_BG, 1, 0.2)
+
+        local dot = Instance.new("Frame")
+        dot.Name = "Dot"
+        dot.AnchorPoint = Vector2.new(0.5, 0.5)
+        dot.Position = UDim2.fromScale(0.5, 0.5)
+        dot.Size = UDim2.fromOffset(9, 9)
+        dot.BackgroundColor3 = COLOR_ACTIVE
+        dot.BorderSizePixel = 0
+        dot.ZIndex = 4
+        dot.Parent = btn
+        makeCorner(dot, 1, 0)
+        makeStroke(dot, COLOR_BG, 1, 0.2)
 
         local tag = Instance.new("TextLabel")
         tag.Name = "Tag"
-        tag.Size = UDim2.fromOffset(22, 9)
+        tag.Size = UDim2.fromOffset(30, 12)
         tag.AnchorPoint = Vector2.new(0.5, 0)
-        tag.Position = UDim2.new(0.5, 0, 1, 1)
+        tag.Position = UDim2.new(0.5, 0, 0.5, 6)
         tag.BackgroundTransparency = 1
         tag.Font = Enum.Font.GothamBold
-        tag.TextSize = 7
+        tag.TextSize = 10
         tag.TextColor3 = COLOR_TEXT
         tag.Text = ""
         tag.ZIndex = 4
         tag.Parent = btn
 
-        local slot = { btn = btn, tag = tag, zone = nil }
+        local slot = { btn = btn, dot = dot, tag = tag, zone = nil }
         table.insert(conns, btn.MouseButton1Click:Connect(function()
             local z = slot.zone
             if not z or not z.position then
@@ -452,18 +501,28 @@ local function createBlipPools(scope, guiParent, conns, hub)
         local btn = Instance.new("TextButton")
         btn.Name = "PlayerBlip_" .. tostring(i)
         btn.AnchorPoint = Vector2.new(0.5, 0.5)
-        btn.Size = UDim2.fromOffset(7, 7)
-        btn.BackgroundColor3 = COLOR_MUTED
+        btn.Size = UDim2.fromOffset(TOUCH_BLIP_HITBOX, TOUCH_BLIP_HITBOX)
+        btn.BackgroundTransparency = 1
         btn.BorderSizePixel = 0
         btn.AutoButtonColor = false
         btn.Text = ""
         btn.Visible = false
         btn.ZIndex = 5
         btn.Parent = scope
-        makeCorner(btn, 1, 0)
-        makeStroke(btn, COLOR_BG, 1, 0.25)
 
-        local slot = { btn = btn, info = nil }
+        local dot = Instance.new("Frame")
+        dot.Name = "Dot"
+        dot.AnchorPoint = Vector2.new(0.5, 0.5)
+        dot.Position = UDim2.fromScale(0.5, 0.5)
+        dot.Size = UDim2.fromOffset(7, 7)
+        dot.BackgroundColor3 = COLOR_MUTED
+        dot.BorderSizePixel = 0
+        dot.ZIndex = 5
+        dot.Parent = btn
+        makeCorner(dot, 1, 0)
+        makeStroke(dot, COLOR_BG, 1, 0.25)
+
+        local slot = { btn = btn, dot = dot, info = nil }
         table.insert(conns, btn.MouseButton1Click:Connect(function()
             local info = slot.info
             if not info then
@@ -558,9 +617,9 @@ local function updateZoneBlips(zonePool, myPos, range, activeZoneId)
                 local px, pz, clamped = projectToScope(dx, dz, range)
                 slot.zone = z
                 slot.btn.Position = UDim2.fromOffset(px, pz)
-                slot.btn.BackgroundColor3 = color
-                slot.btn.BackgroundTransparency = clamped and 0.35 or 0
-                slot.btn.Size = isActive and UDim2.fromOffset(11, 11) or UDim2.fromOffset(9, 9)
+                slot.dot.BackgroundColor3 = color
+                slot.dot.BackgroundTransparency = clamped and 0.35 or 0
+                slot.dot.Size = isActive and UDim2.fromOffset(11, 11) or UDim2.fromOffset(9, 9)
                 slot.tag.Text = "Z" .. tostring(z.id)
                 slot.tag.TextColor3 = isActive and COLOR_BLITZ or COLOR_TEXT
                 slot.btn.Visible = true
@@ -616,7 +675,7 @@ local function updatePlayerBlips(playerPool, myPos, range, proxRadius)
                     end
                     slot.info = { name = plr.Name, dist = dist, verdict = verdict }
                     slot.btn.Position = UDim2.fromOffset(px, pz)
-                    slot.btn.BackgroundColor3 = color
+                    slot.dot.BackgroundColor3 = color
                     slot.btn.Visible = true
                 end
             end
@@ -757,7 +816,7 @@ function TacticalRadar.create(hub, _opts)
     local zoomIdx = 2
     local lastFooterSig = ""
     local destroyed = false
-    local accentColor = (hub and type(hub.getAccentColor) == "function" and hub:getAccentColor()) or COLOR_GOLD
+    local accentColor = resolveAccentColor(hub)
     local dangerBorderActive = false
     local unsubAccent = nil
 
@@ -996,13 +1055,11 @@ function TacticalRadar.create(hub, _opts)
         end
     end))
 
-    if hub and type(hub.onThemeAccentChanged) == "function" then
-        unsubAccent = hub:onThemeAccentChanged(function(nextCol)
-            if not destroyed then
-                applyThemeAccent(nextCol)
-            end
-        end)
-    end
+    unsubAccent = subscribeThemeAccent(hub, function(nextCol)
+        if not destroyed then
+            applyThemeAccent(nextCol)
+        end
+    end)
     applyThemeAccent(accentColor)
     syncZoomLabel()
     applyVisibility()

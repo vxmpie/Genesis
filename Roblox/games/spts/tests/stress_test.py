@@ -16953,6 +16953,68 @@ def test_v10_0_phase_4a_sovereign_os_kernel() -> None:
     )
 
 
+def test_v10_0_phase_4b_contracts() -> None:
+    snap_path = SPTS_SRC / "ui" / "telemetry_snapshot.lua"
+    radar_path = SPTS_SRC / "ui" / "tactical_radar.lua"
+    oracle_path = SPTS_SRC / "ui" / "oracle.lua"
+    gear_path = SPTS_SRC / "services" / "gear_service.lua"
+
+    check("v10.0.P4B.TelemetrySnapshotExists", snap_path.is_file(), "Missing src/ui/telemetry_snapshot.lua")
+    if snap_path.is_file():
+        snap_src = snap_path.read_text(encoding="utf-8")
+        gear_src = gear_path.read_text(encoding="utf-8")
+        compact_fn = snap_src.split("local function buildCompact(", 1)[1].split("local function buildFull(", 1)[0]
+        check(
+            "v10.0.P4B.TelemetrySnapshotContracts",
+            "COMPACT_TTL = 3.0" in snap_src
+            and "FULL_TTL = 1.0" in snap_src
+            and "function TelemetrySnapshot.get(" in snap_src
+            and "function TelemetrySnapshot.invalidate(" in snap_src
+            and snap_src.count("GearService.buildOwnedItemGroups") == 1
+            and "pcall(GearService.isPackOwned, p.id, ownedPackGroups)" in snap_src
+            and "function GearService.buildOwnedItemGroups(" in gear_src
+            and "Watcher.getPerfSnapshot()" not in compact_fn
+            and "State.getAllStats()" not in compact_fn
+            and "getMultiplierBreakdown" in snap_src
+            and "getPendingTokenGiftInfo" in snap_src
+            and "AcceptGifts == false" in snap_src
+            and "f2pVerified" in snap_src
+            and "aliveDefcon" in snap_src
+            and "brainDecision" in snap_src
+            and "tokenRoi" in snap_src,
+            "telemetry_snapshot.lua missing TTLs, single-pass pack groups, compact guards, or required fields",
+        )
+
+    radar_src = radar_path.read_text(encoding="utf-8")
+    text_sizes = [int(x) for x in re.findall(r"\.TextSize\s*=\s*(\d+)", radar_src)]
+    min_text = min(text_sizes) if text_sizes else 0
+    check(
+        "v10.0.P4B.TacticalRadarTouchAndTheme",
+        min_text >= 10
+        and "TOUCH_BLIP_HITBOX = 18" in radar_src
+        and "UDim2.fromOffset(math.max(28, width), 24)" in radar_src
+        and "footer.TextSize = 11" in radar_src
+        and "resolveAccentColor(hub)" in radar_src
+        and "subscribeThemeAccent(hub," in radar_src,
+        f"min_text_size={min_text}",
+    )
+
+    oracle_src = oracle_path.read_text(encoding="utf-8")
+    check(
+        "v10.0.P4B.OracleV141Contracts",
+        'claim_token_gift' in oracle_src
+        and "Top-Up (" in oracle_src
+        and "partial_pay_multi" in oracle_src
+        and "up_partial_pay_enabled" in oracle_src
+        and "tokens < 50000" in oracle_src
+        and "Partial-Pay " in oracle_src
+        and "{ allowPartial = true }" in oracle_src
+        and "snap.multipliers" in oracle_src
+        and "snap.pendingGift" in oracle_src,
+        "oracle.lua missing v1.41 Top-Up or Partial-Pay recommendations",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.2.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -17108,6 +17170,7 @@ def main() -> int:
     test_v10_0_phase_3b_contracts()
     test_v10_0_phase_3c_polish()
     test_v10_0_phase_4a_sovereign_os_kernel()
+    test_v10_0_phase_4b_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

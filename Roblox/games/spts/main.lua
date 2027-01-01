@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v9.2.0",
-    commit = "89646f5",
-    builtAt = "2027-01-01 14:11",
+    commit = "88323b8",
+    builtAt = "2027-01-01 20:09",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "88323b8", date = "2027-01-01", message = "feat(ui): v10.0 Phase 4A build Genesis Sovereign OS headless native UI kernel" },
+        { hash = "faa296d", date = "2027-01-01", message = "build(spts): bundle Wave 3 (Phase 3A-3C, 42 modules) main.lua from 89646f5" },
         { hash = "89646f5", date = "2027-01-01", message = "fix(spts): v10.0 Phase 3C Wave 3 polish (Workspace local, in-place Dodge conns, fast Upgrade gate & clean Milestone filter)" },
         { hash = "4ad6d83", date = "2027-01-01", message = "perf(spts): v10.0 Phase 3B Rep/Dodge split, sleep Stepped, ring Watchdog & schema 1000" },
         { hash = "c23a9aa", date = "2027-01-01", message = "build(spts): bundle v10.0 Phase 3A modular split main.lua from 64df4a8" },
         { hash = "64df4a8", date = "2027-01-01", message = "refactor(spts): v10.0 Phase 3A decompose train_service & combat_service into 8 modular files" },
         { hash = "7ac6f16", date = "2027-01-01", message = "build(spts): bundle Wave 2 (Phase 2A-2D) main.lua from 9b3e069" },
         { hash = "9b3e069", date = "2027-01-01", message = "fix(spts): v10.0 Phase 2D Wave 2 review hotfixes (emergency SkyPerch, Fly/Meditate race, close PKer self-filter & pierce radius)" },
-        { hash = "a3e5fbd", date = "2027-01-01", message = "feat(spts): v10.0 Phase 2C PvP Ghost-Step JK=0, Radar/KillLog/AutoBest & init loop fixes" },
-        { hash = "c826435", date = "2027-01-01", message = "feat(spts): v10.0 Phase 2B Combat v6 pierce shield & TrainService zero-stall/DEFCON1 hardening" },
     },
 }
 end
@@ -28301,6 +28301,16 @@ local function buildOwnedItemGroups(data, cfgItems)
     return ownedGroups
 end
 
+function GearService.buildOwnedItemGroups(data, cfgItems)
+    local srcData = type(data) == "table" and data or State.getClientData()
+    local srcCfgItems = cfgItems
+    if type(srcCfgItems) ~= "table" then
+        local itemCfg = Registry.getItemConfig()
+        srcCfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
+    end
+    return buildOwnedItemGroups(srcData, srcCfgItems)
+end
+
 function GearService.isPackOwned(packId, prebuiltGroups)
     local packItems = Registry.getPackItems(packId)
     if #packItems == 0 then
@@ -49830,15 +49840,23 @@ local function syncOption(hub, key, val)
     end
 end
 
-local function addBreakpointCandidates(list)
+local function addBreakpointCandidates(list, snap)
+    local snapBps = type(snap) == "table" and type(snap.breakpoints) == "table" and snap.breakpoints or nil
     for _, stat in ipairs(TRAIN_STATS) do
-        local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
-        if okBp and type(bp) == "table" then
+        local bp = snapBps and snapBps[stat] or nil
+        if bp == nil then
+            local okBp, fetched = pcall(Registry.getNextTrainingBreakpoint, stat)
+            if okBp and type(fetched) == "table" then
+                bp = fetched
+            end
+        end
+        if type(bp) == "table" then
             local pct = tonumber(bp.progressPct) or 0
             local jump = tonumber(bp.jumpMult) or 1
             if pct >= 75 and jump >= 2 then
                 local need = math.max(0, (tonumber(bp.req) or 0) - (tonumber(bp.current) or 0))
-                local rateSec = tonumber(State.getRollingRatePerSec(stat)) or 0
+                local rateSec = (type(snap) == "table" and type(snap.rates) == "table" and tonumber(snap.rates[stat]))
+                    or (tonumber(State.getRollingRatePerSec(stat)) or 0)
                 local etaOrNeed
                 if isFinite(rateSec) and rateSec > 0 and need > 0 then
                     etaOrNeed = State.formatDuration(need / rateSec)
@@ -49863,33 +49881,57 @@ local function addBreakpointCandidates(list)
 end
 
 local function addClaimCandidate(list, snap)
-    local giftAmt = tonumber((snap and snap.pendingTokenGift) or (type(State.getPendingTokenGift) == "function" and State.getPendingTokenGift()) or 0) or 0
+    local giftInfo = type(snap) == "table" and type(snap.pendingGift) == "table" and snap.pendingGift or nil
+    if not giftInfo and type(State.getPendingTokenGiftInfo) == "function" then
+        local okGift, fetched = pcall(State.getPendingTokenGiftInfo)
+        if okGift and type(fetched) == "table" then
+            giftInfo = fetched
+        end
+    end
+    local giftAmt = tonumber((giftInfo and giftInfo.amount) or (snap and snap.pendingTokenGift) or (type(State.getPendingTokenGift) == "function" and State.getPendingTokenGift()) or 0) or 0
+    local giftKind = (giftInfo and type(giftInfo.kind) == "string" and #giftInfo.kind > 0) and giftInfo.kind or nil
+
+    if giftAmt > 0 then
+        table.insert(list, {
+            id = "claim_token_gift",
+            score = 99,
+            left = "TOP-UP",
+            mid = "Claim +" .. State.formatNumber(giftAmt) .. " Top-Up (" .. tostring(giftKind or "Gift") .. ")",
+            right = "READY",
+            sub = "Tap: Claim Rank Token Top-Up now",
+            pct = 100,
+            color = "active",
+            actionKind = "claim_token_gift",
+            actionArg = giftKind,
+        })
+    end
+
     local mainReady = false
     pcall(function()
         mainReady = QuestService.isMainQuestReady() == true
     end)
 
     local specialReadyName = nil
-    pcall(function()
-        local evSnap = Registry.getLiveEventsSnapshot()
-        if type(evSnap) == "table" and type(evSnap.quests) == "table" then
-            for _, q in ipairs(evSnap.quests) do
-                if type(q) == "table" and q.claimed ~= true and q.readyToClaim == true then
-                    specialReadyName = tostring(q.name or q.id or "Special Quest")
-                    break
-                end
+    local evSnap = type(snap) == "table" and type(snap.liveEvents) == "table" and snap.liveEvents or nil
+    if not evSnap then
+        pcall(function()
+            evSnap = Registry.getLiveEventsSnapshot()
+        end)
+    end
+    if type(evSnap) == "table" and type(evSnap.quests) == "table" then
+        for _, q in ipairs(evSnap.quests) do
+            if type(q) == "table" and q.claimed ~= true and q.readyToClaim == true then
+                specialReadyName = tostring(q.name or q.id or "Special Quest")
+                break
             end
         end
-    end)
+    end
 
-    if giftAmt <= 0 and (not mainReady) and (not specialReadyName) then
+    if (not mainReady) and (not specialReadyName) then
         return
     end
 
     local parts = {}
-    if giftAmt > 0 then
-        table.insert(parts, "4x Gift +" .. State.formatNumber(giftAmt) .. " Tok")
-    end
     if mainReady then
         table.insert(parts, "Main Quest Ready")
     end
@@ -49898,7 +49940,7 @@ local function addClaimCandidate(list, snap)
     end
     table.insert(list, {
         id = "claim_rewards",
-        score = (giftAmt > 0) and 98 or 93,
+        score = 93,
         left = "CLAIM",
         mid = table.concat(parts, " | "),
         right = "READY",
@@ -49910,19 +49952,28 @@ local function addClaimCandidate(list, snap)
     })
 end
 
-local function addUpgradeCandidate(list)
+local function addUpgradeCandidate(list, snap)
     local okAllowed, allowed = pcall(UpgradeService.getAllowedStats)
     if not okAllowed or type(allowed) ~= "table" or #allowed == 0 then
         return
     end
-    local tokens = tonumber(State.getStat("Tokens")) or 0
+    local snapStats = type(snap) == "table" and type(snap.stats) == "table" and snap.stats or nil
+    local snapUps = type(snap) == "table" and type(snap.upgrades) == "table" and snap.upgrades or nil
+    local tokens = tonumber(snapStats and snapStats.Tokens) or tonumber(State.getStat("Tokens")) or 0
     local reserve = math.max(0, tonumber(Config.get("up_token_reserve")) or 0)
     local bestSave = nil
 
     for _, code in ipairs(allowed) do
-        local okInfo, price, nextMulti = pcall(UpgradeService.getUpgradeInfo, code)
-        price = okInfo and (tonumber(price) or 0) or 0
-        nextMulti = okInfo and (tonumber(nextMulti) or 0) or 0
+        local cached = snapUps and snapUps[code] or nil
+        local price, nextMulti
+        if type(cached) == "table" then
+            price = tonumber(cached.price) or 0
+            nextMulti = tonumber(cached.nextMulti) or 0
+        else
+            local okInfo, p, nm = pcall(UpgradeService.getUpgradeInfo, code)
+            price = okInfo and (tonumber(p) or 0) or 0
+            nextMulti = okInfo and (tonumber(nm) or 0) or 0
+        end
         if price > 0 then
             if tokens >= (price + reserve) then
                 table.insert(list, {
@@ -49967,27 +50018,89 @@ local function addUpgradeCandidate(list)
     end
 end
 
-local function addPackCandidate(list)
-    local okSum, _, nextId = pcall(GearService.getPackPlannerSummary)
-    if not okSum or nextId == nil then
+local function addPartialPayCandidate(list, snap)
+    local partialDisabled = (Config.get("up_partial_pay_enabled") == false)
+    local manualMode = (Config.get("up_auto_multi") ~= true)
+    if not (partialDisabled or manualMode) then
         return
     end
-    local okPacks, packs = pcall(Registry.getPacks)
-    if not okPacks or type(packs) ~= "table" then
+    local snapStats = type(snap) == "table" and type(snap.stats) == "table" and snap.stats or nil
+    local tokens = tonumber(snapStats and snapStats.Tokens) or tonumber(State.getStat("Tokens")) or 0
+    if tokens < 50000 then
         return
     end
-    local price = 0
-    for _, p in ipairs(packs) do
-        if type(p) == "table" and p.id == nextId then
-            price = tonumber(p.price) or 0
-            break
+    local stat = tostring((type(snap) == "table" and snap.activeStat) or State.activeTrainStat or Config.get("tr_stat") or "FS")
+    local bd = (type(snap) == "table" and type(snap.multipliers) == "table" and snap.multipliers[stat]) or nil
+    if type(bd) ~= "table" and type(State.getMultiplierBreakdown) == "function" then
+        local okBd, fetched = pcall(State.getMultiplierBreakdown, stat)
+        if okBd and type(fetched) == "table" then
+            bd = fetched
         end
     end
-    if price <= 0 then
+    if type(bd) ~= "table" or bd.isMaxed == true then
         return
     end
-    local x9Cost = price * 9
-    local shards = tonumber(State.getStat("Shards")) or 0
+    local fullPrice = tonumber(bd.fullPrice) or 0
+    local remainingPrice = tonumber(bd.remainingPrice) or 0
+    local base = tonumber(bd.base) or 1
+    local nextMulti = tonumber(bd.nextMulti) or 0
+    local paid = tonumber(bd.paid) or 0
+    local paidRatio = tonumber(bd.paidRatio) or 0
+    local effectiveMulti = tonumber(bd.effectiveMulti) or base
+    if fullPrice <= 0 or remainingPrice <= tokens or nextMulti <= base or effectiveMulti <= 0 then
+        return
+    end
+    local deltaRatio = math.clamp(tokens / fullPrice, 0, math.max(0, 1 - paidRatio))
+    local newEffective = math.min(nextMulti, effectiveMulti + (nextMulti - base) * deltaRatio)
+    local boostPct = ((newEffective - effectiveMulti) / effectiveMulti) * 100
+    if not isFinite(boostPct) or boostPct <= 0 then
+        return
+    end
+    table.insert(list, {
+        id = "partial_pay_" .. stat,
+        score = 91.5,
+        left = "Partial-Pay " .. stat,
+        mid = string.format("+%.1f%% speed now! (%s/%s)", boostPct, State.formatNumber(tokens), State.formatNumber(remainingPrice)),
+        right = State.formatNumber(tokens) .. " Tok",
+        sub = "Tap: Partial-Pay " .. stat .. " (v1.41 instant boost)",
+        pct = math.clamp(((paid + tokens) / fullPrice) * 100, 0, 100),
+        color = "gold",
+        actionKind = "partial_pay_multi",
+        actionArg = stat,
+    })
+end
+
+local function addPackCandidate(list, snap)
+    local nextId = nil
+    local x9Cost = 0
+    local pc = type(snap) == "table" and type(snap.packCompletion) == "table" and snap.packCompletion or nil
+    if pc and pc.nextId ~= nil and (tonumber(pc.x9Cost) or 0) > 0 then
+        nextId = pc.nextId
+        x9Cost = tonumber(pc.x9Cost) or 0
+    else
+        local okSum, _, idFromSum = pcall(GearService.getPackPlannerSummary)
+        if not okSum or idFromSum == nil then
+            return
+        end
+        nextId = idFromSum
+        local okPacks, packs = pcall(Registry.getPacks)
+        if not okPacks or type(packs) ~= "table" then
+            return
+        end
+        local price = 0
+        for _, p in ipairs(packs) do
+            if type(p) == "table" and p.id == nextId then
+                price = tonumber(p.price) or 0
+                break
+            end
+        end
+        if price <= 0 then
+            return
+        end
+        x9Cost = price * 9
+    end
+    local snapStats = type(snap) == "table" and type(snap.stats) == "table" and snap.stats or nil
+    local shards = tonumber(snapStats and snapStats.Shards) or tonumber(State.getStat("Shards")) or 0
     if shards >= x9Cost then
         table.insert(list, {
             id = "pack_x9_" .. tostring(nextId),
@@ -50144,10 +50257,11 @@ end
 
 function Oracle.getRecommendations(snap, _ctx)
     local candidates = {}
-    addBreakpointCandidates(candidates)
+    addBreakpointCandidates(candidates, snap)
     addClaimCandidate(candidates, snap)
-    addUpgradeCandidate(candidates)
-    addPackCandidate(candidates)
+    addUpgradeCandidate(candidates, snap)
+    addPartialPayCandidate(candidates, snap)
+    addPackCandidate(candidates, snap)
     addShopCollectionCandidate(candidates)
     addTimeCoinAndGuardianCandidate(candidates)
 
@@ -50195,6 +50309,27 @@ function Oracle.execute(rec, hub, ctx)
         State.setPaused(State.updateGuardPaused == true)
         Config.flushIfDirty(true)
         return true, "Switched to " .. stat .. " push"
+    end
+
+    if kind == "claim_token_gift" then
+        local giftKind = (type(arg) == "string" and #arg > 0) and arg or nil
+        local okCall, okFire = pcall(State.fireRemote, giftKind and { "TokenGift_Request", "Claim", giftKind } or { "TokenGift_Request", "Claim" })
+        if not okCall then
+            return false, "Token Top-Up error: " .. tostring(okFire)
+        end
+        return okFire == true, okFire and ("Claiming Token Top-Up (" .. tostring(giftKind or "Gift") .. ")") or "Token Top-Up claim failed"
+    end
+
+    if kind == "partial_pay_multi" then
+        local code = tostring(arg or "")
+        if code == "" then
+            return false, "No stat code specified"
+        end
+        local okCall, okUp, msg = pcall(UpgradeService.upgradeStat, code, { allowPartial = true })
+        if not okCall then
+            return false, "Partial-Pay error: " .. tostring(okUp)
+        end
+        return okUp == true, tostring(msg or (okUp and ("Partial-Paid " .. code .. " multiplier") or (code .. " partial-pay failed")))
     end
 
     if kind == "claim_rewards" then
@@ -56467,12 +56602,13 @@ local COLOR_DANGER = Color3.fromHex("F87171")
 local COLOR_MUTED = Color3.fromHex("94A3B8")
 local COLOR_TEXT = Color3.fromHex("F1F5F9")
 
-local SCOPE_SIZE = 158
+local SCOPE_SIZE = 178
 local SCOPE_HALF = SCOPE_SIZE * 0.5
-local BLIP_PAD = 9
+local BLIP_PAD = 11
 local MAX_ZONE_BLIPS = 12
 local MAX_PLAYER_BLIPS = 12
 local MAX_AR_BEACONS = 4
+local TOUCH_BLIP_HITBOX = 18
 
 local ZOOM_LEVELS = {
     { label = "1x", range = 450, text = "450m" },
@@ -56502,6 +56638,44 @@ local function ensureIdentity(hub)
     if hub and type(hub.ensureIdentity) == "function" then
         pcall(hub.ensureIdentity, hub)
     end
+end
+
+local function resolveAccentColor(hub)
+    if type(hub) == "table" and type(hub.getAccentColor) == "function" then
+        local ok, col = pcall(hub.getAccentColor, hub)
+        if ok and typeof(col) == "Color3" then
+            return col
+        end
+    end
+    return COLOR_GOLD
+end
+
+local function subscribeThemeAccent(hub, callback)
+    if type(hub) ~= "table" or type(hub.onThemeAccentChanged) ~= "function" then
+        return nil
+    end
+    local ok, sub = pcall(function()
+        return hub:onThemeAccentChanged(callback)
+    end)
+    if not ok then
+        return nil
+    end
+    if type(sub) == "function" then
+        return sub
+    end
+    if type(sub) == "table" and type(sub.Disconnect) == "function" then
+        return function()
+            pcall(sub.Disconnect, sub)
+        end
+    end
+    if typeof(sub) == "RBXScriptConnection" then
+        return function()
+            pcall(function()
+                sub:Disconnect()
+            end)
+        end
+    end
+    return nil
 end
 
 local function makeCorner(parent, radiusScale, radiusOffset)
@@ -56657,8 +56831,8 @@ local function buildShell(parent)
 
     local root = Instance.new("Frame")
     root.Name = "RadarRoot"
-    root.Size = UDim2.fromOffset(176, 202)
-    root.Position = UDim2.new(1, -190, 0, 62)
+    root.Size = UDim2.fromOffset(196, 232)
+    root.Position = UDim2.new(1, -210, 0, 62)
     root.BackgroundColor3 = COLOR_BG
     root.BorderSizePixel = 0
     root.Active = true
@@ -56677,7 +56851,7 @@ local function buildShell(parent)
 
     local header = Instance.new("Frame")
     header.Name = "Header"
-    header.Size = UDim2.new(1, 0, 0, 24)
+    header.Size = UDim2.new(1, 0, 0, 28)
     header.Position = UDim2.fromOffset(0, 2)
     header.BackgroundColor3 = COLOR_CARD
     header.BorderSizePixel = 0
@@ -56685,8 +56859,8 @@ local function buildShell(parent)
     header.Parent = root
 
     local titleLbl = Instance.new("TextLabel")
-    titleLbl.Size = UDim2.fromOffset(42, 22)
-    titleLbl.Position = UDim2.fromOffset(8, 1)
+    titleLbl.Size = UDim2.fromOffset(40, 24)
+    titleLbl.Position = UDim2.fromOffset(8, 2)
     titleLbl.BackgroundTransparency = 1
     titleLbl.Font = Enum.Font.GothamBold
     titleLbl.TextSize = 10
@@ -56696,11 +56870,11 @@ local function buildShell(parent)
     titleLbl.Parent = header
 
     local rangeLbl = Instance.new("TextLabel")
-    rangeLbl.Size = UDim2.fromOffset(36, 22)
-    rangeLbl.Position = UDim2.fromOffset(48, 1)
+    rangeLbl.Size = UDim2.fromOffset(40, 24)
+    rangeLbl.Position = UDim2.fromOffset(49, 2)
     rangeLbl.BackgroundTransparency = 1
     rangeLbl.Font = Enum.Font.GothamMedium
-    rangeLbl.TextSize = 9
+    rangeLbl.TextSize = 10
     rangeLbl.TextColor3 = COLOR_MUTED
     rangeLbl.TextXAlignment = Enum.TextXAlignment.Left
     rangeLbl.Text = ZOOM_LEVELS[2].text
@@ -56709,13 +56883,13 @@ local function buildShell(parent)
     local function makeMicroBtn(name, text, xOffset, width)
         local b = Instance.new("TextButton")
         b.Name = name
-        b.Size = UDim2.fromOffset(width, 16)
-        b.Position = UDim2.new(1, xOffset, 0, 4)
+        b.Size = UDim2.fromOffset(math.max(28, width), 24)
+        b.Position = UDim2.new(1, xOffset, 0, 2)
         b.BackgroundColor3 = COLOR_BG
         b.BorderSizePixel = 0
         b.AutoButtonColor = false
         b.Font = Enum.Font.GothamBold
-        b.TextSize = 9
+        b.TextSize = 10
         b.TextColor3 = COLOR_TEXT
         b.Text = text
         b.Parent = header
@@ -56724,15 +56898,15 @@ local function buildShell(parent)
         return b, st
     end
 
-    local zoomBtn = makeMicroBtn("ZoomBtn", ZOOM_LEVELS[2].label, -76, 24)
-    local arBtn, arStroke = makeMicroBtn("ArBtn", "AR", -48, 24)
-    local closeBtn = makeMicroBtn("CloseBtn", "X", -20, 16)
+    local zoomBtn = makeMicroBtn("ZoomBtn", ZOOM_LEVELS[2].label, -100, 30)
+    local arBtn, arStroke = makeMicroBtn("ArBtn", "AR", -66, 30)
+    local closeBtn = makeMicroBtn("CloseBtn", "X", -32, 28)
     closeBtn.TextColor3 = COLOR_DANGER
 
     local scope = Instance.new("Frame")
     scope.Name = "Scope"
     scope.Size = UDim2.fromOffset(SCOPE_SIZE, SCOPE_SIZE)
-    scope.Position = UDim2.fromOffset(9, 28)
+    scope.Position = UDim2.fromOffset(9, 34)
     scope.BackgroundColor3 = COLOR_SCOPE
     scope.BorderSizePixel = 0
     scope.ClipsDescendants = true
@@ -56771,12 +56945,12 @@ local function buildShell(parent)
     end
 
     local northLbl = Instance.new("TextLabel")
-    northLbl.Size = UDim2.fromOffset(14, 10)
+    northLbl.Size = UDim2.fromOffset(16, 12)
     northLbl.AnchorPoint = Vector2.new(0.5, 0)
     northLbl.Position = UDim2.new(0.5, 0, 0, 2)
     northLbl.BackgroundTransparency = 1
     northLbl.Font = Enum.Font.GothamBold
-    northLbl.TextSize = 8
+    northLbl.TextSize = 10
     northLbl.TextColor3 = COLOR_MUTED
     northLbl.Text = "N"
     northLbl.ZIndex = 2
@@ -56809,11 +56983,11 @@ local function buildShell(parent)
 
     local footer = Instance.new("TextLabel")
     footer.Name = "Footer"
-    footer.Size = UDim2.new(1, -14, 0, 14)
-    footer.Position = UDim2.fromOffset(7, 187)
+    footer.Size = UDim2.new(1, -16, 0, 16)
+    footer.Position = UDim2.fromOffset(8, 214)
     footer.BackgroundTransparency = 1
     footer.Font = Enum.Font.GothamMedium
-    footer.TextSize = 9
+    footer.TextSize = 11
     footer.TextColor3 = COLOR_MUTED
     footer.TextXAlignment = Enum.TextXAlignment.Left
     footer.TextTruncate = Enum.TextTruncate.AtEnd
@@ -56848,31 +57022,41 @@ local function createBlipPools(scope, guiParent, conns, hub)
         local btn = Instance.new("TextButton")
         btn.Name = "ZoneBlip_" .. tostring(i)
         btn.AnchorPoint = Vector2.new(0.5, 0.5)
-        btn.Size = UDim2.fromOffset(10, 10)
-        btn.BackgroundColor3 = COLOR_ACTIVE
+        btn.Size = UDim2.fromOffset(TOUCH_BLIP_HITBOX, TOUCH_BLIP_HITBOX)
+        btn.BackgroundTransparency = 1
         btn.BorderSizePixel = 0
         btn.AutoButtonColor = false
         btn.Text = ""
         btn.Visible = false
         btn.ZIndex = 4
         btn.Parent = scope
-        makeCorner(btn, 1, 0)
-        makeStroke(btn, COLOR_BG, 1, 0.2)
+
+        local dot = Instance.new("Frame")
+        dot.Name = "Dot"
+        dot.AnchorPoint = Vector2.new(0.5, 0.5)
+        dot.Position = UDim2.fromScale(0.5, 0.5)
+        dot.Size = UDim2.fromOffset(9, 9)
+        dot.BackgroundColor3 = COLOR_ACTIVE
+        dot.BorderSizePixel = 0
+        dot.ZIndex = 4
+        dot.Parent = btn
+        makeCorner(dot, 1, 0)
+        makeStroke(dot, COLOR_BG, 1, 0.2)
 
         local tag = Instance.new("TextLabel")
         tag.Name = "Tag"
-        tag.Size = UDim2.fromOffset(22, 9)
+        tag.Size = UDim2.fromOffset(30, 12)
         tag.AnchorPoint = Vector2.new(0.5, 0)
-        tag.Position = UDim2.new(0.5, 0, 1, 1)
+        tag.Position = UDim2.new(0.5, 0, 0.5, 6)
         tag.BackgroundTransparency = 1
         tag.Font = Enum.Font.GothamBold
-        tag.TextSize = 7
+        tag.TextSize = 10
         tag.TextColor3 = COLOR_TEXT
         tag.Text = ""
         tag.ZIndex = 4
         tag.Parent = btn
 
-        local slot = { btn = btn, tag = tag, zone = nil }
+        local slot = { btn = btn, dot = dot, tag = tag, zone = nil }
         table.insert(conns, btn.MouseButton1Click:Connect(function()
             local z = slot.zone
             if not z or not z.position then
@@ -56892,18 +57076,28 @@ local function createBlipPools(scope, guiParent, conns, hub)
         local btn = Instance.new("TextButton")
         btn.Name = "PlayerBlip_" .. tostring(i)
         btn.AnchorPoint = Vector2.new(0.5, 0.5)
-        btn.Size = UDim2.fromOffset(7, 7)
-        btn.BackgroundColor3 = COLOR_MUTED
+        btn.Size = UDim2.fromOffset(TOUCH_BLIP_HITBOX, TOUCH_BLIP_HITBOX)
+        btn.BackgroundTransparency = 1
         btn.BorderSizePixel = 0
         btn.AutoButtonColor = false
         btn.Text = ""
         btn.Visible = false
         btn.ZIndex = 5
         btn.Parent = scope
-        makeCorner(btn, 1, 0)
-        makeStroke(btn, COLOR_BG, 1, 0.25)
 
-        local slot = { btn = btn, info = nil }
+        local dot = Instance.new("Frame")
+        dot.Name = "Dot"
+        dot.AnchorPoint = Vector2.new(0.5, 0.5)
+        dot.Position = UDim2.fromScale(0.5, 0.5)
+        dot.Size = UDim2.fromOffset(7, 7)
+        dot.BackgroundColor3 = COLOR_MUTED
+        dot.BorderSizePixel = 0
+        dot.ZIndex = 5
+        dot.Parent = btn
+        makeCorner(dot, 1, 0)
+        makeStroke(dot, COLOR_BG, 1, 0.25)
+
+        local slot = { btn = btn, dot = dot, info = nil }
         table.insert(conns, btn.MouseButton1Click:Connect(function()
             local info = slot.info
             if not info then
@@ -56998,9 +57192,9 @@ local function updateZoneBlips(zonePool, myPos, range, activeZoneId)
                 local px, pz, clamped = projectToScope(dx, dz, range)
                 slot.zone = z
                 slot.btn.Position = UDim2.fromOffset(px, pz)
-                slot.btn.BackgroundColor3 = color
-                slot.btn.BackgroundTransparency = clamped and 0.35 or 0
-                slot.btn.Size = isActive and UDim2.fromOffset(11, 11) or UDim2.fromOffset(9, 9)
+                slot.dot.BackgroundColor3 = color
+                slot.dot.BackgroundTransparency = clamped and 0.35 or 0
+                slot.dot.Size = isActive and UDim2.fromOffset(11, 11) or UDim2.fromOffset(9, 9)
                 slot.tag.Text = "Z" .. tostring(z.id)
                 slot.tag.TextColor3 = isActive and COLOR_BLITZ or COLOR_TEXT
                 slot.btn.Visible = true
@@ -57056,7 +57250,7 @@ local function updatePlayerBlips(playerPool, myPos, range, proxRadius)
                     end
                     slot.info = { name = plr.Name, dist = dist, verdict = verdict }
                     slot.btn.Position = UDim2.fromOffset(px, pz)
-                    slot.btn.BackgroundColor3 = color
+                    slot.dot.BackgroundColor3 = color
                     slot.btn.Visible = true
                 end
             end
@@ -57197,7 +57391,7 @@ function TacticalRadar.create(hub, _opts)
     local zoomIdx = 2
     local lastFooterSig = ""
     local destroyed = false
-    local accentColor = (hub and type(hub.getAccentColor) == "function" and hub:getAccentColor()) or COLOR_GOLD
+    local accentColor = resolveAccentColor(hub)
     local dangerBorderActive = false
     local unsubAccent = nil
 
@@ -57436,13 +57630,11 @@ function TacticalRadar.create(hub, _opts)
         end
     end))
 
-    if hub and type(hub.onThemeAccentChanged) == "function" then
-        unsubAccent = hub:onThemeAccentChanged(function(nextCol)
-            if not destroyed then
-                applyThemeAccent(nextCol)
-            end
-        end)
-    end
+    unsubAccent = subscribeThemeAccent(hub, function(nextCol)
+        if not destroyed then
+            applyThemeAccent(nextCol)
+        end
+    end)
     applyThemeAccent(accentColor)
     syncZoomLabel()
     applyVisibility()
@@ -58764,6 +58956,456 @@ function Telemetry.getLoopLatencyRows(maxRows)
 end
 
 return Telemetry
+end
+
+-- ================= MODULE: ui/telemetry_snapshot =================
+__modules["ui/telemetry_snapshot"] = function(require)
+-- --- Services ---
+local RunService = game:GetService("RunService")
+
+-- --- Modules ---
+local Config = require("config")
+local Registry = require("registry")
+local State = require("state")
+local Watcher = require("watcher")
+local BrainService = require("services/brain_service")
+local CombatService = require("services/combat_service")
+local GearService = require("services/gear_service")
+local QuestService = require("services/quest_service")
+local TrainService = require("services/train_service")
+local UpgradeService = require("services/upgrade_service")
+
+-- --- Constants ---
+local TelemetrySnapshot = {
+    COMPACT_TTL = 3.0,
+    FULL_TTL = 1.0,
+}
+
+local ALL_STATS = { "FS", "BT", "PP", "MS", "JF" }
+local BREAKPOINT_STATS = { "BT", "FS", "PP" }
+local RATE_KEYS = { "FS", "BT", "PP", "MS", "JF", "Shards", "Tokens" }
+
+-- --- Cache & Cheap FPS State ---
+local compactCache = nil
+local compactAt = -1
+local fullCache = nil
+local fullAt = -1
+
+local fpsConn = nil
+local fpsFrames = 0
+local fpsWindowStart = 0
+local fpsValue = 0
+
+-- --- Helpers ---
+local function isFinite(n)
+    return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge
+end
+
+local function ensureFpsCounter()
+    if fpsConn ~= nil then
+        return
+    end
+    fpsWindowStart = os.clock()
+    fpsFrames = 0
+    local ok, conn = pcall(function()
+        return RunService.RenderStepped:Connect(function()
+            fpsFrames = fpsFrames + 1
+        end)
+    end)
+    if ok and conn then
+        fpsConn = conn
+    end
+end
+
+local function getCheapFps()
+    ensureFpsCounter()
+    local now = os.clock()
+    local dt = now - fpsWindowStart
+    if dt >= 0.5 then
+        if fpsFrames > 0 and dt > 0 then
+            fpsValue = math.floor((fpsFrames / dt) + 0.5)
+        end
+        fpsFrames = 0
+        fpsWindowStart = now
+    end
+    return fpsValue
+end
+
+local function shortenZoneLabel(zoneStr)
+    local s = tostring(zoneStr or "")
+    s = string.gsub(s, "^%s+", "")
+    s = string.gsub(s, "%s+$", "")
+    if s == "" then
+        return "None"
+    end
+    s = string.gsub(s, "^%[[%w_]+%]%s*", "")
+    s = string.gsub(s, "%s*%(TP:[^)]*%)", "")
+    s = string.gsub(s, "%s*%(BT:[^)]*%)", "")
+    s = string.gsub(s, "%s*%(FS:[^)]*%)", "")
+    s = string.gsub(s, "%s*%(PP:[^)]*%)", "")
+    s = string.gsub(s, "%s*%(x[^)]*%)", "")
+    local zNum, zName = string.match(s, "^Zone%s+(%d+)%s*:%s*([^%-]+)")
+    if zNum and zName then
+        zName = string.gsub(zName, "%s+$", "")
+        return "Z" .. zNum .. " " .. zName
+    end
+    s = string.gsub(s, "%s+%-%s+.*$", "")
+    s = string.gsub(s, "%s+$", "")
+    return s ~= "" and s or "None"
+end
+
+local function readHpPct()
+    local rawHp = tonumber(State.getHpPercent())
+    if isFinite(rawHp) then
+        return math.clamp(math.floor(rawHp + 0.5), 0, 100)
+    end
+    return 100
+end
+
+local function readAliveDefcon()
+    local ok, ins = pcall(TrainService.getAliveInsuranceStatus)
+    if ok and type(ins) == "table" and tonumber(ins.defcon) == 1 then
+        return 1
+    end
+    return 2
+end
+
+local function readF2pVerified()
+    local ok, data = pcall(State.getClientData)
+    if ok and type(data) == "table" and type(data.Settings) == "table" then
+        return data.Settings.AcceptGifts == false
+    end
+    return false
+end
+
+local function resolveGoalSummary(activeMode, activeStat, breakpoints)
+    local isCombat = (activeMode == "Combat")
+    if isCombat then
+        if Config.get("cb_hunt_index_enabled") == true then
+            local okIdx, idxTxt = pcall(CombatService.getHuntIndexTelemetryText)
+            if okIdx and type(idxTxt) == "string" then
+                local done, total = string.match(idxTxt, "(%d+)/(%d+)")
+                if done and total and tonumber(total) > 0 then
+                    local pct = math.clamp((tonumber(done) / tonumber(total)) * 100, 0, 100)
+                    return {
+                        kind = "hunt_index",
+                        label = "Hunt Index",
+                        pct = pct,
+                        etaText = string.format("%s/%s", done, total),
+                        stat = activeStat,
+                    }
+                end
+            end
+        end
+        return {
+            kind = "combat",
+            label = shortenZoneLabel(State.currentZone),
+            pct = readHpPct(),
+            etaText = "Live",
+            stat = activeStat,
+        }
+    end
+
+    local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+    if okEta and type(eta) == "table" then
+        local etaSec = tonumber(eta.etaSec)
+        local etaText = (isFinite(etaSec) and etaSec >= 0) and State.formatDuration(etaSec) or "?"
+        local pct = math.clamp(tonumber(eta.progressPct) or 0, 0, 100)
+        return {
+            kind = "quest",
+            label = tostring(eta.questLabel or "Active Quest"),
+            pct = pct,
+            etaSec = etaSec,
+            etaText = etaText,
+            stat = tostring(eta.stat or activeStat or "FS"),
+            rawEta = eta,
+        }
+    end
+
+    local bp = (type(breakpoints) == "table" and activeStat) and breakpoints[activeStat] or nil
+    if bp == nil and activeStat then
+        local okBp, fetched = pcall(Registry.getNextTrainingBreakpoint, activeStat)
+        if okBp and type(fetched) == "table" then
+            bp = fetched
+        end
+    end
+    if type(bp) == "table" then
+        local pct = math.clamp(tonumber(bp.progressPct) or 0, 0, 100)
+        local rem = math.max(0, (tonumber(bp.req) or 0) - (tonumber(bp.current) or 0))
+        local rateSec = tonumber(State.getRollingRatePerSec(activeStat)) or 0
+        local etaSec = (isFinite(rateSec) and rateSec > 0 and rem > 0) and (rem / rateSec) or nil
+        return {
+            kind = "breakpoint",
+            label = tostring(bp.label or (tostring(activeStat) .. " Breakpoint")),
+            pct = pct,
+            etaSec = etaSec,
+            etaText = etaSec and State.formatDuration(etaSec) or "?",
+            stat = activeStat,
+        }
+    end
+
+    return {
+        kind = "idle",
+        label = tostring(State.doing or "Idle"),
+        pct = 0,
+        etaText = "--",
+        stat = activeStat,
+    }
+end
+
+local function buildCompact(now)
+    local activeMode = tostring(State.activeMode or "Idle")
+    local doing = tostring(State.doing or "Idle")
+    local activeStat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+    local hpPct = readHpPct()
+    local deltaKey = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil
+
+    local stats = {
+        TP = tonumber(State.getStat("TP")) or 0,
+        FS = tonumber(State.getStat("FS")) or 0,
+        BT = tonumber(State.getStat("BT")) or 0,
+        PP = tonumber(State.getStat("PP")) or 0,
+        Tokens = tonumber(State.getStat("Tokens")) or 0,
+        Shards = tonumber(State.getStat("Shards")) or 0,
+        Rank = tostring(State.getStat("Rank") or State.getRankName() or "Unknown"),
+        hpPct = hpPct,
+    }
+
+    local goal = resolveGoalSummary(activeMode, activeStat, nil)
+    local isPaused = (State.paused == true) or (State.updateGuardPaused == true)
+    local isCombatEngaged = (State.isCombatEngaged == true) or (activeMode == "Combat")
+
+    return {
+        compact = true,
+        ts = now,
+        stats = stats,
+        hpPct = hpPct,
+        activeMode = activeMode,
+        doing = doing,
+        activeStat = activeStat,
+        currentZoneShort = shortenZoneLabel(State.currentZone),
+        goal = goal,
+        deltaKey = deltaKey,
+        fps = getCheapFps(),
+        aliveDefcon = readAliveDefcon(),
+        isPaused = isPaused,
+        isCombatEngaged = isCombatEngaged,
+    }
+end
+
+local function buildFull(now)
+    local activeMode = tostring(State.activeMode or "Idle")
+    local doing = tostring(State.doing or "Idle")
+    local activeStat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+    local hpPct = readHpPct()
+    local stats = State.getAllStats() or {}
+    stats.hpPct = hpPct
+
+    local multipliers = {}
+    local upgrades = {}
+    for _, stat in ipairs(ALL_STATS) do
+        local okBd, bd = pcall(State.getMultiplierBreakdown, stat)
+        if okBd and type(bd) == "table" then
+            multipliers[stat] = bd
+        end
+        local okUp, price, nextMulti, upBd = pcall(UpgradeService.getUpgradeInfo, stat)
+        if okUp then
+            upgrades[stat] = {
+                price = tonumber(price) or 0,
+                nextMulti = tonumber(nextMulti) or 0,
+                breakdown = type(upBd) == "table" and upBd or multipliers[stat],
+            }
+        end
+    end
+
+    local breakpoints = {}
+    for _, stat in ipairs(BREAKPOINT_STATS) do
+        local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
+        if okBp and type(bp) == "table" then
+            breakpoints[stat] = bp
+        end
+    end
+
+    local okGroups, ownedPackGroups = pcall(GearService.buildOwnedItemGroups)
+    if not okGroups or type(ownedPackGroups) ~= "table" then
+        ownedPackGroups = {}
+    end
+
+    local packOwnedCount = 0
+    local packTotalCount = 0
+    local nextPackId = nil
+    local nextPackPrice = 0
+    local okPacks, packs = pcall(Registry.getPacks)
+    if okPacks and type(packs) == "table" then
+        packTotalCount = #packs
+        for _, p in ipairs(packs) do
+            if type(p) == "table" and p.id ~= nil then
+                local okOwn, isDone = pcall(GearService.isPackOwned, p.id, ownedPackGroups)
+                if okOwn and isDone == true then
+                    packOwnedCount = packOwnedCount + 1
+                elseif nextPackId == nil then
+                    nextPackId = p.id
+                    nextPackPrice = tonumber(p.price) or 0
+                end
+            end
+        end
+    end
+
+    local okEv, liveEvents = pcall(Registry.getLiveEventsSnapshot)
+    if not okEv or type(liveEvents) ~= "table" then
+        liveEvents = nil
+    end
+
+    local goal = resolveGoalSummary(activeMode, activeStat, breakpoints)
+    local activeEta = type(goal) == "table" and goal.rawEta or nil
+
+    local okRoi, tokenRoi = pcall(UpgradeService.getTokenRoiInfo, activeStat, activeEta)
+    if not okRoi or type(tokenRoi) ~= "table" then
+        tokenRoi = nil
+    end
+
+    local pendingGift = nil
+    if type(State.getPendingTokenGiftInfo) == "function" then
+        local okGift, gInfo = pcall(State.getPendingTokenGiftInfo)
+        if okGift and type(gInfo) == "table" then
+            pendingGift = gInfo
+        end
+    end
+    if not pendingGift then
+        pendingGift = { amount = 0, kind = nil, claimed = false }
+    end
+
+    local guardian = {}
+    if type(State.getGuardianState) == "function" then
+        local okGs, gs = pcall(State.getGuardianState)
+        if okGs and type(gs) == "table" then
+            guardian = gs
+        end
+    elseif type(State.getGuardianInfo) == "function" then
+        local okGi, gi = pcall(State.getGuardianInfo)
+        if okGi and type(gi) == "table" then
+            guardian = gi
+        end
+    end
+    local okAp, ap = pcall(TrainService.getGuardianAutopilotStatus)
+    if okAp and type(ap) == "table" then
+        guardian.autopilot = ap
+    end
+
+    local okBrain, brainDecision = pcall(BrainService.getDecisionSummary)
+    if not okBrain then
+        brainDecision = nil
+    end
+
+    local okPerf, perf = pcall(Watcher.getPerfSnapshot)
+    if not okPerf or type(perf) ~= "table" then
+        perf = { fps = getCheapFps(), ramMB = 0, workspaceChildren = 0, buckets = {} }
+    end
+
+    local rates = {}
+    for _, key in ipairs(RATE_KEYS) do
+        local sec = tonumber(State.getRollingRatePerSec(key)) or 0
+        rates[key] = isFinite(sec) and sec or 0
+    end
+    local gains = State.getSessionGains() or {}
+    local elapsedSec = math.max(1, tonumber(gains.elapsedSec) or 1)
+    local killHr = ((tonumber(gains.Kills) or 0) / elapsedSec) * 3600
+    local shardHr = (rates.Shards or 0) * 3600
+    local rankTokMin = (type(State.getRankTokenPerMin) == "function" and tonumber(State.getRankTokenPerMin())) or 0
+    rates.sessionGains = gains
+    rates.killHr = isFinite(killHr) and killHr or 0
+    rates.shardHr = isFinite(shardHr) and shardHr or 0
+    rates.rankTokMin = isFinite(rankTokMin) and rankTokMin or 0
+
+    local deltaKey = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil
+    local isPaused = (State.paused == true) or (State.updateGuardPaused == true)
+    local isCombatEngaged = (State.isCombatEngaged == true) or (activeMode == "Combat")
+
+    return {
+        compact = false,
+        ts = now,
+        stats = stats,
+        hpPct = hpPct,
+        activeMode = activeMode,
+        doing = doing,
+        activeStat = activeStat,
+        currentZoneShort = shortenZoneLabel(State.currentZone),
+        goal = goal,
+        multipliers = multipliers,
+        upgrades = upgrades,
+        breakpoints = breakpoints,
+        ownedPackGroups = ownedPackGroups,
+        packCompletion = {
+            owned = packOwnedCount,
+            total = packTotalCount,
+            nextId = nextPackId,
+            nextPrice = nextPackPrice,
+            x9Cost = nextPackPrice * 9,
+        },
+        liveEvents = liveEvents,
+        tokenRoi = tokenRoi,
+        pendingGift = pendingGift,
+        pendingTokenGift = tonumber(pendingGift.amount) or 0,
+        guardian = guardian,
+        brainDecision = brainDecision,
+        perf = perf,
+        fps = math.floor(tonumber(perf.fps) or getCheapFps()),
+        rates = rates,
+        deltaKey = deltaKey,
+        f2pVerified = readF2pVerified(),
+        aliveDefcon = readAliveDefcon(),
+        isPaused = isPaused,
+        isCombatEngaged = isCombatEngaged,
+    }
+end
+
+-- --- Public API ---
+function TelemetrySnapshot.get(opts)
+    local options = type(opts) == "table" and opts or {}
+    local isCompact = options.compact == true
+    local force = options.force == true
+    local now = os.clock()
+
+    if isCompact then
+        if (not force) and compactCache ~= nil and (now - compactAt) < TelemetrySnapshot.COMPACT_TTL then
+            return compactCache
+        end
+        if (not force) and fullCache ~= nil and (now - fullAt) < TelemetrySnapshot.FULL_TTL then
+            return fullCache
+        end
+        compactCache = buildCompact(now)
+        compactAt = now
+        return compactCache
+    end
+
+    if (not force) and fullCache ~= nil and (now - fullAt) < TelemetrySnapshot.FULL_TTL then
+        return fullCache
+    end
+    fullCache = buildFull(now)
+    fullAt = now
+    compactCache = fullCache
+    compactAt = now
+    return fullCache
+end
+
+function TelemetrySnapshot.invalidate()
+    compactCache = nil
+    compactAt = -1
+    fullCache = nil
+    fullAt = -1
+end
+
+function TelemetrySnapshot.destroy()
+    TelemetrySnapshot.invalidate()
+    if fpsConn ~= nil then
+        pcall(function()
+            fpsConn:Disconnect()
+        end)
+        fpsConn = nil
+    end
+end
+
+return TelemetrySnapshot
 end
 
 -- ================= MODULE: ui/theme =================

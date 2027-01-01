@@ -34,15 +34,23 @@ local function syncOption(hub, key, val)
     end
 end
 
-local function addBreakpointCandidates(list)
+local function addBreakpointCandidates(list, snap)
+    local snapBps = type(snap) == "table" and type(snap.breakpoints) == "table" and snap.breakpoints or nil
     for _, stat in ipairs(TRAIN_STATS) do
-        local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, stat)
-        if okBp and type(bp) == "table" then
+        local bp = snapBps and snapBps[stat] or nil
+        if bp == nil then
+            local okBp, fetched = pcall(Registry.getNextTrainingBreakpoint, stat)
+            if okBp and type(fetched) == "table" then
+                bp = fetched
+            end
+        end
+        if type(bp) == "table" then
             local pct = tonumber(bp.progressPct) or 0
             local jump = tonumber(bp.jumpMult) or 1
             if pct >= 75 and jump >= 2 then
                 local need = math.max(0, (tonumber(bp.req) or 0) - (tonumber(bp.current) or 0))
-                local rateSec = tonumber(State.getRollingRatePerSec(stat)) or 0
+                local rateSec = (type(snap) == "table" and type(snap.rates) == "table" and tonumber(snap.rates[stat]))
+                    or (tonumber(State.getRollingRatePerSec(stat)) or 0)
                 local etaOrNeed
                 if isFinite(rateSec) and rateSec > 0 and need > 0 then
                     etaOrNeed = State.formatDuration(need / rateSec)
@@ -67,33 +75,57 @@ local function addBreakpointCandidates(list)
 end
 
 local function addClaimCandidate(list, snap)
-    local giftAmt = tonumber((snap and snap.pendingTokenGift) or (type(State.getPendingTokenGift) == "function" and State.getPendingTokenGift()) or 0) or 0
+    local giftInfo = type(snap) == "table" and type(snap.pendingGift) == "table" and snap.pendingGift or nil
+    if not giftInfo and type(State.getPendingTokenGiftInfo) == "function" then
+        local okGift, fetched = pcall(State.getPendingTokenGiftInfo)
+        if okGift and type(fetched) == "table" then
+            giftInfo = fetched
+        end
+    end
+    local giftAmt = tonumber((giftInfo and giftInfo.amount) or (snap and snap.pendingTokenGift) or (type(State.getPendingTokenGift) == "function" and State.getPendingTokenGift()) or 0) or 0
+    local giftKind = (giftInfo and type(giftInfo.kind) == "string" and #giftInfo.kind > 0) and giftInfo.kind or nil
+
+    if giftAmt > 0 then
+        table.insert(list, {
+            id = "claim_token_gift",
+            score = 99,
+            left = "TOP-UP",
+            mid = "Claim +" .. State.formatNumber(giftAmt) .. " Top-Up (" .. tostring(giftKind or "Gift") .. ")",
+            right = "READY",
+            sub = "Tap: Claim Rank Token Top-Up now",
+            pct = 100,
+            color = "active",
+            actionKind = "claim_token_gift",
+            actionArg = giftKind,
+        })
+    end
+
     local mainReady = false
     pcall(function()
         mainReady = QuestService.isMainQuestReady() == true
     end)
 
     local specialReadyName = nil
-    pcall(function()
-        local evSnap = Registry.getLiveEventsSnapshot()
-        if type(evSnap) == "table" and type(evSnap.quests) == "table" then
-            for _, q in ipairs(evSnap.quests) do
-                if type(q) == "table" and q.claimed ~= true and q.readyToClaim == true then
-                    specialReadyName = tostring(q.name or q.id or "Special Quest")
-                    break
-                end
+    local evSnap = type(snap) == "table" and type(snap.liveEvents) == "table" and snap.liveEvents or nil
+    if not evSnap then
+        pcall(function()
+            evSnap = Registry.getLiveEventsSnapshot()
+        end)
+    end
+    if type(evSnap) == "table" and type(evSnap.quests) == "table" then
+        for _, q in ipairs(evSnap.quests) do
+            if type(q) == "table" and q.claimed ~= true and q.readyToClaim == true then
+                specialReadyName = tostring(q.name or q.id or "Special Quest")
+                break
             end
         end
-    end)
+    end
 
-    if giftAmt <= 0 and (not mainReady) and (not specialReadyName) then
+    if (not mainReady) and (not specialReadyName) then
         return
     end
 
     local parts = {}
-    if giftAmt > 0 then
-        table.insert(parts, "4x Gift +" .. State.formatNumber(giftAmt) .. " Tok")
-    end
     if mainReady then
         table.insert(parts, "Main Quest Ready")
     end
@@ -102,7 +134,7 @@ local function addClaimCandidate(list, snap)
     end
     table.insert(list, {
         id = "claim_rewards",
-        score = (giftAmt > 0) and 98 or 93,
+        score = 93,
         left = "CLAIM",
         mid = table.concat(parts, " | "),
         right = "READY",
@@ -114,19 +146,28 @@ local function addClaimCandidate(list, snap)
     })
 end
 
-local function addUpgradeCandidate(list)
+local function addUpgradeCandidate(list, snap)
     local okAllowed, allowed = pcall(UpgradeService.getAllowedStats)
     if not okAllowed or type(allowed) ~= "table" or #allowed == 0 then
         return
     end
-    local tokens = tonumber(State.getStat("Tokens")) or 0
+    local snapStats = type(snap) == "table" and type(snap.stats) == "table" and snap.stats or nil
+    local snapUps = type(snap) == "table" and type(snap.upgrades) == "table" and snap.upgrades or nil
+    local tokens = tonumber(snapStats and snapStats.Tokens) or tonumber(State.getStat("Tokens")) or 0
     local reserve = math.max(0, tonumber(Config.get("up_token_reserve")) or 0)
     local bestSave = nil
 
     for _, code in ipairs(allowed) do
-        local okInfo, price, nextMulti = pcall(UpgradeService.getUpgradeInfo, code)
-        price = okInfo and (tonumber(price) or 0) or 0
-        nextMulti = okInfo and (tonumber(nextMulti) or 0) or 0
+        local cached = snapUps and snapUps[code] or nil
+        local price, nextMulti
+        if type(cached) == "table" then
+            price = tonumber(cached.price) or 0
+            nextMulti = tonumber(cached.nextMulti) or 0
+        else
+            local okInfo, p, nm = pcall(UpgradeService.getUpgradeInfo, code)
+            price = okInfo and (tonumber(p) or 0) or 0
+            nextMulti = okInfo and (tonumber(nm) or 0) or 0
+        end
         if price > 0 then
             if tokens >= (price + reserve) then
                 table.insert(list, {
@@ -171,27 +212,89 @@ local function addUpgradeCandidate(list)
     end
 end
 
-local function addPackCandidate(list)
-    local okSum, _, nextId = pcall(GearService.getPackPlannerSummary)
-    if not okSum or nextId == nil then
+local function addPartialPayCandidate(list, snap)
+    local partialDisabled = (Config.get("up_partial_pay_enabled") == false)
+    local manualMode = (Config.get("up_auto_multi") ~= true)
+    if not (partialDisabled or manualMode) then
         return
     end
-    local okPacks, packs = pcall(Registry.getPacks)
-    if not okPacks or type(packs) ~= "table" then
+    local snapStats = type(snap) == "table" and type(snap.stats) == "table" and snap.stats or nil
+    local tokens = tonumber(snapStats and snapStats.Tokens) or tonumber(State.getStat("Tokens")) or 0
+    if tokens < 50000 then
         return
     end
-    local price = 0
-    for _, p in ipairs(packs) do
-        if type(p) == "table" and p.id == nextId then
-            price = tonumber(p.price) or 0
-            break
+    local stat = tostring((type(snap) == "table" and snap.activeStat) or State.activeTrainStat or Config.get("tr_stat") or "FS")
+    local bd = (type(snap) == "table" and type(snap.multipliers) == "table" and snap.multipliers[stat]) or nil
+    if type(bd) ~= "table" and type(State.getMultiplierBreakdown) == "function" then
+        local okBd, fetched = pcall(State.getMultiplierBreakdown, stat)
+        if okBd and type(fetched) == "table" then
+            bd = fetched
         end
     end
-    if price <= 0 then
+    if type(bd) ~= "table" or bd.isMaxed == true then
         return
     end
-    local x9Cost = price * 9
-    local shards = tonumber(State.getStat("Shards")) or 0
+    local fullPrice = tonumber(bd.fullPrice) or 0
+    local remainingPrice = tonumber(bd.remainingPrice) or 0
+    local base = tonumber(bd.base) or 1
+    local nextMulti = tonumber(bd.nextMulti) or 0
+    local paid = tonumber(bd.paid) or 0
+    local paidRatio = tonumber(bd.paidRatio) or 0
+    local effectiveMulti = tonumber(bd.effectiveMulti) or base
+    if fullPrice <= 0 or remainingPrice <= tokens or nextMulti <= base or effectiveMulti <= 0 then
+        return
+    end
+    local deltaRatio = math.clamp(tokens / fullPrice, 0, math.max(0, 1 - paidRatio))
+    local newEffective = math.min(nextMulti, effectiveMulti + (nextMulti - base) * deltaRatio)
+    local boostPct = ((newEffective - effectiveMulti) / effectiveMulti) * 100
+    if not isFinite(boostPct) or boostPct <= 0 then
+        return
+    end
+    table.insert(list, {
+        id = "partial_pay_" .. stat,
+        score = 91.5,
+        left = "Partial-Pay " .. stat,
+        mid = string.format("+%.1f%% speed now! (%s/%s)", boostPct, State.formatNumber(tokens), State.formatNumber(remainingPrice)),
+        right = State.formatNumber(tokens) .. " Tok",
+        sub = "Tap: Partial-Pay " .. stat .. " (v1.41 instant boost)",
+        pct = math.clamp(((paid + tokens) / fullPrice) * 100, 0, 100),
+        color = "gold",
+        actionKind = "partial_pay_multi",
+        actionArg = stat,
+    })
+end
+
+local function addPackCandidate(list, snap)
+    local nextId = nil
+    local x9Cost = 0
+    local pc = type(snap) == "table" and type(snap.packCompletion) == "table" and snap.packCompletion or nil
+    if pc and pc.nextId ~= nil and (tonumber(pc.x9Cost) or 0) > 0 then
+        nextId = pc.nextId
+        x9Cost = tonumber(pc.x9Cost) or 0
+    else
+        local okSum, _, idFromSum = pcall(GearService.getPackPlannerSummary)
+        if not okSum or idFromSum == nil then
+            return
+        end
+        nextId = idFromSum
+        local okPacks, packs = pcall(Registry.getPacks)
+        if not okPacks or type(packs) ~= "table" then
+            return
+        end
+        local price = 0
+        for _, p in ipairs(packs) do
+            if type(p) == "table" and p.id == nextId then
+                price = tonumber(p.price) or 0
+                break
+            end
+        end
+        if price <= 0 then
+            return
+        end
+        x9Cost = price * 9
+    end
+    local snapStats = type(snap) == "table" and type(snap.stats) == "table" and snap.stats or nil
+    local shards = tonumber(snapStats and snapStats.Shards) or tonumber(State.getStat("Shards")) or 0
     if shards >= x9Cost then
         table.insert(list, {
             id = "pack_x9_" .. tostring(nextId),
@@ -348,10 +451,11 @@ end
 
 function Oracle.getRecommendations(snap, _ctx)
     local candidates = {}
-    addBreakpointCandidates(candidates)
+    addBreakpointCandidates(candidates, snap)
     addClaimCandidate(candidates, snap)
-    addUpgradeCandidate(candidates)
-    addPackCandidate(candidates)
+    addUpgradeCandidate(candidates, snap)
+    addPartialPayCandidate(candidates, snap)
+    addPackCandidate(candidates, snap)
     addShopCollectionCandidate(candidates)
     addTimeCoinAndGuardianCandidate(candidates)
 
@@ -399,6 +503,27 @@ function Oracle.execute(rec, hub, ctx)
         State.setPaused(State.updateGuardPaused == true)
         Config.flushIfDirty(true)
         return true, "Switched to " .. stat .. " push"
+    end
+
+    if kind == "claim_token_gift" then
+        local giftKind = (type(arg) == "string" and #arg > 0) and arg or nil
+        local okCall, okFire = pcall(State.fireRemote, giftKind and { "TokenGift_Request", "Claim", giftKind } or { "TokenGift_Request", "Claim" })
+        if not okCall then
+            return false, "Token Top-Up error: " .. tostring(okFire)
+        end
+        return okFire == true, okFire and ("Claiming Token Top-Up (" .. tostring(giftKind or "Gift") .. ")") or "Token Top-Up claim failed"
+    end
+
+    if kind == "partial_pay_multi" then
+        local code = tostring(arg or "")
+        if code == "" then
+            return false, "No stat code specified"
+        end
+        local okCall, okUp, msg = pcall(UpgradeService.upgradeStat, code, { allowPartial = true })
+        if not okCall then
+            return false, "Partial-Pay error: " .. tostring(okUp)
+        end
+        return okUp == true, tostring(msg or (okUp and ("Partial-Paid " .. code .. " multiplier") or (code .. " partial-pay failed")))
     end
 
     if kind == "claim_rewards" then
