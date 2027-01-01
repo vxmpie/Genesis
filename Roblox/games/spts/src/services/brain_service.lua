@@ -195,17 +195,17 @@ function BrainService.evaluateDominoSnipe(opts)
                                     local qAfter = 0
                                     local etaAllowed = true
                                     if postRem > 0 and curRate > 0 then
-                                        local qBefore = nil
+                                        local qBeforePost = math.min(postRem / curRate, 30 * 24 * 3600)
+                                        qAfter = postRem / (curRate * jm)
                                         if type(Registry.estimatePiecewiseEta) == "function" then
                                             local okPw, pwSec = pcall(Registry.estimatePiecewiseEta, stat, cur + rem, curRate)
                                             if okPw and isFinitePositive(pwSec) then
-                                                qBefore = math.min(pwSec, 30 * 24 * 3600)
+                                                local pwPost = pwSec - investSec
+                                                if isFinitePositive(pwPost) then
+                                                    qAfter = math.min(qAfter, pwPost)
+                                                end
                                             end
                                         end
-                                        if qBefore == nil then
-                                            qBefore = postRem / curRate
-                                        end
-                                        qAfter = postRem / (curRate * jm)
                                         local maxEtaMin = tonumber(q.capMin)
                                             or (tostring(q.questType or "") == "Weekly"
                                                 and (tonumber(Config.get("q_weekly_max_eta_min")) or 720)
@@ -216,7 +216,7 @@ function BrainService.evaluateDominoSnipe(opts)
                                         if etaAllowed and (investSec + qAfter) <= (rSec * 0.92) then
                                             dominoSavedSec = math.min(
                                                 14 * 24 * 3600,
-                                                dominoSavedSec + math.min(7 * 24 * 3600, math.max(0, qBefore - qAfter))
+                                                dominoSavedSec + math.min(7 * 24 * 3600, math.max(0, qBeforePost - qAfter))
                                             )
                                         end
                                     end
@@ -445,9 +445,12 @@ function BrainService.evaluateQuestLoanUpgrade(anchorStat, activePrice, candidat
                             if rewardTokens >= (secPrice * 1.5) and isFinitePositive(qEtaSec) then
                                 local qNewEtaSec = qEtaSec / factor
                                 local qSavedSec = qEtaSec - qNewEtaSec
-                                local feasibleAfterBoost = isUnlockableInfeasible
-                                    and (qNewEtaSec <= capSec and qNewEtaSec <= (resetSec * 0.92))
-                                    or (qEtaSec <= 14400 and qNewEtaSec <= (resetSec * 0.92))
+                                local feasibleAfterBoost
+                                if isUnlockableInfeasible then
+                                    feasibleAfterBoost = (qNewEtaSec <= capSec and qNewEtaSec <= (resetSec * 0.92))
+                                else
+                                    feasibleAfterBoost = (qEtaSec <= 14400 and qNewEtaSec <= (resetSec * 0.92))
+                                end
                                 if qSavedSec >= 300 and feasibleAfterBoost then
                                     local score = (rewardTokens - secPrice) / math.max(qNewEtaSec / 60, 1)
                                     local questKey = tostring(q.questKey or q.name or (code .. "_" .. tostring(q.questType or "Periodic")))

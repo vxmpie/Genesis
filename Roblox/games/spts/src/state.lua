@@ -1851,6 +1851,8 @@ function State.getGuardianInfo()
         mission2Goal = math.max(1, tonumber(g.mission2Goal) or 300),
         powerSenseUnlocked = g.powerSenseUnlocked == true,
         activeLinkCount = activeCount,
+        lastHitAt = g.lastHitAt,
+        lastShatterAt = g.lastShatterAt,
     }
 end
 
@@ -1980,18 +1982,32 @@ function State.getMultiplierBreakdown(statCode)
             if rawPaid == nil then
                 rawPaid = (inv and inv[paidKey] ~= nil) and inv[paidKey] or cand[paidKey]
             end
-            if rawPrice == nil and cand[priceKey] ~= nil then
-                rawPrice = cand[priceKey]
+            if rawPrice == nil then
+                rawPrice = (cand[priceKey] ~= nil) and cand[priceKey] or (inv and inv[priceKey] or nil)
             end
-            if rawNext == nil and cand[nextKey] ~= nil then
-                rawNext = cand[nextKey]
+            if rawNext == nil then
+                rawNext = (cand[nextKey] ~= nil) and cand[nextKey] or (inv and inv[nextKey] or nil)
             end
         end
     end
-    local base = tonumber(rawBase) or 1
-    local paid = math.max(0, tonumber(rawPaid) or 0)
-    local fullPrice = tonumber(rawPrice) or 0
-    local nextMulti = tonumber(rawNext) or 0
+    local function parseMultiNum(v, fallback)
+        if type(v) == "number" then
+            return v
+        elseif type(v) == "string" then
+            local stripped = string.gsub(v, "[%s,]", "")
+            local direct = tonumber(stripped)
+            if direct ~= nil then
+                return direct
+            end
+            return State.parseShorthand(v)
+        end
+        return fallback
+    end
+    local parsedBase = parseMultiNum(rawBase, 1)
+    local base = (parsedBase and parsedBase > 0) and parsedBase or 1
+    local paid = math.max(0, parseMultiNum(rawPaid, 0) or 0)
+    local fullPrice = parseMultiNum(rawPrice, 0) or 0
+    local nextMulti = parseMultiNum(rawNext, 0) or 0
     local paidRatio = 0
     local effectiveMulti = base
     local remainingPrice = (fullPrice > 0 and fullPrice < math.huge) and fullPrice or 0
@@ -3107,7 +3123,7 @@ local function onMirroredClientEvent(...)
             return nil
         end
         local g = v138State.guardian
-        if args[3] == nil then
+        if args[3] == nil or args[3] == false or args[3] == "" then
             g.lastHitAt = os.clock()
             g.lastHitPlayer = resolvePlayerRef(args[2])
         else

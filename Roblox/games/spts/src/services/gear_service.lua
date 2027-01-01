@@ -44,7 +44,7 @@ local SMART_MULTI_SLOT_PACE_SEC = 0.55
 local slotBackoffUntil = {}
 local pendingSlotEquip = {}
 local mirroredEquipment = nil
-local smartSyncMeta = { dual = nil, invSeq = -1, paceSec = 0.55 }
+local smartSyncMeta = { lastSmartDual = nil, lastAuraDual = nil, invSeq = -1, paceSec = 0.55 }
 local needShardNpcProximity = false
 local isAutoRolling = false
 local isRollInFlight = false
@@ -215,7 +215,9 @@ local function buildOwnedItemGroups(data, cfgItems)
     end
 
     for k, qty in pairs(owned) do
-        if (tonumber(qty) or 0) > 0 then
+        local qtyNum = (type(qty) == "table" and (tonumber(qty.Amount or qty.Qty or qty.Count or qty.Value) or 0))
+            or (tonumber(qty) or 0)
+        if qtyNum > 0 then
             markOwned(k)
         end
     end
@@ -720,15 +722,15 @@ end
 
 local function getEquippedFunctionalAura(data, cfgItems)
     local sources = {}
+    if type(mirroredEquipment) == "table" then
+        table.insert(sources, mirroredEquipment)
+    end
     if type(data) == "table" then
         for _, fieldName in ipairs({ "Equipped", "Equipment", "EquippedItems" }) do
             if type(data[fieldName]) == "table" then
                 table.insert(sources, data[fieldName])
             end
         end
-    end
-    if type(mirroredEquipment) == "table" then
-        table.insert(sources, mirroredEquipment)
     end
     for _, tbl in ipairs(sources) do
         if tbl.Aura ~= nil then
@@ -1013,15 +1015,15 @@ local function getEquippedNonAuraBySlot(data, cfgItems, slotSet)
     local equipped = {}
     local activeSlotSet = type(slotSet) == "table" and slotSet or select(2, resolveDynamicSmartSlots(cfgItems))
     local sources = {}
+    if type(mirroredEquipment) == "table" then
+        table.insert(sources, mirroredEquipment)
+    end
     if type(data) == "table" then
         for _, fieldName in ipairs({ "Equipped", "Equipment", "EquippedItems" }) do
             if type(data[fieldName]) == "table" then
                 table.insert(sources, data[fieldName])
             end
         end
-    end
-    if type(mirroredEquipment) == "table" then
-        table.insert(sources, mirroredEquipment)
     end
     for _, tbl in ipairs(sources) do
         for k, v in pairs(tbl) do
@@ -1053,7 +1055,7 @@ local function stepSmartLoadout(now)
     end
     local context = resolveSmartLoadoutContext()
     lastSmartContext = context
-    local dualChanged = (context ~= "PvP" and context ~= "Combat" and State.activeTrainDualStat ~= smartSyncMeta.dual)
+    local dualChanged = (context ~= "PvP" and context ~= "Combat" and State.activeTrainDualStat ~= smartSyncMeta.lastSmartDual)
     if (not dualChanged)
         and next(pendingSlotEquip) == nil
         and lastSmartScanSeq == lastInvDeltaSeq
@@ -1140,7 +1142,7 @@ local function stepSmartLoadout(now)
         lastSmartScanSeq = lastInvDeltaSeq
         lastSmartScanContext = context
         lastSmartScanAt = now
-        smartSyncMeta.dual = (context ~= "PvP" and context ~= "Combat") and State.activeTrainDualStat or nil
+        smartSyncMeta.lastSmartDual = (context ~= "PvP" and context ~= "Combat") and State.activeTrainDualStat or nil
         smartSyncMeta.paceSec = SMART_MULTI_SLOT_PACE_SEC
     end
     return swappedSlot ~= nil, swappedSlot, swappedName
@@ -1240,13 +1242,13 @@ function GearService.stepAuto()
     local desiredPresenceStat = (resolveSmartLoadoutContext() == "PvP") and "PvP" or State.activeTrainStat
     local desiredDualStat = (desiredPresenceStat == "PvP") and nil or State.activeTrainDualStat
     if Config.get("gear_auto_best_on_stat_switch") == true and desiredPresenceStat ~= nil and (not State.isDead) and (not State.isEvading) then
-        local dualChanged = (desiredDualStat ~= smartSyncMeta.dual)
+        local dualChanged = (desiredDualStat ~= smartSyncMeta.lastAuraDual)
         local invChanged = (lastInvDeltaSeq ~= smartSyncMeta.invSeq)
         if desiredPresenceStat ~= lastSeenTrainStat then
             lastSeenTrainStat = desiredPresenceStat
             trainStatChangedAt = now
         elseif dualChanged then
-            smartSyncMeta.dual = desiredDualStat
+            smartSyncMeta.lastAuraDual = desiredDualStat
             lastPresenceSyncStat = nil
             trainStatChangedAt = now
         elseif invChanged then
@@ -1259,12 +1261,12 @@ function GearService.stepAuto()
             if presenceRes == nil then
                 if GearService.equipBestNow() then
                     lastPresenceSyncStat = lastSeenTrainStat
-                    smartSyncMeta.dual = desiredDualStat
+                    smartSyncMeta.lastAuraDual = desiredDualStat
                     smartSyncMeta.invSeq = lastInvDeltaSeq
                 end
             elseif presenceRes == true then
                 lastPresenceSyncStat = lastSeenTrainStat
-                smartSyncMeta.dual = desiredDualStat
+                smartSyncMeta.lastAuraDual = desiredDualStat
                 smartSyncMeta.invSeq = lastInvDeltaSeq
             end
         end
@@ -1419,7 +1421,8 @@ function GearService.destroy()
     slotBackoffUntil = {}
     pendingSlotEquip = {}
     mirroredEquipment = nil
-    smartSyncMeta.dual = nil
+    smartSyncMeta.lastSmartDual = nil
+    smartSyncMeta.lastAuraDual = nil
     smartSyncMeta.invSeq = -1
     smartSyncMeta.paceSec = SMART_MULTI_SLOT_PACE_SEC
     shopCollectState.lastBuyAt = 0

@@ -14988,7 +14988,7 @@ def test_v10_0_phase_1a_contracts() -> None:
         'elseif ev == "PowerSense_Handler"', 1
     )[0]
     gh_block = ev_block.split('elseif ev == "GuardianHit" then', 1)[1]
-    gh_2arg_branch = gh_block.split("if args[3] == nil then", 1)[1].split("else", 1)[0]
+    gh_2arg_branch = gh_block.split('if args[3] == nil or args[3] == false or args[3] == "" then', 1)[1].split("else", 1)[0]
     gh_3arg_branch = gh_block.split("else", 1)[1]
 
     links_sim = {202: {"guardian": "G1", "guarded": "P2"}}
@@ -15222,7 +15222,7 @@ def test_v10_0_phase_1b_contracts() -> None:
     check(
         "v10.0.P1B.ReserveBlocksPartialPayAndPacing",
         'Config.get("up_partial_pay_enabled") ~= false and reserve <= 0' in step_fn
-        and "detourRemainingPrice <= (targetBd.remainingPrice * 0.25)" in step_fn
+        and "detourRemainingPrice <= (targetBd.remainingPrice * holdMaxPct)" in step_fn
         and "((detourRemainingPrice - tokens) / steadyRate) <= 1200" in step_fn
         and 'Config.get("up_partial_min_tokens")' in step_fn
         and "targetBd.remainingPrice * 0.01" in step_fn
@@ -15553,6 +15553,172 @@ def test_v10_0_phase_1c_contracts() -> None:
     )
 
 
+def test_v10_0_phase_1d_wave1_hotfixes() -> None:
+    brain_src = (SPTS_SRC / "services" / "brain_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+
+    # --- HIGH #1: BrainService apples-to-apples postRem saved time (excludes investSec) ---
+    dom_fn = brain_src.split("function BrainService.evaluateDominoSnipe(", 1)[1].split(
+        "-- --- Live Snipe Rationale Formatter ---", 1
+    )[0]
+
+    def sim_domino_saved(rem: float, need_delta: float, cur_rate: float, jm: float, pw_sec: float | None = None) -> float:
+        post_rem = max(0.0, rem - need_delta)
+        if post_rem <= 0.0 or cur_rate <= 0.0:
+            return 0.0
+        invest_sec = need_delta / cur_rate
+        q_before_post = min(post_rem / cur_rate, 30 * 24 * 3600.0)
+        q_after = post_rem / (cur_rate * jm)
+        if pw_sec is not None and pw_sec > 0.0:
+            pw_post = pw_sec - invest_sec
+            if pw_post > 0.0:
+                q_after = min(q_after, pw_post)
+        return max(0.0, q_before_post - q_after)
+
+    tiny_post_saved = sim_domino_saved(85010.0, 85000.0, 10.0, 8.0, 8500.0 + 10.0 / 80.0)
+    full_post_saved = sim_domino_saved(205000.0, 85000.0, 10.0, 8.0, 8500.0 + 120000.0 / 80.0)
+    zero_post_saved = sim_domino_saved(50000.0, 85000.0, 10.0, 8.0, 5000.0)
+    check(
+        "v10.0.P1D.W1.BrainPostRemApplesToApples",
+        "local qBeforePost = math.min(postRem / curRate, 30 * 24 * 3600)" in dom_fn
+        and "local pwPost = pwSec - investSec" in dom_fn
+        and "math.max(0, qBeforePost - qAfter)" in dom_fn
+        and "local qBefore = nil" not in dom_fn
+        and abs(tiny_post_saved - 0.875) < 1e-6
+        and abs(full_post_saved - 10500.0) < 1e-6
+        and zero_post_saved == 0.0,
+        f"tiny={tiny_post_saved:.3f}s, full={full_post_saved:.1f}s, zero={zero_post_saved:.1f}s",
+    )
+
+    # --- MEDIUM #4: BrainService explicit if/else for feasibleAfterBoost ---
+    loan_fn = brain_src.split("function BrainService.evaluateQuestLoanUpgrade(", 1)[1].split(
+        "-- --- Explainability Journal ---", 1
+    )[0]
+
+    def sim_feasible(is_unlockable_infeasible: bool, q_eta_sec: float, q_new_eta_sec: float, cap_sec: float, reset_sec: float) -> bool:
+        if is_unlockable_infeasible:
+            return q_new_eta_sec <= cap_sec and q_new_eta_sec <= (reset_sec * 0.92)
+        return q_eta_sec <= 14400.0 and q_new_eta_sec <= (reset_sec * 0.92)
+
+    check(
+        "v10.0.P1D.W1.BrainLoanExplicitBranch",
+        "local feasibleAfterBoost\n                                if isUnlockableInfeasible then" in loan_fn
+        and "feasibleAfterBoost = (qNewEtaSec <= capSec and qNewEtaSec <= (resetSec * 0.92))" in loan_fn
+        and "feasibleAfterBoost = (qEtaSec <= 14400 and qNewEtaSec <= (resetSec * 0.92))" in loan_fn
+        and sim_feasible(True, 10000.0, 8000.0, 7200.0, 43200.0) is False
+        and sim_feasible(True, 10000.0, 6000.0, 7200.0, 43200.0) is True
+        and sim_feasible(False, 16000.0, 6000.0, 7200.0, 43200.0) is False,
+        "No Lua and/or precedence trap on feasibleAfterBoost",
+    )
+
+    # --- HIGH #2: GearService mirroredEquipment checked before stale data.Equipment ---
+    aura_fn = gear_src.split("local function getEquippedFunctionalAura(", 1)[1].split(
+        "local function resolveSmartLoadoutContext(", 1
+    )[0]
+    non_aura_fn = gear_src.split("local function getEquippedNonAuraBySlot(", 1)[1].split(
+        "local function stepSmartLoadout(", 1
+    )[0]
+    check(
+        "v10.0.P1D.W1.GearMirrorFirstPriority",
+        aura_fn.index("table.insert(sources, mirroredEquipment)") < aura_fn.index('for _, fieldName in ipairs({ "Equipped", "Equipment", "EquippedItems" })')
+        and non_aura_fn.index("table.insert(sources, mirroredEquipment)") < non_aura_fn.index('for _, fieldName in ipairs({ "Equipped", "Equipment", "EquippedItems" })'),
+        "mirroredEquipment precedes ClientPlrData tables in both helpers",
+    )
+
+    # --- HIGH #3 + LOW: GearService split lastSmartDual/lastAuraDual + buildOwnedItemGroups unwrap ---
+    smart_fn = gear_src.split("local function stepSmartLoadout(now)", 1)[1].split(
+        "function GearService.getSmartLoadoutStatus()", 1
+    )[0]
+    g_step = gear_src.split("function GearService.stepAuto()", 1)[1].split(
+        "function GearService.destroy()", 1
+    )[0]
+    g_destroy = gear_src.split("function GearService.destroy()", 1)[1]
+    build_owned_fn = gear_src.split("local function buildOwnedItemGroups(", 1)[1].split(
+        "function GearService.isPackOwned(", 1
+    )[0]
+    check(
+        "v10.0.P1D.W1.GearSplitDualAndQtyUnwrap",
+        "smartSyncMeta.dual" not in gear_src
+        and "lastSmartDual = nil, lastAuraDual = nil" in gear_src
+        and "smartSyncMeta.lastSmartDual" in smart_fn
+        and "smartSyncMeta.lastAuraDual" not in smart_fn
+        and "smartSyncMeta.lastAuraDual" in g_step
+        and "smartSyncMeta.lastSmartDual" not in g_step
+        and "smartSyncMeta.lastSmartDual = nil" in g_destroy
+        and "smartSyncMeta.lastAuraDual = nil" in g_destroy
+        and 'type(qty) == "table"' in build_owned_fn
+        and "qty.Amount or qty.Qty or qty.Count or qty.Value" in build_owned_fn,
+        "Independent dual-stat sync fields + table qty unwrap verified",
+    )
+
+    # --- MEDIUM #6 + LOW: State getMultiplierBreakdown Inventory/shorthand fallback + GuardianHit guard ---
+    mb_fn = state_src.split("function State.getMultiplierBreakdown(statCode)", 1)[1].split(
+        "function State.getMultiplier(statCode)", 1
+    )[0]
+    ginfo_fn = state_src.split("function State.getGuardianInfo()", 1)[1].split(
+        "function State.isPowerSenseActive()", 1
+    )[0]
+    gh_fn = state_src.split('elseif ev == "GuardianHit" then', 1)[1].split(
+        'elseif ev == "PowerSense_Handler" then', 1
+    )[0]
+    check(
+        "v10.0.P1D.W1.StateBreakdownFallbackAndGuardianHit",
+        "(cand[priceKey] ~= nil) and cand[priceKey] or (inv and inv[priceKey] or nil)" in mb_fn
+        and "(cand[nextKey] ~= nil) and cand[nextKey] or (inv and inv[nextKey] or nil)" in mb_fn
+        and "State.parseShorthand(v)" in mb_fn
+        and 'string.gsub(v, "[%s,]", "")' in mb_fn
+        and 'if args[3] == nil or args[3] == false or args[3] == "" then' in gh_fn
+        and "lastHitAt = g.lastHitAt" in ginfo_fn
+        and "lastShatterAt = g.lastShatterAt" in ginfo_fn,
+        "Inventory fallback + shorthand parser + GuardianHit empty-arg guard + timestamps",
+    )
+
+    # --- MEDIUM #5 & #7: UpgradeService 0.35 Quest Loan hold + multi-stat Partial-Pay selection ---
+    cliff_fn = up_src.split("function UpgradeService.evaluateMultiBuyCliff(", 1)[1].split(
+        "-- --- Inspection ---", 1
+    )[0]
+    up_step = up_src.split("function UpgradeService.stepAuto()", 1)[1].split(
+        "function UpgradeService.destroy()", 1
+    )[0]
+    check(
+        "v10.0.P1D.W1.UpgradeLoanHoldAndPartialTarget",
+        "isQuestLoan = true" in cliff_fn
+        and "and 0.35" in up_step
+        and "or 0.25" in up_step
+        and "targetBd.remainingPrice * holdMaxPct" in up_step
+        and "local partialCandidates = {}" in up_step
+        and 'if buyMode == "Cheapest First" and #partialCandidates > 1 then' in up_step
+        and "a.remPrice < b.remPrice" in up_step
+        and "local targetStat = allowed[1]" not in up_step,
+        "0.35 Quest Loan ceiling + skip maxed/backoff + Cheapest First sort",
+    )
+
+    # --- MEDIUM #8 + LOW: QuestService MQ0 State.isSaveLoaded guard + TokenGift ok check ---
+    claim_main_fn = quest_src.split("function QuestService.claimMainNow(force)", 1)[1].split(
+        "function QuestService.claimDailyNow()", 1
+    )[0]
+    q_step = quest_src.split("function QuestService.stepAuto()", 1)[1].split(
+        "function QuestService.destroy()", 1
+    )[0]
+    mq_ready_fn = quest_src.split("local function isMainQuestReady(q)", 1)[1].split(
+        "function QuestService.getMainQuestText()", 1
+    )[0]
+    check(
+        "v10.0.P1D.W1.QuestMq0SaveGuardAndTokenGiftOk",
+        'State.getStat("MainQuestNo") == 0 then\n        return true' in mq_ready_fn
+        and 'State.getStat("MainQuestNo") == 0 and State.isSaveLoaded() ~= true' in claim_main_fn
+        and 'State.getStat("MainQuestNo") == 0 and State.isSaveLoaded() ~= true' in q_step
+        and 'local ok = State.fireRemote(giftKind and { "TokenGift_Request", "Claim", giftKind } or { "TokenGift_Request", "Claim" })' in q_step
+        and 'local ok = State.fireRemote({ "TokenGift_Request", "Ask" })' in q_step
+        and "if ok then\n                promoState.tokenGiftClaimAt = now" in q_step
+        and "if ok then\n                promoState.tokenGiftAskForClaimAt = lastClaimedAt" in q_step,
+        "MQ0 save-loaded guard + TokenGift ok-gated cooldown stamps verified",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.2.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -15699,6 +15865,7 @@ def main() -> int:
     test_v10_0_phase_1a_contracts()
     test_v10_0_phase_1b_contracts()
     test_v10_0_phase_1c_contracts()
+    test_v10_0_phase_1d_wave1_hotfixes()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

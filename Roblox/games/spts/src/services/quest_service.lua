@@ -640,6 +640,9 @@ function QuestService.claimMainNow(force)
         return false
     end
     local nextNo, q = getNextMainQuest()
+    if (not force) and State.getStat("MainQuestNo") == 0 and State.isSaveLoaded() ~= true then
+        return false
+    end
     if (not force) and (not isMainQuestReady(q)) then
         return false
     end
@@ -2740,18 +2743,23 @@ function QuestService.stepAuto()
         local giftKind = (type(giftInfo) == "table" and type(giftInfo.kind) == "string" and #giftInfo.kind > 0) and giftInfo.kind or nil
         local lastClaimedAt = type(giftInfo) == "table" and (tonumber(giftInfo.lastClaimedAt) or 0) or 0
         if amt > 0 and (now - promoState.tokenGiftClaimAt) >= 15.0 then
-            promoState.tokenGiftClaimAt = now
-            State.fireRemote(giftKind and { "TokenGift_Request", "Claim", giftKind } or { "TokenGift_Request", "Claim" })
-            Watcher.recordAction("TOKEN_GIFT", string.format("Claiming v1.41 Token Gift (+%s%s)", State.formatNumber(amt), giftKind and (", " .. giftKind) or ""))
+            local ok = State.fireRemote(giftKind and { "TokenGift_Request", "Claim", giftKind } or { "TokenGift_Request", "Claim" })
+            if ok then
+                promoState.tokenGiftClaimAt = now
+                Watcher.recordAction("TOKEN_GIFT", string.format("Claiming v1.41 Token Gift (+%s%s)", State.formatNumber(amt), giftKind and (", " .. giftKind) or ""))
+            end
         elseif lastClaimedAt > 0 and promoState.tokenGiftAskForClaimAt ~= lastClaimedAt and (now - lastClaimedAt) >= 3.2 then
-            promoState.tokenGiftAskForClaimAt = lastClaimedAt
-            State.fireRemote({ "TokenGift_Request", "Ask" })
-            Watcher.recordAction("TOKEN_GIFT", "Re-asking TokenGift_Request after claim")
+            local ok = State.fireRemote({ "TokenGift_Request", "Ask" })
+            if ok then
+                promoState.tokenGiftAskForClaimAt = lastClaimedAt
+                Watcher.recordAction("TOKEN_GIFT", "Re-asking TokenGift_Request after claim")
+            end
         end
     end
     if Config.get("q_auto_main") == true and (not isClaimingMain) and (not State.isRollingPack) and (not isSurvivalBusy()) and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
         local _, q = getNextMainQuest()
-        if isMainQuestReady(q) then
+        local mq0Unsaved = (State.getStat("MainQuestNo") == 0 and State.isSaveLoaded() ~= true)
+        if (not mq0Unsaved) and isMainQuestReady(q) then
             lastMainAttemptAt = now
             isClaimingMain = true
             task.spawn(function()

@@ -290,6 +290,7 @@ function UpgradeService.evaluateMultiBuyCliff(activeStat, candidates, tokens, re
                     decision = "DETOUR_BUY",
                     detourStat = loan.detourStat,
                     reason = loan.reason,
+                    isQuestLoan = true,
                 }
             end
         end
@@ -1299,47 +1300,73 @@ function UpgradeService.stepAuto()
         return
     end
     if Config.get("up_partial_pay_enabled") ~= false and reserve <= 0 then
-        local targetStat = allowed[1]
-        if VALID_STAT_SET[targetStat] and (upgradeBackoffUntil[targetStat] or 0) <= now then
-            local targetRemPrice, _, targetBd = UpgradeService.getUpgradeInfo(targetStat)
-            if type(targetBd) == "table" and not targetBd.isMaxed and targetRemPrice > 0 then
-                if Config.get("up_smart_detour_enabled") ~= false then
-                    local steadyRate = getSteadyTokenRatePerSecSafe()
-                    local projectedTok = (steadyRate > 0 and targetRemPrice > 1)
-                        and math.min(targetRemPrice - 1, tokens + (steadyRate * 1200))
-                        or tokens
-                    local cliffDecision = UpgradeService.evaluateMultiBuyCliff(
-                        targetStat,
-                        allowed,
-                        math.max(tokens, projectedTok),
-                        reserve,
-                        steadyRate
-                    )
-                    if type(cliffDecision) == "table"
-                        and cliffDecision.decision == "DETOUR_BUY"
-                        and VALID_STAT_SET[cliffDecision.detourStat]
-                        and cliffDecision.detourStat ~= targetStat
+        local partialCandidates = {}
+        for _, code in ipairs(allowed) do
+            if VALID_STAT_SET[code] and (upgradeBackoffUntil[code] or 0) <= now then
+                local remPrice, _, bd = UpgradeService.getUpgradeInfo(code)
+                if type(bd) == "table" and not bd.isMaxed and remPrice > 0 then
+                    table.insert(partialCandidates, {
+                        code = code,
+                        remPrice = remPrice,
+                        bd = bd,
+                    })
+                end
+            end
+        end
+        if buyMode == "Cheapest First" and #partialCandidates > 1 then
+            table.sort(partialCandidates, function(a, b)
+                if a.remPrice ~= b.remPrice then
+                    return a.remPrice < b.remPrice
+                end
+                return a.code < b.code
+            end)
+        end
+        local picked = partialCandidates[1]
+        if picked then
+            local targetStat = picked.code
+            local targetRemPrice = picked.remPrice
+            local targetBd = picked.bd
+            if Config.get("up_smart_detour_enabled") ~= false then
+                local steadyRate = getSteadyTokenRatePerSecSafe()
+                local projectedTok = (steadyRate > 0 and targetRemPrice > 1)
+                    and math.min(targetRemPrice - 1, tokens + (steadyRate * 1200))
+                    or tokens
+                local cliffDecision = UpgradeService.evaluateMultiBuyCliff(
+                    targetStat,
+                    allowed,
+                    math.max(tokens, projectedTok),
+                    reserve,
+                    steadyRate
+                )
+                if type(cliffDecision) == "table"
+                    and cliffDecision.decision == "DETOUR_BUY"
+                    and VALID_STAT_SET[cliffDecision.detourStat]
+                    and cliffDecision.detourStat ~= targetStat
+                then
+                    local holdMaxPct = (cliffDecision.reason == "quest_loan"
+                        or cliffDecision.isQuestLoan == true
+                        or string.find(tostring(cliffDecision.reason or ""), "quest_loan", 1, true) ~= nil)
+                        and 0.35
+                        or 0.25
+                    local detourRemainingPrice = UpgradeService.getUpgradeInfo(cliffDecision.detourStat)
+                    if detourRemainingPrice > 0
+                        and detourRemainingPrice <= (targetBd.remainingPrice * holdMaxPct)
+                        and (tokens >= detourRemainingPrice or (steadyRate > 0 and ((detourRemainingPrice - tokens) / steadyRate) <= 1200))
                     then
-                        local detourRemainingPrice = UpgradeService.getUpgradeInfo(cliffDecision.detourStat)
-                        if detourRemainingPrice > 0
-                            and detourRemainingPrice <= (targetBd.remainingPrice * 0.25)
-                            and (tokens >= detourRemainingPrice or (steadyRate > 0 and ((detourRemainingPrice - tokens) / steadyRate) <= 1200))
-                        then
-                            return
-                        end
+                        return
                     end
                 end
-                local minTokens = math.max(1, tonumber(Config.get("up_partial_min_tokens")) or 50000)
-                local lastPartialPayAt = tonumber(UpgradeService._lastPartialPayAt) or 0
-                if tokens >= math.max(minTokens, targetBd.remainingPrice * 0.01)
-                    or ((now - lastPartialPayAt) >= 120 and tokens >= 10000)
-                then
-                    lastUpgradeAt = now
-                    UpgradeService._lastPartialPayAt = now
-                    task.spawn(function()
-                        pcall(UpgradeService.upgradeStat, targetStat, { allowPartial = true })
-                    end)
-                end
+            end
+            local minTokens = math.max(1, tonumber(Config.get("up_partial_min_tokens")) or 50000)
+            local lastPartialPayAt = tonumber(UpgradeService._lastPartialPayAt) or 0
+            if tokens >= math.max(minTokens, targetBd.remainingPrice * 0.01)
+                or ((now - lastPartialPayAt) >= 120 and tokens >= 10000)
+            then
+                lastUpgradeAt = now
+                UpgradeService._lastPartialPayAt = now
+                task.spawn(function()
+                    pcall(UpgradeService.upgradeStat, targetStat, { allowPartial = true })
+                end)
             end
         end
     end
