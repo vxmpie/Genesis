@@ -1647,7 +1647,9 @@ end
 function DodgeService.destroy()
     initialized = false
     disconnectList(connections)
-    connections = {}
+    for i = #connections, 1, -1 do
+        connections[i] = nil
+    end
     for _, list in pairs(mobConns) do
         disconnectList(list)
     end

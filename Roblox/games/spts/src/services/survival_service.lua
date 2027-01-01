@@ -1846,6 +1846,7 @@ function SurvivalService.destroy()
     rejoinBlockerInstalled = false
     cachedResetTimerConn = nil
     lastAuraCheckAt = 0
+    lastInvisAt = 0
     farmZoneSidestepHandler = nil
     proxDodgeUntil = 0
     State.isProxDodgeActive = false

@@ -2966,7 +2966,7 @@ def test_v5_6_4_afk_sync_and_upgrade_reanchor_contracts() -> None:
         "v5.6.4 Multiplier Upgrade Re-Anchor: resets rolling samples and rateWatchdog peakWindow",
         "State.resetRollingSamples()" in milestone_block
         and "rateWatchdog.peakRatePerSec = 0" in milestone_block
-        and "rateWatchdog.peakWindow = {}" in milestone_block
+        and "rateWatchdog.resetRing(rateWatchdog.peakRing)" in milestone_block
         and "rateWatchdog.degradedSinceAt = 0" in milestone_block
         and "rateWatchdog.stalledSec = 0" in milestone_block,
     )
@@ -11508,7 +11508,7 @@ def test_v8_8_0_contracts() -> None:
         "lastFastSkillSpeed = nil" in watcher_src
         and "milestoneState.lastFastSkillSpeed == false and curFast == true" in ms_fn
         and '"x2SkillSpeed UNLOCKED: recalibrated Combat Blitz & Watchdog (640/m)"' in ms_fn
-        and "rateWatchdog.peakWindow = {}" in ms_fn
+        and "rateWatchdog.resetRing(rateWatchdog.peakRing)" in ms_fn
         and "rateWatchdog.peakRatePerSec = 0" in ms_fn
         and "rateWatchdog.degradedSinceAt = 0" in ms_fn
         and 'pcall(require, "services/combat_service")' in ms_fn
@@ -16775,6 +16775,55 @@ def test_v10_0_phase_3b_contracts() -> None:
     )
 
 
+def test_v10_0_phase_3c_polish() -> None:
+    combat_skills_src = (SPTS_SRC / "services" / "combat_skills.lua").read_text(encoding="utf-8")
+    check(
+        "v10.0.P3C.CombatSkillsLocalWorkspace",
+        'local Workspace = game:GetService("Workspace")' in combat_skills_src,
+        "combat_skills.lua declares local Workspace",
+    )
+
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    dodge_destroy = dodge_src.split("function DodgeService.destroy()", 1)[1].split("return DodgeService", 1)[0]
+    check(
+        "v10.0.P3C.DodgeInPlaceConnectionsClear",
+        "for i = #connections, 1, -1 do" in dodge_destroy
+        and "connections[i] = nil" in dodge_destroy
+        and "connections = {}" not in dodge_destroy,
+        "dodge_service.lua clears connections in-place without reassigning table",
+    )
+
+    surv_src = (SPTS_SRC / "services" / "survival_service.lua").read_text(encoding="utf-8")
+    surv_destroy = surv_src.split("function SurvivalService.destroy()", 1)[1].split("return SurvivalService", 1)[0]
+    check(
+        "v10.0.P3C.SurvivalDestroyResetsLastInvisAt",
+        "lastInvisAt = 0" in surv_destroy,
+        "survival_service.lua resets lastInvisAt = 0 on destroy",
+    )
+
+    up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+    step_auto = up_src.split("function UpgradeService.stepAuto()", 1)[1].split("function UpgradeService.destroy()", 1)[0]
+    partial_block = step_auto.split('if Config.get("up_partial_pay_enabled") ~= false and reserve <= 0 then', 1)[1]
+    gate_idx = partial_block.find("if tokens >= math.max(minTokens, targetBd.remainingPrice * 0.01)")
+    cliff_idx = partial_block.find("UpgradeService.evaluateMultiBuyCliff(")
+    check(
+        "v10.0.P3C.UpgradeEarlyPartialPayGate",
+        gate_idx != -1 and cliff_idx != -1 and gate_idx < cliff_idx,
+        f"gate_idx={gate_idx}, cliff_idx={cliff_idx}",
+    )
+
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    step_ms = watcher_src.split("local function stepMilestones()", 1)[1].split("function Watcher.stepRateWatchdog()", 1)[0]
+    check(
+        "v10.0.P3C.WatcherNoPeakWindowAndMilestoneFilter",
+        "peakWindow" not in watcher_src
+        and "curBase > prevBase" in step_ms
+        and "curEff >= prevEff * 1.01" in step_ms
+        and "milestoneState.readMulti" in step_ms,
+        "watcher.lua removed dead peakWindow and filters milestones by base growth or >=1% effective growth",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.2.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -16928,6 +16977,7 @@ def main() -> int:
     test_v10_0_phase_2d_wave2_hotfixes()
     test_v10_0_phase_3a_modular_split()
     test_v10_0_phase_3b_contracts()
+    test_v10_0_phase_3c_polish()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

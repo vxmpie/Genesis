@@ -1326,42 +1326,42 @@ function UpgradeService.stepAuto()
             local targetStat = picked.code
             local targetRemPrice = picked.remPrice
             local targetBd = picked.bd
-            if Config.get("up_smart_detour_enabled") ~= false then
-                local steadyRate = getSteadyTokenRatePerSecSafe()
-                local projectedTok = (steadyRate > 0 and targetRemPrice > 1)
-                    and math.min(targetRemPrice - 1, tokens + (steadyRate * 1200))
-                    or tokens
-                local cliffDecision = UpgradeService.evaluateMultiBuyCliff(
-                    targetStat,
-                    allowed,
-                    math.max(tokens, projectedTok),
-                    reserve,
-                    steadyRate
-                )
-                if type(cliffDecision) == "table"
-                    and cliffDecision.decision == "DETOUR_BUY"
-                    and VALID_STAT_SET[cliffDecision.detourStat]
-                    and cliffDecision.detourStat ~= targetStat
-                then
-                    local holdMaxPct = (cliffDecision.reason == "quest_loan"
-                        or cliffDecision.isQuestLoan == true
-                        or string.find(tostring(cliffDecision.reason or ""), "quest_loan", 1, true) ~= nil)
-                        and 0.35
-                        or 0.25
-                    local detourRemainingPrice = UpgradeService.getUpgradeInfo(cliffDecision.detourStat)
-                    if detourRemainingPrice > 0
-                        and detourRemainingPrice <= (targetBd.remainingPrice * holdMaxPct)
-                        and (tokens >= detourRemainingPrice or (steadyRate > 0 and ((detourRemainingPrice - tokens) / steadyRate) <= 1200))
-                    then
-                        return
-                    end
-                end
-            end
             local minTokens = math.max(1, tonumber(Config.get("up_partial_min_tokens")) or 50000)
             local lastPartialPayAt = tonumber(UpgradeService._lastPartialPayAt) or 0
             if tokens >= math.max(minTokens, targetBd.remainingPrice * 0.01)
                 or ((now - lastPartialPayAt) >= 120 and tokens >= 10000)
             then
+                if Config.get("up_smart_detour_enabled") ~= false then
+                    local steadyRate = getSteadyTokenRatePerSecSafe()
+                    local projectedTok = (steadyRate > 0 and targetRemPrice > 1)
+                        and math.min(targetRemPrice - 1, tokens + (steadyRate * 1200))
+                        or tokens
+                    local cliffDecision = UpgradeService.evaluateMultiBuyCliff(
+                        targetStat,
+                        allowed,
+                        math.max(tokens, projectedTok),
+                        reserve,
+                        steadyRate
+                    )
+                    if type(cliffDecision) == "table"
+                        and cliffDecision.decision == "DETOUR_BUY"
+                        and VALID_STAT_SET[cliffDecision.detourStat]
+                        and cliffDecision.detourStat ~= targetStat
+                    then
+                        local holdMaxPct = (cliffDecision.reason == "quest_loan"
+                            or cliffDecision.isQuestLoan == true
+                            or string.find(tostring(cliffDecision.reason or ""), "quest_loan", 1, true) ~= nil)
+                            and 0.35
+                            or 0.25
+                        local detourRemainingPrice = UpgradeService.getUpgradeInfo(cliffDecision.detourStat)
+                        if detourRemainingPrice > 0
+                            and detourRemainingPrice <= (targetBd.remainingPrice * holdMaxPct)
+                            and (tokens >= detourRemainingPrice or (steadyRate > 0 and ((detourRemainingPrice - tokens) / steadyRate) <= 1200))
+                        then
+                            return
+                        end
+                    end
+                end
                 lastUpgradeAt = now
                 UpgradeService._lastPartialPayAt = now
                 task.spawn(function()

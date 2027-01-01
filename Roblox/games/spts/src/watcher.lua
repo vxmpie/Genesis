@@ -73,7 +73,6 @@ local rateWatchdog = {
     stat = nil,
     sessionStartedAt = 0,
     peakRatePerSec = 0,
-    peakWindow = {},
     ringCap = 600,
     peakRing = { buf = {}, head = 1, count = 0, cap = 600 },
     lastSampleAt = 0,
@@ -95,7 +94,6 @@ local rateWatchdog = {
     reason = "Healthy",
     dualKills = {
         peakRatePerSec = 0,
-        peakWindow = {},
         peakRing = { buf = {}, head = 1, count = 0, cap = 600 },
         lastSampleAt = 0,
         degradedSinceAt = 0,
@@ -105,7 +103,6 @@ local rateWatchdog = {
     },
     dualShards = {
         peakRatePerSec = 0,
-        peakWindow = {},
         peakRing = { buf = {}, head = 1, count = 0, cap = 600 },
         lastSampleAt = 0,
         currentRatePerSec = 0,
@@ -500,7 +497,19 @@ local milestoneState = {
     lastRankName = nil,
     lastFastSkillSpeed = nil,
     lastMulti = {},
+    lastBaseMulti = {},
 }
+
+function milestoneState.readMulti(code)
+    if type(State.getMultiplierBreakdown) == "function" then
+        local bd = State.getMultiplierBreakdown(code)
+        if type(bd) == "table" then
+            return tonumber(bd.base) or 0, tonumber(bd.effectiveMulti) or 0
+        end
+    end
+    local eff = tonumber(State.getMultiplier(code)) or 0
+    return 0, eff
+end
 
 local function isValidRankName(name)
     if type(name) ~= "string" then
@@ -532,7 +541,9 @@ local function stepMilestones()
             milestoneState.lastFastSkillSpeed = State.hasFastSkillSpeed() == true
         end
         for _, code in ipairs(stats) do
-            milestoneState.lastMulti[code] = tonumber(State.getMultiplier(code)) or 0
+            local curBase, curEff = milestoneState.readMulti(code)
+            milestoneState.lastBaseMulti[code] = curBase
+            milestoneState.lastMulti[code] = curEff
         end
         return
     end
@@ -580,7 +591,6 @@ local function stepMilestones()
                 "x2SkillSpeed UNLOCKED: recalibrated Combat Blitz & Watchdog (640/m)"
             )
             State.resetRollingSamples()
-            rateWatchdog.peakWindow = {}
             rateWatchdog.resetRing(rateWatchdog.peakRing)
             rateWatchdog.peakRatePerSec = 0
             rateWatchdog.degradedSinceAt = 0
@@ -595,23 +605,33 @@ local function stepMilestones()
     end
 
     for _, code in ipairs(stats) do
-        local curMult = tonumber(State.getMultiplier(code)) or 0
-        local prevMult = milestoneState.lastMulti[code]
-        if prevMult ~= nil and prevMult > 0 and curMult > prevMult then
+        local curBase, curEff = milestoneState.readMulti(code)
+        local prevBase = milestoneState.lastBaseMulti[code] or 0
+        local prevEff = milestoneState.lastMulti[code]
+        local baseGrew = (prevBase > 0 and curBase > prevBase)
+        local effGrewOnePct = (prevEff ~= nil and prevEff > 0 and curEff >= prevEff * 1.01)
+        if baseGrew or effGrewOnePct then
             State.resetRollingSamples()
             if code == rateWatchdog.stat then
                 rateWatchdog.peakRatePerSec = 0
-                rateWatchdog.peakWindow = {}
                 rateWatchdog.resetRing(rateWatchdog.peakRing)
                 rateWatchdog.degradedSinceAt = 0
                 rateWatchdog.stalledSec = 0
             end
             notifyMilestone(
                 "SPTS Multiplier Upgrade",
-                string.format("%s Multiplier: x%s -> x%s", code, State.formatNumber(prevMult), State.formatNumber(curMult))
+                string.format("%s Multiplier: x%s -> x%s", code, State.formatNumber(prevEff or 0), State.formatNumber(curEff))
             )
+            milestoneState.lastBaseMulti[code] = curBase
+            milestoneState.lastMulti[code] = curEff
+        else
+            if curBase > 0 and prevBase <= 0 then
+                milestoneState.lastBaseMulti[code] = curBase
+            end
+            if prevEff == nil or prevEff <= 0 then
+                milestoneState.lastMulti[code] = curEff
+            end
         end
-        milestoneState.lastMulti[code] = curMult
     end
 end
 
@@ -664,7 +684,6 @@ function Watcher.stepRateWatchdog()
         rateWatchdog.sessionStartedAt = sessStart
         rateWatchdog.btStepLabel = (activeStat == "BT") and tostring(State.activeBtStepLabel or "None") or ""
         rateWatchdog.peakRatePerSec = 0
-        rateWatchdog.peakWindow = {}
         rateWatchdog.resetRing(rateWatchdog.peakRing)
         rateWatchdog.lastSampleAt = 0
         rateWatchdog.degradedSinceAt = 0
@@ -684,7 +703,6 @@ function Watcher.stepRateWatchdog()
         if rateWatchdog.btStepLabel ~= "" and curBtStep ~= rateWatchdog.btStepLabel then
             rateWatchdog.btStepLabel = curBtStep
             rateWatchdog.peakRatePerSec = 0
-            rateWatchdog.peakWindow = {}
             rateWatchdog.resetRing(rateWatchdog.peakRing)
             rateWatchdog.lastSampleAt = 0
             rateWatchdog.degradedSinceAt = 0
@@ -759,7 +777,6 @@ function Watcher.stepRateWatchdog()
         shardsHealthy = (sPeak > 0 and curShardRate > 0 and ds.ratioPct >= 65)
     else
         ds.peakRatePerSec = 0
-        ds.peakWindow = {}
         rateWatchdog.resetRing(ds.peakRing)
         ds.lastSampleAt = 0
         ds.currentRatePerSec = 0
@@ -820,7 +837,6 @@ function Watcher.stepRateWatchdog()
         end
     else
         dk.peakRatePerSec = 0
-        dk.peakWindow = {}
         rateWatchdog.resetRing(dk.peakRing)
         dk.lastSampleAt = 0
         dk.degradedSinceAt = 0
@@ -1916,7 +1932,6 @@ function Watcher.destroy()
     if type(Registry.saveEmpiricalCadence) == "function" then
         pcall(Registry.saveEmpiricalCadence, true)
     end
-    rateWatchdog.peakWindow = {}
     rateWatchdog.resetRing(rateWatchdog.peakRing)
     rateWatchdog.resetRing(rateWatchdog.dualShards.peakRing)
     rateWatchdog.resetRing(rateWatchdog.dualKills.peakRing)

@@ -1,5 +1,6 @@
 -- --- Services ---
 local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
 local Config = require("config")
