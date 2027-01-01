@@ -2000,13 +2000,13 @@ def test_pvp_survival_regressions() -> None:
         and "local isFarmHold = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == \"Combat\")" in train_src,
     )
 
-    health_src = dodge_src.split("hum.HealthChanged:Connect(function(newHp)")[1].split("local myHrp = State.getHRP()")[0]
+    health_src = dodge_src.split("hum.HealthChanged:Connect(function(newHp)")[1].split("local hoverMobRad =")[0]
     use_skill_src = dodge_src.split('elseif evt == "UseSkill" then')[1].split('elseif evt == "SpecialVFX" then')[0]
     sky_blink_src = dodge_src.split("local function triggerPlayerSkyBlink(")[1].split("local function tryCounterOrDodgePlayer(")[0]
     check(
         "PvP Survival: BT training does not blind hum.HealthChanged ambush reflex",
         "or State.isBtDamaging" not in health_src
-        and "local minDrop = State.isBtDamaging and 25 or 15" in health_src
+        and "local minDrop = (State.isBtDamaging and (not hasDangerPlayer)) and 25 or 15" in health_src
         and "if dropPct < minDrop then" in health_src,
     )
     check(
@@ -4735,7 +4735,7 @@ def test_v7_0_2_anti_explosion_defense() -> None:
         "v7.0.2 #2: DodgeService anti-explosion, self-projectile filter, Workspace.Explosion, & expanding blast tracking",
         "local function hasNearbyNonAllyPlayer(" in dodge_src
         and "vel.Unit:Dot(toMe.Unit) < -0.2" in effects_fn
-        and "if (now - (State.lastSelfProjectileAt or 0)) <= 1.5 and (not hasDangerNearby) then" in effects_fn
+        and "remoteBindState.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now, false)" in effects_fn
         and '"ExplosionAoE"' in effects_fn
         and "initSizeMag = part.Size.Magnitude" in effects_fn
         and 'elseif child:IsA("Explosion") then' in dodge_src
@@ -4819,8 +4819,8 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
         and '"hammer"' in dodge_src
         and '"sword"' in dodge_src
         and "if sz >= 4 then" in endure_fn
-        and "math.min(tonumber(Config.get(\"surv_ui_endurance_pct\")) or 50, 50)" in endure_fn
-        and "local effPct = (endurancePct == 50) and 25 or endurancePct" in endure_fn,
+        and 'tonumber(Config.get("surv_ui_endurance_pct"))' in endure_fn
+        and "local effPct = math.clamp(endurancePct, 5, 45)" in endure_fn,
     )
 
     check(
@@ -8400,7 +8400,7 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         and "maxEmergencyStuds" in state_src
         and "maxEmergencyStuds" in emerg_branch
         and "maxRawCframeStuds" not in emerg_branch
-        and "maxHops = nonBlocking and 1 or 2" in move_src
+        and "math.clamp(math.ceil(dist / math.max(maxNativeRange, 250)) + 1, 2, 8)" in move_src
         and "remDist <= 1150" in move_src
         and "(os.clock() - startAt) < 1.85" in move_src
         and 'string.gsub(zoneLabel, " %([^)]*%)$", "")' in cmd_src
@@ -8433,8 +8433,7 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         and "while polled < 0.36 do" in move_src
         and "task.wait(0.04)" in move_src
         and "computeMaxNativeSkillTpRange(ms, liveW)" in move_src
-        and "dist > 2600" in move_src
-        and "maxHops = 3" in move_src
+        and "math.clamp(math.ceil(dist / math.max(maxNativeRange, 250)) + 1, 2, 8)" in move_src
         and "sl.staleStat" in skill_lvl_block
         and "now + 600.0" in skill_lvl_block
         and "staleBase * 1.15" in skill_lvl_block
@@ -8478,7 +8477,7 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         and "remoteBindState.lastNpcDamageAt = os.clock()" in dodge_src
         and "if not prevHp or newHp <= 0 or newHp >= prevHp or hum.MaxHealth <= 0 then" in dodge_src
         and "local likelyPlayerHit = nearClosePlayer" in dodge_src
-        and "elseif nearMob or recentNpcDmg then" in dodge_src
+        and "elseif (not State.isBtDamaging) and (nearMob or recentNpcDmg) then" in dodge_src
         and 0 <= dodge_top_locals <= 59,
         f"dodge_service.<chunk>={dodge_top_locals}",
     )
@@ -8562,8 +8561,8 @@ def test_v8_1_1_sovereign_combat_overhaul() -> None:
         and "remoteBindState.hasNearbyDangerousPlayer(myHrp.Position, 750, true)" in sky_blink_fn
         and "remoteBindState.hasNearbyDangerousPlayer(myHrp.Position, 650, true) == true" in try_dodge_fn
         and 'reason == "Projectile" or reason == "ExplosionAoE" or reason == "Nutcracker:FX"' in try_dodge_fn
-        and "(now - (State.lastSelfProjectileAt or 0)) <= 1.5 and (not hasDangerNearby)" in effects_fn
-        and "(now - (State.lastSelfProjectileAt or 0)) <= 1.5 and (not hasDangerNearby)" in nut_fn
+        and "remoteBindState.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now, false)" in effects_fn
+        and "remoteBindState.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now, true)" in nut_fn
         and "isNearLiveMob(part.Position, 55)" in effects_fn
         and "isNearLiveMob(part.Position, 55)" in nut_fn
         and "remoteBindState.isSelfSkillEffectName(" in effects_fn,
@@ -15719,6 +15718,142 @@ def test_v10_0_phase_1d_wave1_hotfixes() -> None:
     )
 
 
+def test_v10_0_phase_2a_contracts() -> None:
+    """v10.0 Phase 2A: Ghost-Step physics fixes & DodgeService hardening."""
+    import math
+    move_path = SPTS_SRC / "movement.lua"
+    dodge_path = SPTS_SRC / "services" / "dodge_service.lua"
+    move_src = move_path.read_text(encoding="utf-8")
+    dodge_src = dodge_path.read_text(encoding="utf-8")
+
+    # --- Test 1: Dynamic maxHops (2..8) ---
+    tp_block = move_src.split("function Movement.tpTo(", 1)[1].split("function Movement.hoverAbove(", 1)[0]
+
+    def sim_max_hops(dist: float, max_range: float) -> int:
+        step = max(max_range, 250.0)
+        return max(2, min(8, math.ceil(dist / step) + 1))
+
+    check(
+        "v10.0.P2A.MovementDynamicMaxHops",
+        "local maxHops = nonBlocking and 1 or math.clamp(math.ceil(dist / math.max(maxNativeRange, 250)) + 1, 2, 8)" in tp_block
+        and "maxHops = 3" not in tp_block
+        and sim_max_hops(5667.0, 1665.0) == 5
+        and sim_max_hops(5667.0, 828.0) == 8
+        and sim_max_hops(200.0, 95.0) == 2
+        and sim_max_hops(12000.0, 250.0) == 8,
+        "dynamic maxHops clamp(ceil(dist/max(range,250))+1, 2, 8) verified",
+    )
+
+    # --- Test 2: Movement.isGlideActive() + recoverFromFling self-fling bypass ---
+    glide_block = move_src.split("local function runFlyGlide(", 1)[1].split("-- --- Noclip Management ---", 1)[0]
+    fling_block = move_src.split("function Movement.recoverFromFling()", 1)[1].split("-- --- Spatial Checks ---", 1)[0]
+    cleanup_block = move_src.split("function Movement.cleanup()", 1)[1]
+    check(
+        "v10.0.P2A.MovementGlideFlingBypass",
+        "local glideActive = false" in move_src
+        and "local glideImmunityUntil = 0" in move_src
+        and "function Movement.isGlideActive()" in move_src
+        and "return glideActive or (os.clock() < glideImmunityUntil)" in move_src
+        and "glideActive = true" in glide_block
+        and "glideActive = false" in glide_block
+        and "glideImmunityUntil = os.clock() + 0.80" in glide_block
+        and "local isNanPos = (pos.X ~= pos.X) or (pos.Y ~= pos.Y) or (pos.Z ~= pos.Z)" in fling_block
+        and "local isNanVel = (velMag ~= velMag)" in fling_block
+        and "local highVelFling = (not Movement.isGlideActive()) and (velMag > 300)" in fling_block
+        and "if highVelFling or outOfBounds then" in fling_block
+        and "glideActive = false" in cleanup_block
+        and "glideImmunityUntil = 0" in cleanup_block,
+        "runFlyGlide immunity window (0.80s) + recoverFromFling velocity bypass & NaN/bounds preserved",
+    )
+
+    # --- Test 3: GenesisSkyPad intermediate hop + action_loop lock renewal + abort weight guard ---
+    check(
+        "v10.0.P2A.MovementSkyPadLockAndAbortGuard",
+        "local isFinalLeg = (remDist <= maxNativeRange)" in tp_block
+        and "pad.CFrame = CFrame.new((isFinalLeg and safeCf.Position or hopPos) - Vector3.new(0, 3.4, 0))" in tp_block
+        and tp_block.count('State.acquireActionLock("action_loop", 2.5)') >= 2
+        and "if unequippedTemp and (not isEmergencyAbort) and type(tempWeightHandler) == \"function\" then" in tp_block
+        and "or State.isUltraInstinctDodging" in tp_block,
+        "intermediate SkyPad placement, 2.5s action_loop TTL renewal, and emergency abort weight guard verified",
+    )
+
+    # --- Test 4: opts.forceGhostStep & default non-emergency tpToSkyPerch/tpToSafeZone ---
+    sky_block = move_src.split("function Movement.tpToSkyPerch(opts)", 1)[1].split("function Movement.isAtSkyPerch(", 1)[0]
+    safe_block = move_src.split("function Movement.tpToSafeZone(opts)", 1)[1].split("function Movement.tpToOutsideSafeZone()", 1)[0]
+    check(
+        "v10.0.P2A.MovementForceGhostStepAndDefaultEmergency",
+        "local forceGhostStep = (type(opts) == \"table\" and opts.forceGhostStep == true) and (not isEmergency)" in tp_block
+        and "(forceGhostStep" in tp_block
+        and "(forceGhostStep or Config.get(\"surv_ghost_fly_glide\") == true)" in tp_block
+        and "local isEmergency = type(opts) == \"table\" and opts.emergency == true" in sky_block
+        and "or (opts == nil)" not in sky_block
+        and "local isEmergency = type(opts) == \"table\" and opts.emergency == true" in safe_block
+        and "or (opts == nil)" not in safe_block,
+        "opts.forceGhostStep overrides Instant mode; tpToSkyPerch/tpToSafeZone default emergency=false when opts==nil",
+    )
+
+    # --- Test 5: DodgeService <= 59 top locals ---
+    dodge_funcs = analyze_luau_function_locals(dodge_path)
+    dodge_chunk = dict(dodge_funcs).get("<chunk>", 999)
+    dodge_top_lines = sum(1 for ln in dodge_src.splitlines() if ln.startswith("local "))
+    dodge_max_fn, dodge_max_cnt = max(dodge_funcs, key=lambda x: x[1])
+    check(
+        "v10.0.P2A.DodgeLocalBudget",
+        dodge_chunk <= 59 and dodge_top_lines <= 59 and dodge_max_cnt < 160,
+        f"chunk={dodge_chunk}/59, top={dodge_top_lines}/59, max={dodge_max_fn}:{dodge_max_cnt}",
+    )
+
+    # --- Test 6: Self-projectile filter independent of hasDangerNearby ---
+    nut_block = dodge_src.split("function remoteBindState.hookNutcrackerFolder(", 1)[1].split("function remoteBindState.pruneSkillLooksConns(", 1)[0]
+    eff_block = dodge_src.split("local function hookEffectsFolder(", 1)[1].split("local function handleRemoteClientEvent(", 1)[0]
+    self_fn = dodge_src.split("function remoteBindState.isVerifiedSelfProjectileSpawn(", 1)[1].split("function remoteBindState.isMonsterBeamVfx(", 1)[0]
+    check(
+        "v10.0.P2A.DodgeSelfProjectileIndependentOfDanger",
+        "and (not hasDangerNearby)" not in nut_block
+        and "and (not hasDangerNearby)" not in eff_block
+        and "State.lastLocalSkillCastAt" in dodge_src
+        and "State.lastSelfProjectileAt" in dodge_src
+        and "(now - lastCastAt) > 0.45 or distToMe > 16" in self_fn
+        and "if isNutcracker then" in self_fn
+        and "ownerPlr ~= LocalPlayer" in self_fn
+        and "remoteBindState.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now, true)" in nut_block
+        and "remoteBindState.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now, false)" in eff_block,
+        "verified self-spawn <=0.45s & <=16 studs bypasses hasDangerNearby in Effects & Nutcracker",
+    )
+
+    # --- Test 7: BT Death-Train PKer guard + GuardianShatter hook + 5 edge cases ---
+    bb_block = dodge_src.split('elseif evt == "CreateDamageBbGui" then', 1)[1].split('elseif evt == "CreateNPCDamage" then', 1)[0]
+    npc_dmg_block = dodge_src.split('elseif evt == "CreateNPCDamage" then', 1)[1].split('elseif evt == "SpecialVFX" then', 1)[0]
+    use_skill_block = dodge_src.split('elseif evt == "UseSkill" then', 1)[1].split('elseif evt == "CreateDamageBbGui" then', 1)[0]
+    health_block = dodge_src.split("local function bindCharacterHealth(", 1)[1].split("local function ensureRemoteBound(", 1)[0]
+    sky_blink_block = dodge_src.split("local function triggerPlayerSkyBlink(", 1)[1].split("local function tryCounterOrDodgePlayer(", 1)[0]
+    auto_active_block = dodge_src.split("local function isCombatAutomationActive()", 1)[1].split("function remoteBindState.getEffectiveMobThreatRadius()", 1)[0]
+    endure_block = dodge_src.split("local function canEndurePlayerAttack(", 1)[1].split("local function resolveProjectileAttacker(", 1)[0]
+    init_block = dodge_src.split("function DodgeService.init()", 1)[1].split("function DodgeService.step()", 1)[0]
+    step_block = dodge_src.split("function DodgeService.step()", 1)[1].split("function DodgeService.isDodging()", 1)[0]
+    destroy_block = dodge_src.split("function DodgeService.destroy()", 1)[1]
+    check(
+        "v10.0.P2A.DodgeBtPkerGuardianShatterAndEdgeCases",
+        "remoteBindState.hasNearbyDangerousPlayer(myHrp.Position, 650, true)" in bb_block
+        and "btPlayerHit" in bb_block
+        and "remoteBindState.hasNearbyDangerousPlayer(myHrp.Position, 650, true)" in health_block
+        and "local minDrop = (State.isBtDamaging and (not hasDangerPlayer)) and 25 or 15" in health_block
+        and "State.setGuardianShatterHandler(function(guardPlr, guardedPlr)" in init_block
+        and "guardPlr == LocalPlayer or guardedPlr == LocalPlayer" in init_block
+        and '"GUARDIAN_SHATTER"' in init_block
+        and 'triggerPlayerSkyBlink(nil, "GuardianShatter", "GuardianShatter", nil)' in init_block
+        and "State.setGuardianShatterHandler(nil)" in destroy_block
+        and '{ "Skill_SoulAttack_End" }' in sky_blink_block
+        and '{ "Skill_KillingIntent_End" }' in sky_blink_block
+        and "State.isCombatRetreating = true" in npc_dmg_block
+        and 'Config.get("event_xmas_auto_enabled") == true' in auto_active_block
+        and "skyPlatform = (retCf.Position.Y > 80)" in step_block
+        and "local effPct = math.clamp(endurancePct, 5, 45)" in endure_block
+        and "(not directTarget) and attackerPlr ~= nil and canEndurePlayerAttack(attackerPlr, 0, \"Projectile\")" in use_skill_block,
+        "BT PKer override, GuardianShatter hook, Soul/KI end, reflect retreat, xmas flag, Y>80 skyPlatform, monotonic endurance, bystander UseSkill verified",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.2.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -15866,6 +16001,7 @@ def main() -> int:
     test_v10_0_phase_1b_contracts()
     test_v10_0_phase_1c_contracts()
     test_v10_0_phase_1d_wave1_hotfixes()
+    test_v10_0_phase_2a_contracts()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

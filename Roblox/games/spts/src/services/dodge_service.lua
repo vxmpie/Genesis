@@ -123,6 +123,7 @@ local function isCombatAutomationActive()
         or ((not State.isCombatRetreating) and (
             Config.get("cb_enabled") == true
             or Config.get("cb_hunt_index_enabled") == true
+            or Config.get("event_xmas_auto_enabled") == true
             or State.isDumbbellMobSync == true
         ))
 end
@@ -215,8 +216,8 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
     if theirMaxHp <= 0 or baselineHp <= 0 then
         return false
     end
-    local endurancePct = math.min(tonumber(Config.get("surv_ui_endurance_pct")) or 50, 50)
-    local effPct = (endurancePct == 50) and 25 or endurancePct
+    local endurancePct = tonumber(Config.get("surv_ui_endurance_pct")) or 25
+    local effPct = math.clamp(endurancePct, 5, 45)
     if theirMaxHp >= baselineHp * (effPct / 100) then
         return false
     end
@@ -354,6 +355,60 @@ function remoteBindState.isSelfSkillEffectName(name)
     end
     return string.sub(name, 1, 14) == "HellfrostReap_"
         or string.sub(name, 1, 11) == "Nutcracker_"
+end
+
+function remoteBindState.getLastLocalSkillCastAt()
+    return math.max(
+        tonumber(State.lastLocalSkillCastAt) or 0,
+        tonumber(State.lastSelfProjectileAt) or 0
+    )
+end
+
+function remoteBindState.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now, isNutcracker)
+    local lastCastAt = remoteBindState.getLastLocalSkillCastAt()
+    if (now - lastCastAt) > 0.45 or distToMe > 16 then
+        return false
+    end
+    if isNutcracker then
+        local ownerAttr = (obj and (obj:GetAttribute("Owner") or obj:GetAttribute("Caster") or obj:GetAttribute("Player")))
+            or (part and (part:GetAttribute("Owner") or part:GetAttribute("Caster") or part:GetAttribute("Player")))
+        if ownerAttr ~= nil then
+            local ownerPlr = resolvePlayerFromObj(ownerAttr)
+            if ownerPlr == nil and type(ownerAttr) == "string" and #ownerAttr > 0 then
+                ownerPlr = Players:FindFirstChild(ownerAttr)
+            elseif ownerPlr == nil and type(ownerAttr) == "number" then
+                local okP, p = pcall(Players.GetPlayerByUserId, Players, ownerAttr)
+                ownerPlr = okP and p or nil
+            end
+            if ownerPlr ~= nil and ownerPlr ~= LocalPlayer then
+                return false
+            end
+        end
+        local ownerVal = (obj and (obj:FindFirstChild("Owner") or obj:FindFirstChild("Caster") or obj:FindFirstChild("Creator")))
+            or (part and (part:FindFirstChild("Owner") or part:FindFirstChild("Caster") or part:FindFirstChild("Creator")))
+        if ownerVal and ownerVal:IsA("ValueBase") then
+            local val = ownerVal.Value
+            local ownerPlr = resolvePlayerFromObj(val)
+            if ownerPlr == nil and type(val) == "string" and #val > 0 then
+                ownerPlr = Players:FindFirstChild(val)
+            end
+            if ownerPlr ~= nil and ownerPlr ~= LocalPlayer then
+                return false
+            end
+        end
+        local partPos = part and part.Position or nil
+        if partPos then
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= LocalPlayer and plr.Character then
+                    local pHrp = plr.Character:FindFirstChild("HumanoidRootPart")
+                    if pHrp and (pHrp.Position - partPos).Magnitude < math.min(distToMe, 10) then
+                        return false
+                    end
+                end
+            end
+        end
+    end
+    return true
 end
 
 function remoteBindState.isMonsterBeamVfx(obj, part)
@@ -618,6 +673,14 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason, attackerP
     local myHrp = State.getHRP()
     if not myHrp then
         return
+    end
+    if State.isSoulAttacking then
+        State.isSoulAttacking = false
+        State.fireRemote({ "Skill_SoulAttack_End" }, { priority = true })
+    end
+    if State.isKillingIntentActive then
+        State.isKillingIntentActive = false
+        State.fireRemote({ "Skill_KillingIntent_End" }, { priority = true })
     end
     local now = os.clock()
     local returnDelay = math.clamp(tonumber(Config.get("surv_ui_return_delay")) or 1.8, 0.5, 5.0)
@@ -993,13 +1056,17 @@ function remoteBindState.hookNutcrackerFolder(folder)
             local movingAway = vel.Magnitude >= 8 and toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) < -0.2
             local approachingMe = vel.Magnitude >= 8 and toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) > 0.2
             local hasDangerNearby = remoteBindState.hasNearbyDangerousPlayer(part.Position, 650, true)
-            if (now - (State.lastSelfProjectileAt or 0)) <= 1.5 and (not hasDangerNearby) then
-                if isCombatAutomationActive()
-                    or distToMe <= 24
-                    or select(1, isNearLiveMob(part.Position, 55))
-                    or movingAway
-                    or remoteBindState.isSelfSkillEffectName(obj.Name)
-                    or remoteBindState.isSelfSkillEffectName(part.Name)
+            if remoteBindState.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now, true) then
+                return
+            end
+            if not hasDangerNearby then
+                if (now - remoteBindState.getLastLocalSkillCastAt()) <= 1.5
+                    and (isCombatAutomationActive()
+                        or distToMe <= 24
+                        or select(1, isNearLiveMob(part.Position, 55))
+                        or movingAway
+                        or remoteBindState.isSelfSkillEffectName(obj.Name)
+                        or remoteBindState.isSelfSkillEffectName(part.Name))
                 then
                     return
                 end
@@ -1196,13 +1263,17 @@ local function hookEffectsFolder(effects)
         local movingAwayFromMe = vel.Magnitude >= 8
             and toMe.Magnitude > 0.01
             and vel.Unit:Dot(toMe.Unit) < -0.2
-        if (now - (State.lastSelfProjectileAt or 0)) <= 1.5 and (not hasDangerNearby) then
-            if isCombatAutomationActive()
-                or distToMe <= 24
-                or select(1, isNearLiveMob(part.Position, 55))
-                or movingAwayFromMe
-                or remoteBindState.isSelfSkillEffectName(obj.Name)
-                or remoteBindState.isSelfSkillEffectName(part.Name)
+        if remoteBindState.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now, false) then
+            return
+        end
+        if not hasDangerNearby then
+            if (now - remoteBindState.getLastLocalSkillCastAt()) <= 1.5
+                and (isCombatAutomationActive()
+                    or distToMe <= 24
+                    or select(1, isNearLiveMob(part.Position, 55))
+                    or movingAwayFromMe
+                    or remoteBindState.isSelfSkillEffectName(obj.Name)
+                    or remoteBindState.isSelfSkillEffectName(part.Name))
             then
                 return
             end
@@ -1291,7 +1362,8 @@ local function handleRemoteClientEvent(...)
             end
         end
     elseif evt == "UseSkill" then
-        local targetMatch = args[4] == myChar or args[4] == myHrp or (typeof(args[4]) == "Instance" and args[4]:IsDescendantOf(myChar))
+        local directTarget = args[4] == myChar or args[4] == myHrp or (typeof(args[4]) == "Instance" and args[4]:IsDescendantOf(myChar))
+        local targetMatch = directTarget
         if not targetMatch then
             local pos = nil
             if typeof(args[5]) == "CFrame" then
@@ -1336,6 +1408,9 @@ local function handleRemoteClientEvent(...)
                 remoteBindState.lastMobName = mobModel and tostring(mobModel.Name) or tostring(attackerObj or "Mob")
                 triggerMobMicroBlink(getInstancePos(attackerObj) or myHrp.Position, "MobSkill", true)
             elseif attackerPlr ~= LocalPlayer then
+                if (not directTarget) and attackerPlr ~= nil and canEndurePlayerAttack(attackerPlr, 0, "Projectile") then
+                    return
+                end
                 tryCounterOrDodgePlayer(attackerPlr, nil, tostring(args[2] or "Skill"), 0)
             end
         end
@@ -1368,13 +1443,18 @@ local function handleRemoteClientEvent(...)
             local nearClosePlayer = hasNearbyNonAllyPlayer(myHrp.Position, 300, true)
             local likelyPlayerHit = nearClosePlayer
                 or (nearExposedPlayer and ((not nearMob and not recentNpcDmg) or (maxHp > 0 and dmgAmount >= (maxHp * 0.18))))
-            if (not State.isBtDamaging) and isSignificant then
+            local hasDangerPlayer = remoteBindState.hasNearbyDangerousPlayer(myHrp.Position, 650, true)
+            local btPlayerHit = (State.isBtDamaging == true)
+                and hasDangerPlayer
+                and likelyPlayerHit
+                and ((maxHp > 0 and dmgAmount >= (maxHp * 0.15)) or (dmgAmount <= 0 and (iconId == 2429890961 or iconId == 2429890438)))
+            if ((not State.isBtDamaging) and isSignificant) or btPlayerHit then
                 if likelyPlayerHit then
                     local attacker = resolveProjectileAttacker(myHrp.Position, nil)
                     if attacker ~= LocalPlayer then
                         tryCounterOrDodgePlayer(attacker, nil, "BurstDamage", 0)
                     end
-                elseif nearMob or recentNpcDmg then
+                elseif (not State.isBtDamaging) and (nearMob or recentNpcDmg) then
                     remoteBindState.lastMobName = tostring(nearMobName or "Mob")
                     triggerMobMicroBlink(myHrp.Position, "MobDamageBbGui", false)
                 end
@@ -1397,6 +1477,7 @@ local function handleRemoteClientEvent(...)
             end
             if maxHp > 0 and dmgAmt > maxHp * 0.15 then
                 if State.getHpPercent() <= 35 then
+                    State.isCombatRetreating = true
                     Movement.tpToSkyPerch({ emergency = true })
                 else
                     triggerMobMicroBlink(myHrp.Position, "ReflectDamage", true)
@@ -1674,12 +1755,13 @@ local function bindCharacterHealth(char)
                 isBtDamaging = State.isBtDamaging == true,
             })
         end
-        local minDrop = State.isBtDamaging and 25 or 15
-        if dropPct < minDrop then
-            return
-        end
         local myHrp = State.getHRP()
         if not myHrp then
+            return
+        end
+        local hasDangerPlayer = remoteBindState.hasNearbyDangerousPlayer(myHrp.Position, 650, true)
+        local minDrop = (State.isBtDamaging and (not hasDangerPlayer)) and 25 or 15
+        if dropPct < minDrop then
             return
         end
         local hoverMobRad = remoteBindState.getEffectiveMobThreatRadius()
@@ -1809,6 +1891,26 @@ function DodgeService.init()
 
     ensureRemoteBound()
 
+    if type(State.setGuardianShatterHandler) == "function" then
+        State.setGuardianShatterHandler(function(guardPlr, guardedPlr)
+            if guardPlr == LocalPlayer or guardedPlr == LocalPlayer then
+                local roleLabel = (guardPlr == LocalPlayer) and "Guardian" or "Guarded"
+                local partner = (guardPlr == LocalPlayer) and guardedPlr or guardPlr
+                local partnerName = (partner and partner.Name) or "Unknown"
+                if type(Watcher.recordAction) == "function" then
+                    Watcher.recordAction("GUARDIAN_SHATTER", roleLabel .. ":" .. partnerName)
+                end
+                if type(Watcher.recordCombatEvent) == "function" then
+                    Watcher.recordCombatEvent("GUARDIAN_SHATTER", {
+                        role = roleLabel,
+                        partner = partnerName,
+                    })
+                end
+                triggerPlayerSkyBlink(nil, "GuardianShatter", "GuardianShatter", nil)
+            end
+        end)
+    end
+
     if LocalPlayer then
         if LocalPlayer.Character then
             bindCharacterHealth(LocalPlayer.Character)
@@ -1896,7 +1998,7 @@ function DodgeService.step()
         savedReturnCFrame = nil
         trackedThreatPart = nil
         if retCf then
-            Movement.tpTo(retCf, { skyPlatform = true, allowNativeSkillTp = true })
+            Movement.tpTo(retCf, { skyPlatform = (retCf.Position.Y > 80), allowNativeSkillTp = true })
         end
         return false
     end
@@ -1959,6 +2061,9 @@ function DodgeService.destroy()
     counterHandler = nil
     campHoldHandler = nil
     remoteBindState.repThreatEvadedHandler = nil
+    if type(State.setGuardianShatterHandler) == "function" then
+        State.setGuardianShatterHandler(nil)
+    end
     if remoteBindState.conn then
         pcall(function()
             remoteBindState.conn:Disconnect()
