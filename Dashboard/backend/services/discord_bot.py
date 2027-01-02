@@ -51,6 +51,7 @@ from backend.services.discord_roblox import (
     inject_delta_key_adb,
     reset_delta_key_timer_adb,
     send_spts_remote_command_adb,
+    set_delta_key_remaining_adb,
 )
 from backend.services.discord_templates import (
     ALL_CATEGORIES,
@@ -221,6 +222,7 @@ SLASH_COMMANDS: list[dict] = [
                 "choices": [
                     {"name": "Status", "value": "status"},
                     {"name": "Reset 24h Timer", "value": "reset"},
+                    {"name": "Set Remaining Hours", "value": "set_hours"},
                     {"name": "Inject Key (ADB)", "value": "inject"},
                 ],
             },
@@ -229,6 +231,14 @@ SLASH_COMMANDS: list[dict] = [
                 "description": "Delta key string (only used with action:inject, never echoed)",
                 "type": 3,
                 "required": False,
+            },
+            {
+                "name": "hours",
+                "description": "Remaining hours for action:set_hours (0.1 to 168)",
+                "type": 10,
+                "required": False,
+                "min_value": 0.1,
+                "max_value": 168.0,
             },
         ],
     },
@@ -3162,6 +3172,52 @@ async def _execute_command_action(
         sub = str(opts.get("action") or "status").strip().lower()
         if sub == "reset":
             return await _execute_command_action("key_reset", opts, author_name=author_name)
+        if sub == "set_hours":
+            raw_hours = opts.get("hours")
+            if raw_hours is None:
+                return {
+                    "embeds": [
+                        {
+                            "title": f"{UI_ICONS['warn']} Missing Hours",
+                            "description": tr(lang, "Provide `hours` between `0.1` and `168`.", "กรุณาระบุ `hours` ระหว่าง `0.1` ถึง `168`"),
+                            "color": 0xF59E0B,
+                            "timestamp": _utc_iso_now(),
+                        }
+                    ]
+                }, None
+            try:
+                hours_val = float(raw_hours)
+            except (TypeError, ValueError):
+                return {
+                    "embeds": [
+                        {
+                            "title": f"{UI_ICONS['warn']} Invalid Hours",
+                            "description": tr(lang, "Provide a valid number for `hours` (0.1 to 168).", "กรุณาระบุตัวเลขที่ถูกต้องสำหรับ `hours` (0.1 ถึง 168)"),
+                            "color": 0xF59E0B,
+                            "timestamp": _utc_iso_now(),
+                        }
+                    ]
+                }, None
+            sel_inst = _get_selected_spts_instance()
+            res = await asyncio.to_thread(set_delta_key_remaining_adb, hours_val, sel_inst)
+            asyncio.create_task(refresh_delta_key_hub())
+            ok = bool(res.get("ok"))
+            exp = int(res.get("expires_at") or 0)
+            applied_h = float(res.get("hours") or hours_val)
+            return {
+                "embeds": [
+                    {
+                        "title": f"{UI_ICONS['green']} {tr(lang, 'Delta Key Remaining Hours Set', 'ตั้งเวลาคงเหลือ Delta Key แล้ว')}" if ok else f"{UI_ICONS['warn']} Delta Key Set Hours Failed",
+                        "description": (
+                            f"Set to `{applied_h:g}h` | New expiry: <t:{exp}:R> (<t:{exp}:f>)"
+                            if (ok and exp > 0)
+                            else str(res.get("error", "ADB sync failed"))
+                        ),
+                        "color": 0x10B981 if ok else 0xF59E0B,
+                        "timestamp": _utc_iso_now(),
+                    }
+                ]
+            }, None
         if sub == "inject":
             raw_key = str(opts.get("key_text") or "")
             sel_inst = _get_selected_spts_instance()

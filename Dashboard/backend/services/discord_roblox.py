@@ -16,8 +16,11 @@ from backend.services.mumu_monitor import (
 )
 from backend.services.roblox_watchdog import (
     DELTA_KEY_STATE_REMOTE_PATH,
+    DELTA_LICENSE_PATHS,
     SPTS_DIAG_REMOTE_PATH,
     capture_device_screenshot_png,
+    probe_adb_file_sha256_prefix,
+    probe_adb_file_stat,
     read_adb_json_file,
     sync_delta_key_state_to_device,
 )
@@ -1344,6 +1347,76 @@ def get_live_warnetopia_snapshot(instance_idx: int | None = None) -> dict:
 
 
 # --- Delta Key Control Actions ---
+def _probe_current_license_hash(adb: Path, serial: str) -> str:
+    best_path: str | None = None
+    best_nonempty = False
+    best_empty = False
+    best_mtime = 0
+    for lic_path in DELTA_LICENSE_PATHS:
+        lic_mtime, lic_size = probe_adb_file_stat(adb, serial, lic_path)
+        if lic_mtime is None:
+            continue
+        is_nonempty = lic_size is not None and lic_size > 0
+        is_empty = lic_size == 0
+        if (
+            best_path is None
+            or (is_nonempty and not best_nonempty)
+            or (is_nonempty == best_nonempty and lic_mtime > best_mtime)
+        ):
+            best_path = lic_path
+            best_nonempty = is_nonempty
+            best_empty = is_empty
+            best_mtime = lic_mtime
+    if best_path:
+        if best_empty:
+            return ""
+        return (probe_adb_file_sha256_prefix(adb, serial, best_path) or "").strip().lower()
+    for lic_path in DELTA_LICENSE_PATHS:
+        digest = probe_adb_file_sha256_prefix(adb, serial, lic_path)
+        if digest:
+            return digest.strip().lower()
+    return ""
+
+
+def set_delta_key_remaining_adb(
+    hours: float,
+    instance_idx: int | None = None,
+) -> dict:
+    try:
+        hours_val = float(hours)
+    except (TypeError, ValueError):
+        return {"ok": False, "expires_at": 0, "serial": None, "error": "Invalid hours value"}
+    if not math.isfinite(hours_val):
+        return {"ok": False, "expires_at": 0, "serial": None, "error": "Invalid hours value"}
+
+    clamped_hours = max(0.1, min(168.0, hours_val))
+    duration_sec = int(round(clamped_hours * 3600))
+    adb, serial = _resolve_adb_serial(instance_idx)
+    if not adb or not serial:
+        return {"ok": False, "expires_at": 0, "serial": serial, "error": "MuMu ADB device unavailable"}
+
+    _ensure_adb_connected(adb, serial)
+    cur_hash = _probe_current_license_hash(adb, serial)
+    now_ts = int(time.time())
+    ok, payload = sync_delta_key_state_to_device(
+        adb,
+        serial,
+        renewed_at=now_ts,
+        duration_sec=duration_sec,
+        source="manual_set_hours",
+        now=float(now_ts),
+        license_hash=cur_hash or None,
+    )
+    return {
+        "ok": bool(ok),
+        "hours": clamped_hours,
+        "duration_sec": duration_sec,
+        "expires_at": int(payload.get("expiresAt", 0)) if ok else 0,
+        "serial": serial,
+        "license_hash": cur_hash,
+    }
+
+
 def reset_delta_key_timer_adb(
     instance_idx: int | None = None,
     duration_sec: int = 86400,
@@ -1353,6 +1426,7 @@ def reset_delta_key_timer_adb(
         return {"ok": False, "expires_at": 0, "serial": serial, "error": "MuMu ADB device unavailable"}
 
     _ensure_adb_connected(adb, serial)
+    cur_hash = _probe_current_license_hash(adb, serial)
     now_ts = int(time.time())
     ok, payload = sync_delta_key_state_to_device(
         adb,
@@ -1361,11 +1435,13 @@ def reset_delta_key_timer_adb(
         duration_sec=duration_sec,
         source="manual_reset",
         now=float(now_ts),
+        license_hash=cur_hash or None,
     )
     return {
         "ok": bool(ok),
         "expires_at": int(payload.get("expiresAt", 0)) if ok else 0,
         "serial": serial,
+        "license_hash": cur_hash,
     }
 
 
@@ -1461,6 +1537,7 @@ def inject_delta_key_adb(
     expires_at = 0
     timer_reset = False
     if reset_timer and wrote_file:
+        cur_hash = _probe_current_license_hash(adb, serial)
         now_ts = int(time.time())
         ok_sync, payload = sync_delta_key_state_to_device(
             adb,
@@ -1469,6 +1546,7 @@ def inject_delta_key_adb(
             duration_sec=duration_sec,
             source="discord_key_inject",
             now=float(now_ts),
+            license_hash=cur_hash or None,
         )
         if ok_sync:
             timer_reset = True

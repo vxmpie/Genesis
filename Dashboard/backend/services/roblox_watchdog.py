@@ -132,6 +132,9 @@ _WINRT_OCR_SCRIPT = (
 )
 
 
+_HEX_DIGEST_RE = re.compile(r"^[0-9a-fA-F]{12,128}$")
+
+
 # --- State Model & Store ---
 @dataclass
 class WatchdogInstanceState:
@@ -160,6 +163,7 @@ class WatchdogInstanceState:
     script_diag_last_mtime: int = 0
     last_diag_probe_at: float = 0.0
     last_license_mtime: int = 0
+    license_hash: str = ""
     last_key_warn_expires_at: int = 0
     last_key_expired_expires_at: int = 0
     last_script_dead_alert_at: float = 0.0
@@ -726,6 +730,39 @@ def probe_adb_file_stat(
     return (epoch_mtime, byte_size)
 
 
+def probe_adb_file_sha256_prefix(
+    adb: Path,
+    serial: str,
+    remote_path: str,
+    runner: Callable[..., subprocess.CompletedProcess] | None = None,
+) -> str | None:
+    exec_fn = runner or subprocess.run
+    quoted_path = shlex.quote(remote_path)
+    for hash_cmd in (f"sha256sum {quoted_path}", f"md5sum {quoted_path}"):
+        try:
+            res = exec_fn(
+                [str(adb), "-s", serial, "shell", hash_cmd],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+        except (subprocess.SubprocessError, OSError):
+            continue
+
+        if res.returncode != 0 or not res.stdout:
+            continue
+        first_line = res.stdout.strip().splitlines()[0].strip() if res.stdout.strip() else ""
+        if not first_line:
+            continue
+        token = first_line.split()[0].lstrip("\\").strip()
+        if _HEX_DIGEST_RE.match(token):
+            return token[:12].lower()
+    return None
+
+
 def read_adb_json_file(
     adb: Path,
     serial: str,
@@ -765,19 +802,27 @@ def sync_delta_key_state_to_device(
     source: str = "adb_license_mtime",
     now: float | None = None,
     runner: Callable[..., subprocess.CompletedProcess] | None = None,
+    license_hash: str | None = None,
+    expires_at: int | None = None,
 ) -> tuple[bool, dict]:
     exec_fn = runner or subprocess.run
     ts_int = int(now if now is not None else time.time())
     renewed_int = int(renewed_at)
-    dur_int = max(3600, min(86400 * 7, int(duration_sec)))
-    payload = {
+    src_str = str(source or "adb_license_mtime")
+    min_dur = 300 if src_str == "manual_set_hours" else 3600
+    dur_int = max(min_dur, min(86400 * 7, int(duration_sec)))
+    expires_int = int(expires_at) if (expires_at is not None and int(expires_at) > 0) else (renewed_int + dur_int)
+    payload: dict[str, object] = {
         "version": 1,
         "renewedAt": renewed_int,
-        "expiresAt": renewed_int + dur_int,
+        "expiresAt": expires_int,
         "durationSec": dur_int,
-        "source": str(source or "adb_license_mtime"),
+        "source": src_str,
         "updatedAt": ts_int,
     }
+    clean_hash = str(license_hash).strip().lower()[:16] if license_hash else ""
+    if clean_hash:
+        payload["licenseHash"] = clean_hash
     remote_dir = posixpath.dirname(DELTA_KEY_STATE_REMOTE_PATH)
     tmp_path: Path | None = None
     try:

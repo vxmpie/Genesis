@@ -31,6 +31,7 @@ from backend.services.roblox_watchdog import (
     mark_recovery_started,
     normalize_server_mode,
     pick_roblox_server_job_id,
+    probe_adb_file_sha256_prefix,
     probe_adb_file_stat,
     probe_device_net_bytes,
     probe_roblox_focus_and_display,
@@ -1640,13 +1641,16 @@ def record_bot_heartbeat(
     if place_num is None:
         place_num = get_instance_place_id(inst_id, serial)
 
-    _bot_heartbeats[serial] = {
-        "last_seen": now,
-        "status": status,
-        "place_id": place_num,
-        "player": player,
-        "extra": extra,
-    }
+    if str(status or "").strip().lower() == "disconnected":
+        _bot_heartbeats.pop(serial, None)
+    else:
+        _bot_heartbeats[serial] = {
+            "last_seen": now,
+            "status": status,
+            "place_id": place_num,
+            "player": player,
+            "extra": extra,
+        }
 
     return {
         "instance": inst_id,
@@ -2022,24 +2026,62 @@ def evaluate_watchdog_device_sync(
         update_watchdog_state(serial, last_checked=ts)
         return "grace_period"
 
+    prefetched_pid: str | None = None
+    prefetched_logcat: tuple[bool, int | None, str] | None = None
     hb = _bot_heartbeats.get(serial)
     if hb:
         last_seen = float(hb.get("last_seen", 0) or 0)
-        if ts - last_seen <= 45:
-            update_watchdog_state(
-                serial,
-                state="healthy",
-                reason="",
-                error_code=None,
-                consecutive_failures=0,
-                consecutive_suspect=0,
-                consecutive_unfocused=0,
-                last_checked=ts,
-            )
-            return "ok"
-        _bot_heartbeats.pop(serial, None)
+        hb_age = ts - last_seen
+        if hb_age <= 45:
+            if hb_age >= 8.0:
+                prefetched_pid = probe_roblox_pid(adb, serial, runner=subprocess.run)
+                if prefetched_pid:
+                    logcat_hit, logcat_code, logcat_detail = probe_roblox_logcat_error(
+                        adb, serial, pid=prefetched_pid
+                    )
+                    if logcat_hit:
+                        _bot_heartbeats.pop(serial, None)
+                        prefetched_logcat = (logcat_hit, logcat_code, logcat_detail)
+                    else:
+                        update_watchdog_state(
+                            serial,
+                            state="healthy",
+                            reason="",
+                            error_code=None,
+                            consecutive_failures=0,
+                            consecutive_suspect=0,
+                            consecutive_unfocused=0,
+                            last_checked=ts,
+                        )
+                        return "ok"
+                else:
+                    update_watchdog_state(
+                        serial,
+                        state="healthy",
+                        reason="",
+                        error_code=None,
+                        consecutive_failures=0,
+                        consecutive_suspect=0,
+                        consecutive_unfocused=0,
+                        last_checked=ts,
+                    )
+                    return "ok"
+            else:
+                update_watchdog_state(
+                    serial,
+                    state="healthy",
+                    reason="",
+                    error_code=None,
+                    consecutive_failures=0,
+                    consecutive_suspect=0,
+                    consecutive_unfocused=0,
+                    last_checked=ts,
+                )
+                return "ok"
+        else:
+            _bot_heartbeats.pop(serial, None)
 
-    pid_out = probe_roblox_pid(adb, serial, runner=subprocess.run)
+    pid_out = prefetched_pid if prefetched_pid is not None else probe_roblox_pid(adb, serial, runner=subprocess.run)
     if not pid_out:
         _mumu_consecutive_idle[serial] = _mumu_consecutive_idle.get(serial, 0) + 1
         idle_count = _mumu_consecutive_idle[serial]
@@ -2090,7 +2132,10 @@ def evaluate_watchdog_device_sync(
         active_slots=active_slots if active_slots else None,
     )
 
-    logcat_hit, logcat_code, logcat_detail = probe_roblox_logcat_error(adb, serial, pid=pid_out)
+    if prefetched_logcat is not None:
+        logcat_hit, logcat_code, logcat_detail = prefetched_logcat
+    else:
+        logcat_hit, logcat_code, logcat_detail = probe_roblox_logcat_error(adb, serial, pid=pid_out)
     net_bytes = probe_device_net_bytes(adb, serial, pid_out)
     net_stalled = False
     if net_bytes is not None and st.last_net_bytes is not None:
@@ -2233,15 +2278,37 @@ def probe_delta_key_and_script_heartbeat_sync(
         }
 
     # --- Part A: Zero-Touch Delta Key Sync & Warning ---
+    best_lic_path: str | None = None
+    best_lic_nonempty = False
+    best_lic_empty = False
+    best_lic_mtime = 0
     newest_license_mtime = 0
     for lic_path in DELTA_LICENSE_PATHS:
-        lic_mtime, _lic_size = probe_adb_file_stat(adb, serial, lic_path)
-        if lic_mtime is not None and lic_mtime > newest_license_mtime:
+        lic_mtime, lic_size = probe_adb_file_stat(adb, serial, lic_path)
+        if lic_mtime is None:
+            continue
+        is_nonempty = lic_size is not None and lic_size > 0
+        is_empty = lic_size == 0
+        if lic_mtime > newest_license_mtime:
             newest_license_mtime = lic_mtime
+        if (
+            best_lic_path is None
+            or (is_nonempty and not best_lic_nonempty)
+            or (is_nonempty == best_lic_nonempty and lic_mtime > best_lic_mtime)
+        ):
+            best_lic_path = lic_path
+            best_lic_nonempty = is_nonempty
+            best_lic_empty = is_empty
+            best_lic_mtime = lic_mtime
+
+    license_hash = ""
+    if best_lic_path and not best_lic_empty:
+        license_hash = (probe_adb_file_sha256_prefix(adb, serial, best_lic_path) or "").strip().lower()
 
     renewed_at = st.delta_key_renewed_at
     expires_at = st.delta_key_expires_at
     key_source = st.delta_key_source
+    resolved_hash = st.license_hash
     last_warn_exp = st.last_key_warn_expires_at
     last_exp_exp = st.last_key_expired_expires_at
 
@@ -2249,12 +2316,15 @@ def probe_delta_key_and_script_heartbeat_sync(
         force
         or expires_at <= 0
         or (newest_license_mtime > 0 and newest_license_mtime != st.last_license_mtime)
+        or (bool(license_hash) and license_hash != st.license_hash)
     )
     if should_check_state_file:
         existing = read_adb_json_file(adb, serial, DELTA_KEY_STATE_REMOTE_PATH)
         existing_renewed = 0
         existing_expires = 0
+        existing_duration = duration_sec
         existing_source = "device_state"
+        existing_hash = ""
         if isinstance(existing, dict):
             try:
                 existing_renewed = int(existing.get("renewedAt") or 0)
@@ -2264,33 +2334,96 @@ def probe_delta_key_and_script_heartbeat_sync(
                 existing_expires = int(existing.get("expiresAt") or 0)
             except (TypeError, ValueError):
                 existing_expires = 0
+            try:
+                raw_dur = int(existing.get("durationSec") or 0)
+                if raw_dur > 0:
+                    existing_duration = raw_dur
+            except (TypeError, ValueError):
+                existing_duration = duration_sec
             raw_src = existing.get("source")
             if isinstance(raw_src, str) and raw_src.strip():
                 existing_source = raw_src.strip()
+            existing_hash = str(existing.get("licenseHash") or "").strip().lower()
             if existing_renewed > 0 and existing_expires <= 0:
                 existing_expires = existing_renewed + duration_sec
 
-        if newest_license_mtime > 0 and (existing is None or newest_license_mtime > existing_renewed):
+        has_both_hashes = bool(license_hash) and bool(existing_hash)
+        hash_changed = has_both_hashes and (license_hash != existing_hash)
+        hash_same = has_both_hashes and (license_hash == existing_hash)
+        manual_locked = (
+            existing is not None
+            and existing_source in ("manual_reset", "manual_set_hours", "discord_key_inject")
+            and existing_expires > int(ts)
+        )
+        is_adb_source = existing_source in ("adb_license_mtime", "adb_license_hash")
+
+        if manual_locked and not hash_changed:
+            renewed_at = existing_renewed
+            expires_at = existing_expires
+            key_source = existing_source
+            resolved_hash = existing_hash or license_hash
+            if existing_hash == "" and license_hash:
+                sync_delta_key_state_to_device(
+                    adb,
+                    serial,
+                    existing_renewed,
+                    duration_sec=existing_duration,
+                    source=existing_source,
+                    now=ts,
+                    license_hash=license_hash,
+                    expires_at=existing_expires,
+                )
+        elif is_adb_source and hash_same:
+            renewed_at = existing_renewed
+            expires_at = existing_expires
+            key_source = existing_source
+            resolved_hash = existing_hash
+        elif (
+            (newest_license_mtime > 0 or bool(license_hash))
+            and (
+                existing is None
+                or existing_expires <= 0
+                or hash_changed
+                or (existing_expires <= int(ts) and newest_license_mtime > existing_renewed)
+            )
+        ):
+            sync_source = "adb_license_hash" if license_hash else "adb_license_mtime"
+            sync_renewed = newest_license_mtime if newest_license_mtime > 0 else int(ts)
             ok, pushed = sync_delta_key_state_to_device(
                 adb,
                 serial,
-                newest_license_mtime,
+                sync_renewed,
                 duration_sec=duration_sec,
-                source="adb_license_mtime",
+                source=sync_source,
                 now=ts,
+                license_hash=license_hash or None,
             )
             if ok:
                 renewed_at = int(pushed["renewedAt"])
                 expires_at = int(pushed["expiresAt"])
                 key_source = str(pushed["source"])
+                resolved_hash = str(pushed.get("licenseHash") or license_hash or "").strip().lower()
             elif existing_expires > 0:
                 renewed_at = existing_renewed
                 expires_at = existing_expires
                 key_source = existing_source
+                resolved_hash = existing_hash
         elif existing_expires > 0:
             renewed_at = existing_renewed
             expires_at = existing_expires
             key_source = existing_source
+            resolved_hash = existing_hash or license_hash
+            if existing_hash == "" and license_hash:
+                sync_delta_key_state_to_device(
+                    adb,
+                    serial,
+                    existing_renewed,
+                    duration_sec=existing_duration,
+                    source=existing_source,
+                    now=ts,
+                    license_hash=license_hash,
+                    expires_at=existing_expires,
+                )
 
     lock_buffer_s = 30 * 60
     warn_buffer_s = warn_min * 60
@@ -2448,6 +2581,7 @@ def probe_delta_key_and_script_heartbeat_sync(
         script_diag_last_mtime=diag_last_mtime,
         last_diag_probe_at=ts,
         last_license_mtime=newest_license_mtime or st.last_license_mtime,
+        license_hash=resolved_hash,
         last_key_warn_expires_at=last_warn_exp,
         last_key_expired_expires_at=last_exp_exp,
         last_script_dead_alert_at=last_dead_alert_at,
@@ -2488,7 +2622,7 @@ async def mumu_game_watchdog_loop() -> None:
                         probe_delta_key_and_script_heartbeat_sync, adb, serial, enum_idx
                     )
             interval = int(mumu_cfg.get("check_interval_seconds", 20))
-            await asyncio.sleep(max(15, interval))
+            await asyncio.sleep(max(8, interval))
         except asyncio.CancelledError:
             break
         except Exception as exc:

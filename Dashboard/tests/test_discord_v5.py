@@ -22,6 +22,8 @@ from backend.services import (  # noqa: E402
     discord_roblox,
     discord_templates,
     intel_feeds,
+    mumu_monitor,
+    roblox_watchdog,
 )
 from backend.services.discord_notifier import DiscordNotifier, NotificationEvent  # noqa: E402
 
@@ -2450,6 +2452,266 @@ class TestDiscordV55ProactiveOps(unittest.IsolatedAsyncioTestCase):
             before_no_ph, after_no_ph, profile="hero_hunter", duration_sec=300.0, lang="dual"
         )
         self.assertEqual(len(legacy_card["embeds"][0]["fields"]), 3)
+
+
+# --- Delta Key Content-Hash & Error 277 Fast-Path Tests ---
+class TestDeltaKeyHashAndFastPathWatchdog(unittest.TestCase):
+    def setUp(self) -> None:
+        self._orig_mumu = copy.deepcopy(mumu_monitor.CONFIG.get("mumu", {}))
+        self._orig_hb = copy.deepcopy(mumu_monitor._bot_heartbeats)
+        mumu_monitor.CONFIG["mumu"] = {
+            "install_path": "C:/Program Files/Netease/MuMuPlayer",
+            "process_names": ["MuMuNxDevice.exe", "MuMuNxMain.exe"],
+            "adb_base_port": 16384,
+            "adb_port_step": 32,
+            "max_instances": 10,
+            "auto_reconnect": True,
+            "delta_key_duration_seconds": 86400,
+            "delta_key_warn_minutes": 45,
+            "script_dead_timeout_seconds": 180,
+            "script_diag_check_interval_seconds": 60,
+        }
+        mumu_monitor._bot_heartbeats.clear()
+        roblox_watchdog.clear_watchdog_state()
+
+    def tearDown(self) -> None:
+        mumu_monitor.CONFIG["mumu"] = self._orig_mumu
+        mumu_monitor._bot_heartbeats.clear()
+        mumu_monitor._bot_heartbeats.update(self._orig_hb)
+        roblox_watchdog.clear_watchdog_state()
+
+    def test_probe_adb_file_sha256_prefix_and_md5_fallback(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16416"
+        sha_full = "ABCDEF1234567890" + ("0" * 48)
+        calls: list[str] = []
+
+        def fake_sha_ok(cmd, **_kw):
+            calls.append(cmd[-1])
+            return MagicMock(returncode=0, stdout=f"{sha_full}  /storage/emulated/0/Delta/Internals/Cache/.license\n")
+
+        self.assertEqual(
+            roblox_watchdog.probe_adb_file_sha256_prefix(
+                adb, serial, roblox_watchdog.DELTA_LICENSE_PATHS[0], runner=fake_sha_ok
+            ),
+            "abcdef123456",
+        )
+        self.assertTrue(calls[0].startswith("sha256sum "))
+
+        calls.clear()
+        md5_full = "0123456789ABCDEF0123456789ABCDEF"
+
+        def fake_md5_fallback(cmd, **_kw):
+            calls.append(cmd[-1])
+            if cmd[-1].startswith("sha256sum "):
+                return MagicMock(returncode=127, stdout="")
+            return MagicMock(returncode=0, stdout=f"{md5_full}  /path\n")
+
+        self.assertEqual(
+            roblox_watchdog.probe_adb_file_sha256_prefix(
+                adb, serial, roblox_watchdog.DELTA_LICENSE_PATHS[0], runner=fake_md5_fallback
+            ),
+            "0123456789ab",
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[1].startswith("md5sum "))
+
+        def fake_non_hex(_cmd, **_kw):
+            return MagicMock(returncode=0, stdout="RAW_SECRET_KEY_VALUE\n")
+
+        self.assertIsNone(
+            roblox_watchdog.probe_adb_file_sha256_prefix(
+                adb, serial, roblox_watchdog.DELTA_LICENSE_PATHS[0], runner=fake_non_hex
+            )
+        )
+
+    def test_delta_key_anti_false_reset_manual_lock_and_hash_change(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16416"
+        now = 200000.0
+
+        def make_stat(mtime: int, size: int = 1024):
+            def _stat(_adb, _serial, remote_path):
+                if remote_path == roblox_watchdog.DELTA_LICENSE_PATHS[0]:
+                    return (mtime, size)
+                return (None, None)
+            return _stat
+
+        existing_adb = {
+            "version": 1,
+            "renewedAt": 190000,
+            "expiresAt": 190000 + 86400,
+            "durationSec": 86400,
+            "source": "adb_license_hash",
+            "licenseHash": "aaaabbbbcccc",
+        }
+        with patch.object(mumu_monitor, "probe_adb_file_stat", side_effect=make_stat(199500)), patch.object(
+            mumu_monitor, "probe_adb_file_sha256_prefix", return_value="aaaabbbbcccc"
+        ), patch.object(mumu_monitor, "read_adb_json_file", return_value=existing_adb), patch.object(
+            mumu_monitor, "sync_delta_key_state_to_device"
+        ) as mock_sync, patch.object(mumu_monitor.notifier, "notify_sync", return_value=True), patch.object(
+            mumu_monitor, "add_event"
+        ):
+            r_same = mumu_monitor.probe_delta_key_and_script_heartbeat_sync(adb, serial, 1, now=now, force=True)
+
+        mock_sync.assert_not_called()
+        self.assertEqual(r_same["delta_key_expires_at"], 190000 + 86400)
+        self.assertEqual(r_same["delta_key_source"], "adb_license_hash")
+
+        existing_manual = {
+            "version": 1,
+            "renewedAt": 195000,
+            "expiresAt": 195000 + 21600,
+            "durationSec": 21600,
+            "source": "manual_set_hours",
+        }
+        with patch.object(mumu_monitor, "probe_adb_file_stat", side_effect=make_stat(199900)), patch.object(
+            mumu_monitor, "probe_adb_file_sha256_prefix", return_value="111122223333"
+        ), patch.object(mumu_monitor, "read_adb_json_file", return_value=existing_manual), patch.object(
+            mumu_monitor, "sync_delta_key_state_to_device", return_value=(True, existing_manual)
+        ) as mock_sync, patch.object(mumu_monitor.notifier, "notify_sync", return_value=True), patch.object(
+            mumu_monitor, "add_event"
+        ):
+            r_manual = mumu_monitor.probe_delta_key_and_script_heartbeat_sync(adb, serial, 1, now=now, force=True)
+
+        mock_sync.assert_called_once()
+        kw = mock_sync.call_args.kwargs
+        self.assertEqual(kw["source"], "manual_set_hours")
+        self.assertEqual(kw["expires_at"], 195000 + 21600)
+        self.assertEqual(kw["license_hash"], "111122223333")
+        self.assertEqual(r_manual["delta_key_expires_at"], 195000 + 21600)
+        self.assertEqual(r_manual["delta_key_source"], "manual_set_hours")
+
+        existing_manual_hashed = {
+            "version": 1,
+            "renewedAt": 195000,
+            "expiresAt": 195000 + 86400,
+            "durationSec": 86400,
+            "source": "manual_reset",
+            "licenseHash": "111122223333",
+        }
+
+        def fake_sync(_adb, _serial, renewed_at, duration_sec=86400, source="adb_license_hash", now=None, license_hash=None, expires_at=None):
+            return True, {
+                "version": 1,
+                "renewedAt": renewed_at,
+                "expiresAt": expires_at or (renewed_at + duration_sec),
+                "durationSec": duration_sec,
+                "source": source,
+                "licenseHash": license_hash or "",
+                "updatedAt": int(now or 0),
+            }
+
+        with patch.object(mumu_monitor, "probe_adb_file_stat", side_effect=make_stat(199950)), patch.object(
+            mumu_monitor, "probe_adb_file_sha256_prefix", return_value="999988887777"
+        ), patch.object(mumu_monitor, "read_adb_json_file", return_value=existing_manual_hashed), patch.object(
+            mumu_monitor, "sync_delta_key_state_to_device", side_effect=fake_sync
+        ) as mock_sync, patch.object(mumu_monitor.notifier, "notify_sync", return_value=True), patch.object(
+            mumu_monitor, "add_event"
+        ):
+            r_changed = mumu_monitor.probe_delta_key_and_script_heartbeat_sync(adb, serial, 1, now=now, force=True)
+
+        mock_sync.assert_called_once()
+        self.assertEqual(r_changed["delta_key_source"], "adb_license_hash")
+        self.assertEqual(r_changed["delta_key_renewed_at"], 199950)
+        self.assertEqual(r_changed["delta_key_expires_at"], 199950 + 86400)
+        self.assertEqual(roblox_watchdog.get_watchdog_state(serial).license_hash, "999988887777")
+
+    def test_set_delta_key_remaining_adb_clamps_and_writes_hash(self) -> None:
+        captured: list[dict] = []
+
+        def fake_sync(_adb, _serial, renewed_at, duration_sec=86400, source="", now=None, license_hash=None, expires_at=None):
+            payload = {
+                "renewedAt": renewed_at,
+                "expiresAt": renewed_at + duration_sec,
+                "durationSec": duration_sec,
+                "source": source,
+                "licenseHash": license_hash or "",
+            }
+            captured.append(payload)
+            return True, payload
+
+        with patch.object(
+            discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")
+        ), patch.object(discord_roblox, "_ensure_adb_connected"), patch.object(
+            discord_roblox, "probe_adb_file_stat", return_value=(199000, 512)
+        ), patch.object(
+            discord_roblox, "probe_adb_file_sha256_prefix", return_value="deadbeef1234"
+        ), patch.object(discord_roblox, "sync_delta_key_state_to_device", side_effect=fake_sync):
+            low = discord_roblox.set_delta_key_remaining_adb(0.01, instance_idx=2)
+            mid = discord_roblox.set_delta_key_remaining_adb(6.5, instance_idx=2)
+            high = discord_roblox.set_delta_key_remaining_adb(999.0, instance_idx=2)
+            bad = discord_roblox.set_delta_key_remaining_adb(float("nan"), instance_idx=2)
+
+        self.assertTrue(low["ok"])
+        self.assertAlmostEqual(low["hours"], 0.1)
+        self.assertEqual(captured[0]["durationSec"], 360)
+        self.assertEqual(captured[0]["source"], "manual_set_hours")
+        self.assertEqual(captured[0]["licenseHash"], "deadbeef1234")
+
+        self.assertTrue(mid["ok"])
+        self.assertEqual(captured[1]["durationSec"], 23400)
+        self.assertEqual(captured[1]["source"], "manual_set_hours")
+
+        self.assertTrue(high["ok"])
+        self.assertAlmostEqual(high["hours"], 168.0)
+        self.assertEqual(captured[2]["durationSec"], 604800)
+
+        self.assertFalse(bad["ok"])
+
+        key_cmd = next(c for c in discord_bot.SLASH_COMMANDS if c["name"] == "key")
+        action_opt = next(o for o in key_cmd["options"] if o["name"] == "action")
+        self.assertIn("set_hours", [ch["value"] for ch in action_opt["choices"]])
+        hours_opt = next(o for o in key_cmd["options"] if o["name"] == "hours")
+        self.assertEqual(hours_opt["type"], 10)
+
+        with patch.object(
+            discord_bot,
+            "set_delta_key_remaining_adb",
+            return_value={"ok": True, "hours": 6.5, "duration_sec": 23400, "expires_at": 1800000000, "serial": "127.0.0.1:16416"},
+        ) as mock_set, patch.object(discord_bot, "refresh_delta_key_hub", new_callable=AsyncMock):
+            resp, _ = asyncio.run(
+                discord_bot._execute_command_action("key", {"action": "set_hours", "hours": 6.5}, author_name="tester")
+            )
+        mock_set.assert_called_once()
+        self.assertIn("6.5h", resp["embeds"][0]["description"])
+
+    def test_disconnected_heartbeat_clears_and_fast_path_recovers_error_277(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16416"
+
+        with patch.object(mumu_monitor, "find_mumu_adb", return_value=adb), patch.object(
+            mumu_monitor, "get_mumu_adb_devices", return_value=[serial]
+        ):
+            mumu_monitor.record_bot_heartbeat(2753915549, 2, "PlayerOne", "ok", {})
+            self.assertIn(serial, mumu_monitor._bot_heartbeats)
+            mumu_monitor.record_bot_heartbeat(2753915549, 2, "PlayerOne", "disconnected", {})
+            self.assertNotIn(serial, mumu_monitor._bot_heartbeats)
+
+        mumu_monitor._bot_heartbeats[serial] = {"last_seen": 1000.0, "status": "ok", "place_id": 2753915549}
+        with patch.object(mumu_monitor, "probe_roblox_logcat_error") as mock_logcat:
+            res_fresh = mumu_monitor.evaluate_watchdog_device_sync(adb, serial, enum_idx=2, now=1005.0)
+        self.assertEqual(res_fresh, "ok")
+        mock_logcat.assert_not_called()
+
+        mumu_monitor._bot_heartbeats[serial] = {"last_seen": 1000.0, "status": "ok", "place_id": 2753915549}
+        with patch.object(mumu_monitor, "probe_roblox_pid", return_value="4321"), patch.object(
+            mumu_monitor, "probe_roblox_logcat_error", return_value=(True, 277, "logcat:Error 277")
+        ) as mock_logcat, patch.object(
+            mumu_monitor, "probe_roblox_focus_and_display", return_value=(True, 14)
+        ), patch.object(
+            mumu_monitor, "probe_device_net_bytes", return_value=10000
+        ), patch.object(
+            mumu_monitor, "probe_screen_ocr_error", return_value=(True, 277, "Disconnected (Error Code: 277)")
+        ), patch.object(
+            mumu_monitor, "recover_roblox_instance", return_value=True
+        ) as mock_rec:
+            res_fast = mumu_monitor.evaluate_watchdog_device_sync(adb, serial, enum_idx=2, now=1010.0)
+
+        mock_logcat.assert_called_once()
+        mock_rec.assert_called_once()
+        self.assertEqual(res_fast, "recovered_modal")
+        self.assertNotIn(serial, mumu_monitor._bot_heartbeats)
 
 
 if __name__ == "__main__":
