@@ -787,9 +787,13 @@ TrainService.getPrivateServerInfo = ServerHopService.getPrivateServerInfo
 TrainService.activatePrivateFortress = ServerHopService.activatePrivateFortress
 TrainService.getHighPopPoolSize = ServerHopService.getHighPopPoolSize
 TrainService.clearHighPopPoolCache = ServerHopService.clearHighPopPoolCache
+TrainService.markServerVillainOutcome = ServerHopService.markServerVillainOutcome
+TrainService.getRecentHopStreakCount = ServerHopService.getRecentHopStreakCount
 TrainService.triggerServerHop = ServerHopService.triggerServerHop
 
 TrainService.requestImmediateRecloak = SurvivalService.requestImmediateRecloak
+TrainService.hasDeadlyApexInServer = SurvivalService.hasDeadlyApexInServer
+TrainService.stepRepPredatorShield = SurvivalService.stepRepPredatorShield
 TrainService.setProxDodgeHold = SurvivalService.setProxDodgeHold
 TrainService.setFarmZoneSidestepHandler = SurvivalService.setFarmZoneSidestepHandler
 TrainService.panicSafeZone = SurvivalService.panicSafeZone
@@ -1051,13 +1055,14 @@ function TrainService.resolveTargetStat()
     local nowCache = os.clock()
     local mode = tostring(Config.get("tr_mode") or "Single Stat")
     local cacheKey = string.format(
-        "%s|%s|%s|%s|%s|%s",
+        "%s|%s|%s|%s|%s|%s|%s",
         mode,
         tostring(Config.get("tr_enabled") == true),
         tostring(Config.get("tr_stat") or "FS"),
         tostring(Config.get("tr_fallback_stat") or "BT"),
         tostring(Config.get("tr_auto_snipe_breakpoint") == true),
-        tostring(State.isEvading == true)
+        tostring(State.isEvading == true),
+        tostring(State.isRepQuestDetour == true)
     )
     local cached = tsState.resolveTargetCache
     if type(cached) == "table" and cached.key == cacheKey and (nowCache - (cached.at or 0)) < 0.20 then
@@ -1074,6 +1079,14 @@ function TrainService.resolveTargetStat()
         end
     end
     local preTarget = nil
+    if State.isRepQuestDetour == true and type(QuestService.hasActionablePeriodicQuest) == "function" then
+        local qHas, qKind, _, qStat = QuestService.hasActionablePeriodicQuest()
+        if qHas == true and qKind == "Stat" and qStat then
+            zonePushState.activeInfo = nil
+            tsState.breakpointSnipe = nil
+            return qStat, "rep_quest_detour"
+        end
+    end
     if mode == "Quest Priority Auto" or mode == "Main Quest Auto" then
         preTarget = QuestService.getNextPrioritizedTarget()
         if preTarget then
@@ -2619,7 +2632,7 @@ end
 -- --- Main Step ---
 function TrainService.step()
     TrainService.ensurePostRespawnWalk()
-    if Config.get("tr_enabled") ~= true then
+    if Config.get("tr_enabled") ~= true and State.isRepQuestDetour ~= true then
         TrainService.cleanupIfIdle()
         return
     end

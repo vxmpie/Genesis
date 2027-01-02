@@ -261,6 +261,31 @@ local function queueScriptOnTeleport()
     end)
 end
 
+local function isHardDisconnectMessage(msg)
+    local low = string.lower(tostring(msg or ""))
+    if #low == 0 then
+        return false
+    end
+    local tokens = {
+        "277",
+        "279",
+        "278",
+        "267",
+        "529",
+        "773",
+        "lost connection",
+        "internet connection",
+        "failed to connect",
+        "id_connection_lost",
+    }
+    for _, tok in ipairs(tokens) do
+        if string.find(low, tok, 1, true) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
 local function isIntentionalTeleportWindow()
     return (os.clock() - (tonumber(_G.GenesisIntentionalTeleportAt) or 0)) < 25
 end
@@ -306,7 +331,8 @@ local function executeRejoin(reason)
     end)
 
     task.spawn(function()
-        task.wait(2)
+        local isHardDisc = isHardDisconnectMessage(cleanReason)
+        task.wait(isHardDisc and 0.6 or 2)
         local placeId = game.PlaceId
         local jobId = game.JobId
 
@@ -315,7 +341,7 @@ local function executeRejoin(reason)
             warn("[GENESIS AUTO-RECONNECT] Teleport attempt " .. attempt .. "/6...")
             _G.GenesisIntentionalTeleportAt = os.clock()
             local success = pcall(function()
-                if jobId and #jobId > 0 and #Players:GetPlayers() > 1 then
+                if (not isHardDisc) and jobId and #jobId > 0 and #Players:GetPlayers() > 1 then
                     TeleportService:TeleportToPlaceInstance(placeId, jobId, LocalPlayer)
                 else
                     TeleportService:Teleport(placeId, LocalPlayer)
@@ -390,13 +416,17 @@ function Reconnect.Start()
     pcall(function()
         local conn = GuiService.ErrorMessageChanged:Connect(function(errorMessage)
             if errorMessage and #errorMessage > 0 then
-                if string.find(tostring(errorMessage), "DisconnectClientInitiated", 1, true) or isIntentionalTeleportWindow() then
-                    return
+                local errStr = tostring(errorMessage)
+                local hardDisc = isHardDisconnectMessage(errStr)
+                if not hardDisc then
+                    if string.find(errStr, "DisconnectClientInitiated", 1, true) or isIntentionalTeleportWindow() then
+                        return
+                    end
                 end
                 pcall(function()
                     GuiService:ClearError()
                 end)
-                executeRejoin("GuiService Error: " .. tostring(errorMessage))
+                executeRejoin("GuiService Error: " .. errStr)
             end
         end)
         table.insert(runtimeState.connections, conn)
@@ -410,14 +440,11 @@ function Reconnect.Start()
                 if promptOverlay and runtimeState.active and runtimeState.sessionToken == myToken then
                     local conn = promptOverlay.ChildAdded:Connect(function(child)
                         if child and child.Name == "ErrorPrompt" then
-                            if isIntentionalTeleportWindow() then
-                                return
-                            end
                             task.wait(0.25)
-                            if isIntentionalTeleportWindow() then
+                            local detail = extractErrorPromptReason(child)
+                            if (not isHardDisconnectMessage(detail)) and isIntentionalTeleportWindow() then
                                 return
                             end
-                            local detail = extractErrorPromptReason(child)
                             executeRejoin("Roblox ErrorPrompt: " .. detail)
                         end
                     end)

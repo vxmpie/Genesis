@@ -451,6 +451,27 @@ task.spawn(function()
                                 if State.isCombatEngaged ~= true then
                                     profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
                                 end
+                            elseif State.isRepQuestDetour == true then
+                                local qHas, qKind, qLabel = QuestService.hasActionablePeriodicQuest()
+                                if qHas ~= true then
+                                    State.isRepQuestDetour = false
+                                    State.isDumbbellMobSync = false
+                                    CombatService.cleanupIfIdle()
+                                    TrainService.cleanupIfIdle()
+                                else
+                                    if qKind == "Mob" then
+                                        State.isDumbbellMobSync = true
+                                        local okCb, handledCb = profileCall("combat", CombatService.step)
+                                        if (not okCb) or (handledCb ~= true) then
+                                            State.setDoing("Quest Detour (Mob): " .. tostring(qLabel or ""), "Quest")
+                                        end
+                                    elseif qKind == "Stat" then
+                                        State.isDumbbellMobSync = false
+                                        CombatService.cleanupIfIdle()
+                                        profileCall("train", TrainService.step)
+                                    end
+                                    profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                                end
                             else
                                 local handledXmas = false
                                 if Config.get("event_xmas_auto_enabled") == true then
@@ -513,6 +534,8 @@ task.spawn(function()
                 and Config.get("rep_enabled") == true
                 and Config.get("rep_hop_when_empty") == true
                 and State.isCombatEngaged ~= true
+                and State.isRepQuestDetour ~= true
+                and (not (type(State.isUiHopHoldActive) == "function" and State.isUiHopHoldActive() == true))
                 and (not (type(State.isDeltaKeyLocked) == "function" and State.isDeltaKeyLocked() == true))
                 and (nowLoop - heroStallState.joinAt) >= 180.0
                 and (tonumber(State.repKills) or 0) == heroStallState.joinRepKills

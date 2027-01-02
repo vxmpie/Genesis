@@ -185,7 +185,7 @@ local DEFAULTS = {
     rep_prioritize_revenge = true,
     rep_safe_only = true,
     rep_fs_safety_mult = 1.5,
-    rep_position_mode = "Stick Behind",
+    rep_position_mode = "Natural Sniper",
     rep_train_when_empty = true,
     rep_hop_when_empty = false,
     rep_hop_cooldown = 45,
@@ -194,6 +194,9 @@ local DEFAULTS = {
     rep_safezone_ambush_sec = 10,
     rep_auto_pivot_on_target = true,
     rep_oneshot_only = false,
+    rep_yield_to_periodic_quests = true,
+    rep_predator_shield = true,
+    rep_safezone_staging = true,
     rep_hero_opportunist = false,
     rep_hero_target_tier = 10,
     rep_hero_opp_wait_alive_rank = true,
@@ -204,7 +207,7 @@ local DEFAULTS = {
     rep_abort_hp_pct = 55,
     rep_ghost_escape = true,
     rep_apex_bystander_veto = true,
-    rep_bystander_radius = 300,
+    rep_bystander_radius = 500,
 
     -- --- Quests & Upgrades ---
     q_auto_main = true,
@@ -282,7 +285,7 @@ local DEFAULTS = {
     _v811_instant_tp_restored = true,
     _v861_clean_travel_migrated = true,
     _v862_restore_xp_popups_migrated = true,
-    config_schema_version = 1002,
+    config_schema_version = 1003,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -584,6 +587,24 @@ function Config.load()
             values.rep_oneshot_only = false
         end
         values.config_schema_version = 1002
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if loadedSchemaVer < 1003 then
+        if decoded.rep_yield_to_periodic_quests == nil then
+            values.rep_yield_to_periodic_quests = true
+        end
+        if decoded.rep_predator_shield == nil then
+            values.rep_predator_shield = true
+        end
+        if decoded.rep_safezone_staging == nil then
+            values.rep_safezone_staging = true
+        end
+        values.rep_bystander_radius = math.max(500, tonumber(values.rep_bystander_radius) or 0)
+        if decoded.rep_position_mode == nil or decoded.rep_position_mode == "Stick Behind" then
+            values.rep_position_mode = "Natural Sniper"
+        end
+        values.config_schema_version = 1003
         dirty = true
         lastChangeAt = os.clock()
     end

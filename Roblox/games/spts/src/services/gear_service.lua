@@ -760,7 +760,7 @@ local function getEquippedFunctionalAura(data, cfgItems)
 end
 
 local function resolveSmartLoadoutContext()
-    if Config.get("rep_enabled") == true
+    if (Config.get("rep_enabled") == true and State.isRepQuestDetour ~= true)
         or State.isCounterAttacking == true
         or tostring(State.activeMode or "") == "Rep"
         or tostring(State.activeMode or "") == "Counter"

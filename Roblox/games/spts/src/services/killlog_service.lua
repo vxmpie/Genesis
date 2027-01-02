@@ -142,7 +142,7 @@ pollState.rebuildNemesisIndex = function()
                 local count = tonumber(row.K) or 0
                 local aliveLostMin = tonumber(row.AT) or 0
                 local isAfk = (row.TR == true)
-                if count > 0 and (count >= 2 or aliveLostMin >= 300 or isAfk == true) then
+                if count >= 1 then
                     local uid = tonumber(row.UserId or row.UID or row.Id or row.U)
                     local rawName = tostring(row.N or row.Name or row.PlayerName or row.Killer or "")
                     local entry = {

@@ -5,6 +5,7 @@ local Players = game:GetService("Players")
 local Config = require("config")
 local KillLogService = require("services/killlog_service")
 local Movement = require("movement")
+local QuestService = require("services/quest_service")
 local Registry = require("registry")
 local RepIntel = require("services/rep_intel")
 local State = require("state")
@@ -91,6 +92,10 @@ local assassinState = {
     lastAmbushCount = 0,
     idleDumbbellActive = false,
     hopState = "IDLE",
+    approachReadyAt = 0,
+    sniperOffset = nil,
+    sniperOffsetTarget = nil,
+    playerAddedConn = nil,
     stats = {
         oneShotKills = 0,
         burstKills = 0,
@@ -152,6 +157,14 @@ local function ensureSpecialRemoteBound()
         end)
         pvpNetState.remoteConn = nil
     end
+    if assassinState.playerAddedConn then
+        pcall(function()
+            assassinState.playerAddedConn:Disconnect()
+        end)
+        assassinState.playerAddedConn = nil
+    end
+    State.isRepQuestDetour = false
+    State.isRepSafeZoneStaging = false
     pvpNetState.boundRemote = remote
     local ok, conn = pcall(function()
         return remote.OnClientEvent:Connect(function(arg1, arg2, arg3, arg4)
@@ -197,6 +210,51 @@ local function endKillingIntent()
     end
 end
 
+assassinState.countServerVillains = function()
+    local skipFriends = Config.get("rep_skip_friends") ~= false
+    local skipAllies = Config.get("rep_skip_allies") ~= false
+    local total = 0
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local skipP = (skipFriends and State.isFriendCached(plr, false))
+                or (skipAllies and KillLogService.isAllySquadMember(plr))
+            if (not skipP) and State.getPlayerReputation(plr) < 0 then
+                total = total + 1
+            end
+        end
+    end
+    return total
+end
+
+assassinState.ensurePlayerAddedWatcher = function()
+    if assassinState.playerAddedConn ~= nil then
+        return
+    end
+    local ok, conn = pcall(function()
+        return Players.PlayerAdded:Connect(function(plr)
+            if not plr or plr == LocalPlayer then
+                return
+            end
+            if emptySinceAt > 0 and Config.get("rep_enabled") == true then
+                if State.getPlayerReputation(plr) < 0 then
+                    emptySinceAt = emptySinceAt + 2.0
+                else
+                    task.delay(0.4, function()
+                        if plr and plr.Parent == Players and emptySinceAt > 0 and Config.get("rep_enabled") == true then
+                            if State.getPlayerReputation(plr) < 0 then
+                                emptySinceAt = emptySinceAt + 2.0
+                            end
+                        end
+                    end)
+                end
+            end
+        end)
+    end)
+    if ok and conn then
+        assassinState.playerAddedConn = conn
+    end
+end
+
 assassinState.performGhostEscape = function(fromPos, reason)
     endSoulAttack()
     endKillingIntent()
@@ -208,6 +266,29 @@ assassinState.performGhostEscape = function(fromPos, reason)
             pcall(TrainService.requestImmediateRecloak)
         end
         return false
+    end
+    local useSafeZoneEscape = (Config.get("rep_safezone_staging") ~= false)
+        and (type(TrainService.hasDeadlyApexInServer) == "function")
+        and (TrainService.hasDeadlyApexInServer() == true)
+    if useSafeZoneEscape then
+        Movement.tpToSafeZone({ emergency = true })
+        State.isRepSafeZoneStaging = true
+        if type(TrainService.requestImmediateRecloak) == "function" then
+            pcall(TrainService.requestImmediateRecloak)
+        end
+        if Config.get("surv_auto_invis") == true and not State.isLocalInvisible() then
+            local unlocked = Registry.getUnlockedSkills()
+            if type(unlocked) == "table"
+                and unlocked.Invisible == true
+                and (os.clock() - (assassinState.lastQuickRecloakAt or 0)) >= 1.0
+            then
+                assassinState.lastQuickRecloakAt = os.clock()
+                State.fireRemote({ "Skill_Invisible" }, { priority = true })
+            end
+        end
+        assassinState.stats.ghostEscapes = (tonumber(assassinState.stats.ghostEscapes) or 0) + 1
+        Watcher.recordAction("REP_GHOST", "SafeZone Escape (" .. tostring(reason or "done") .. ")")
+        return true
     end
     local origin = nil
     if typeof(fromPos) == "Vector3" then
@@ -222,7 +303,7 @@ assassinState.performGhostEscape = function(fromPos, reason)
     for _ = 1, 4 do
         local angle = math.random() * math.pi * 2
         local dist = math.random(650, 1150)
-        local dy = math.random(220, 380)
+        local dy = math.random(260, 420)
         local candPos = Vector3.new(
             origin.X + math.cos(angle) * dist,
             math.max(origin.Y + dy, 450),
@@ -509,6 +590,9 @@ local function clearEngagement()
     assassinState.strikeStartMaxHp = 100
     assassinState.pendingEscape = false
     assassinState.escapeReason = nil
+    assassinState.approachReadyAt = 0
+    assassinState.sniperOffset = nil
+    assassinState.sniperOffsetTarget = nil
     State.setCombatTarget("None")
 end
 
@@ -772,7 +856,56 @@ end
 
 -- --- PvP Positioning & Attack ---
 local function positionForPvP(targetHrp)
-    local mode = tostring(Config.get("rep_position_mode") or "Stick Behind")
+    local mode = tostring(Config.get("rep_position_mode") or "Natural Sniper")
+    if mode == "Natural Sniper" then
+        local targetKey = activeTarget or targetHrp
+        if assassinState.sniperOffset == nil or assassinState.sniperOffsetTarget ~= targetKey then
+            local safePart = Registry.getSafeZonePart()
+            local skipFriends = Config.get("rep_skip_friends") ~= false
+            local skipAllies = Config.get("rep_skip_allies") ~= false
+            local bestOffset = nil
+            local bestClearScore = -1
+            for _ = 1, 4 do
+                local angle = math.random() * math.pi * 2
+                local dist = math.random(45, 82)
+                local dy = math.random(22, 46)
+                local off = Vector3.new(math.cos(angle) * dist, dy, math.sin(angle) * dist)
+                local candPos = targetHrp.Position + off
+                local inSafe = safePart ~= nil and Movement.isInsideBox(candPos, safePart, 4.0)
+                if not inSafe then
+                    local minWitnessDist = 9999
+                    for _, other in ipairs(Players:GetPlayers()) do
+                        if other ~= LocalPlayer and other ~= activeTarget then
+                            local skipO = (skipFriends and State.isFriendCached(other, false))
+                                or (skipAllies and KillLogService.isAllySquadMember(other))
+                            if not skipO then
+                                local oHrp = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+                                if oHrp then
+                                    local d = (oHrp.Position - candPos).Magnitude
+                                    if d < minWitnessDist then
+                                        minWitnessDist = d
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    if minWitnessDist > bestClearScore then
+                        bestClearScore = minWitnessDist
+                        bestOffset = off
+                    end
+                end
+            end
+            assassinState.sniperOffset = bestOffset or Vector3.new(58, 32, 0)
+            assassinState.sniperOffsetTarget = targetKey
+        end
+        local perchPos = targetHrp.Position + assassinState.sniperOffset
+        local clampedCf = (type(Movement.clampToWorldBounds) == "function")
+            and Movement.clampToWorldBounds(CFrame.new(perchPos))
+            or CFrame.new(perchPos)
+        Movement.setNoclip(false)
+        Movement.tpTo(CFrame.new(clampedCf.Position, targetHrp.Position), { skyPlatform = true, forceGhostStep = true })
+        return
+    end
     if mode == "Hover Above" then
         local height = tonumber(Config.get("cb_hover_height")) or 26
         Movement.setNoclip(false)
@@ -819,7 +952,9 @@ local function attackPlayer(targetPlr, targetHrp, unlocked, tierOpts)
     local attackMode = (type(tierOpts) == "table" and type(tierOpts.attackMode) == "string" and tierOpts.attackMode ~= "")
         and tierOpts.attackMode
         or "FULL_MIXED"
-    local isHoverStance = tostring(Config.get("rep_position_mode") or "Auto") == "Hover Above"
+    local posMode = tostring(Config.get("rep_position_mode") or "Natural Sniper")
+    local isHoverStance = posMode == "Hover Above"
+        or posMode == "Natural Sniper"
         or State.combatStance == "Hover Above"
 
     if tier == "ONE_SHOT" then
@@ -1231,8 +1366,19 @@ function RepService.getTelemetryText()
     return text
 end
 
+function RepService.isYieldingToPeriodicQuest()
+    if Config.get("rep_enabled") ~= true or Config.get("rep_yield_to_periodic_quests") == false then
+        return false
+    end
+    if type(QuestService.hasActionablePeriodicQuest) ~= "function" then
+        return false
+    end
+    return select(1, QuestService.hasActionablePeriodicQuest()) == true
+end
+
 -- --- Main Step ---
 function RepService.step()
+    assassinState.ensurePlayerAddedWatcher()
     local unlocked = Registry.getUnlockedSkills()
     local now = os.clock()
 
@@ -1392,12 +1538,31 @@ function RepService.step()
             clearEngagement()
         end
         State.isRepAmbushing = false
+        State.isRepQuestDetour = false
+        State.isRepSafeZoneStaging = false
         assassinState.idleDumbbellActive = false
         assassinState.lastAmbushCount = 0
         assassinState.hopState = "IDLE"
         emptySinceAt = 0
         return false
     end
+
+    if activeTarget == nil and RepService.isYieldingToPeriodicQuest() then
+        if assassinState.wasRepEnabled == true then
+            assassinState.wasRepEnabled = false
+            RepService.restoreSafeDamageSwitches()
+        end
+        clearEngagement()
+        State.isRepAmbushing = false
+        State.isRepSafeZoneStaging = false
+        assassinState.idleDumbbellActive = false
+        assassinState.lastAmbushCount = 0
+        assassinState.hopState = "QUEST_YIELD"
+        emptySinceAt = 0
+        State.isRepQuestDetour = true
+        return false
+    end
+    State.isRepQuestDetour = false
 
     if tostring(Config.get("rep_side") or "") == "Hero Farm" and Config.get("rep_auto_pivot_on_target") == true and State.isSaveLoaded() == true then
         local targetTier = math.clamp(math.floor(tonumber(Config.get("rep_hero_target_tier")) or 10), 1, 22)
@@ -1440,7 +1605,8 @@ function RepService.step()
         if (not activeTarget.Parent) or (not char) or (not hum) or hum.Health <= 0 then
             local escapeFrom = hrp and hrp.Position or (State.getHRP() and State.getHRP().Position or nil)
             local wasOneShot = (assassinState.activeTier == "ONE_SHOT")
-            if hum and hum.Health <= 0 then
+            local targetDied = hum and hum.Health <= 0
+            if targetDied then
                 State.recordRepKill()
                 RepIntel.recordRepKillCooldown(activeTarget.UserId)
                 if tostring(Config.get("rep_side") or "") == "Hero Farm" then
@@ -1455,8 +1621,8 @@ function RepService.step()
                 Watcher.recordAction("REP", string.format("Eliminated %s [%s] (24h CD)", activeTarget.Name, tostring(assassinState.activeTier)))
             end
             clearEngagement()
-            if wasOneShot then
-                assassinState.performGhostEscape(escapeFrom, "oneshot_kill")
+            if targetDied or wasOneShot then
+                assassinState.performGhostEscape(escapeFrom, wasOneShot and "oneshot_kill" or "burst_kill")
                 return true
             elseif type(TrainService.requestImmediateRecloak) == "function" then
                 pcall(TrainService.requestImmediateRecloak)
@@ -1534,6 +1700,7 @@ function RepService.step()
             engagedLastHp = hum and hum.Health or nil
             emptySinceAt = 0
             State.isRepAmbushing = false
+            State.isRepSafeZoneStaging = false
             assassinState.idleDumbbellActive = false
             assassinState.lastAmbushCount = 0
             assassinState.hopState = "ENGAGED"
@@ -1545,6 +1712,9 @@ function RepService.step()
             assassinState.strikeSentAt = 0
             assassinState.strikeStartHp = hum and hum.Health or 0
             assassinState.strikeStartMaxHp = hum and hum.MaxHealth or 100
+            assassinState.approachReadyAt = now + 0.06 + (math.random() * 0.08)
+            assassinState.sniperOffset = nil
+            assassinState.sniperOffsetTarget = nil
         else
             if emptySinceAt == 0 then
                 emptySinceAt = now
@@ -1558,18 +1728,33 @@ function RepService.step()
             local hopCd = math.max(3, tonumber(Config.get("rep_hop_cooldown")) or 12)
             if Config.get("rep_train_when_empty") == true then
                 State.isRepAmbushing = false
+                State.isRepSafeZoneStaging = false
                 assassinState.idleDumbbellActive = false
                 assassinState.lastAmbushCount = 0
                 assassinState.hopState = "TRAIN_EMPTY"
                 if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= hopCd then
                     emptySinceAt = now
                     assassinState.stats.emptyHops = (tonumber(assassinState.stats.emptyHops) or 0) + 1
+                    if type(TrainService.markServerVillainOutcome) == "function" then
+                        TrainService.markServerVillainOutcome(game.JobId, assassinState.countServerVillains())
+                    end
                     TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "High-Pop" })
                     return true
                 end
                 return false
             end
             State.isCombatEngaged = false
+            local stageInSafeZone = (Config.get("rep_safezone_staging") ~= false)
+                and (type(TrainService.hasDeadlyApexInServer) == "function")
+                and (TrainService.hasDeadlyApexInServer() == true)
+            if stageInSafeZone then
+                State.isRepSafeZoneStaging = true
+                if not Movement.isInSafeZone() then
+                    Movement.tpToSafeZone()
+                end
+            else
+                State.isRepSafeZoneStaging = false
+            end
             local useIdleDb = (Config.get("rep_idle_dumbbell") ~= false) and TrainService.hasUnlockedDumbbell() == true
             if useIdleDb then
                 TrainService.pulseDumbbellLift()
@@ -1584,14 +1769,24 @@ function RepService.step()
             local earlyCd = (rawEarly ~= nil) and math.clamp(rawEarly, 2, 20) or hopCd
             local ambushCd = math.clamp(tonumber(Config.get("rep_safezone_ambush_sec")) or 10, 4, 30)
             local effectiveHopCd = (ambushCount > 0) and ambushCd or earlyCd
-            assassinState.hopState = (ambushCount > 0) and "AMBUSH" or "EARLY_HOP"
-            if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= effectiveHopCd then
+            local hopStreak = (type(TrainService.getRecentHopStreakCount) == "function")
+                and (tonumber(TrainService.getRecentHopStreakCount(300)) or 0)
+                or 0
+            local breatherCd = (hopStreak >= 8) and math.max(effectiveHopCd, 7) or effectiveHopCd
+            assassinState.hopState = (hopStreak >= 8 and (now - emptySinceAt) >= effectiveHopCd) and "BREATHER"
+                or ((ambushCount > 0) and "AMBUSH" or "EARLY_HOP")
+            if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= breatherCd then
                 emptySinceAt = now
                 assassinState.stats.emptyHops = (tonumber(assassinState.stats.emptyHops) or 0) + 1
+                if type(TrainService.markServerVillainOutcome) == "function" then
+                    TrainService.markServerVillainOutcome(game.JobId, assassinState.countServerVillains())
+                end
                 TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "High-Pop" })
                 return true
             end
-            if ambushCount > 0 then
+            if hopStreak >= 8 and (now - emptySinceAt) >= effectiveHopCd then
+                State.setDoing(string.format("Rep Breather (Anti-277 %ds)", math.max(1, math.ceil(breatherCd - (now - emptySinceAt)))), "Rep")
+            elseif ambushCount > 0 then
                 State.setDoing(string.format("Rep Ambush (Dumbbell): %d in SafeZone (%ds)", ambushCount, math.floor(ambushCd)), "Rep")
             else
                 State.setDoing(string.format("Rep Scan (Dumbbell): Early Hop (%ds)", math.floor(earlyCd)), "Rep")
@@ -1625,6 +1820,7 @@ function RepService.step()
 
     State.isCombatEngaged = true
     State.isRepAmbushing = false
+    State.isRepSafeZoneStaging = false
     assassinState.idleDumbbellActive = false
     TrainService.unequipTrainingLocks()
     TrainService.unequipChainIfNeeded()
@@ -1632,6 +1828,9 @@ function RepService.step()
     positionForPvP(targetHrp)
     State.setCombatTarget(string.format("[%s] %s (%s)", tostring(assassinState.activeTier), activeTarget.Name, formatTargetHp(targetHum)))
     State.setDoing(string.format("Rep [%s]: %s", tostring(assassinState.activeTier), activeTarget.Name), "Rep")
+    if assassinState.strikeSentAt == 0 and (tonumber(assassinState.approachReadyAt) or 0) > now then
+        return true
+    end
     if assassinState.activeTier == "ONE_SHOT"
         and assassinState.strikeSentAt > 0
         and (now - assassinState.strikeSentAt) < 0.12
@@ -1664,6 +1863,14 @@ function RepService.destroy()
         end)
         pvpNetState.remoteConn = nil
     end
+    if assassinState.playerAddedConn then
+        pcall(function()
+            assassinState.playerAddedConn:Disconnect()
+        end)
+        assassinState.playerAddedConn = nil
+    end
+    State.isRepQuestDetour = false
+    State.isRepSafeZoneStaging = false
     pvpNetState.boundRemote = nil
     pvpNetState.remoteHistory = {}
     pvpNetState.specialCdUntil = {}

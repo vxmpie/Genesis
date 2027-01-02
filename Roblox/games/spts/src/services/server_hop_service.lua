@@ -51,8 +51,17 @@ local isHopping = false
 local hopShieldUntil = 0
 local highPopPoolState = {
     path = "GenesisHub/cache/high_pop_pool.json",
+    dryPath = "GenesisHub/cache/dry_servers.json",
+    hotspotPath = "GenesisHub/cache/villain_hotspots.json",
     ttlSec = 90,
+    dryTtlSec = 900,
+    hotspotTtlSec = 2700,
     maxSave = 40,
+    dryLoaded = false,
+    dryServers = {},
+    hotspotLoaded = false,
+    hotspots = {},
+    recentHopTimes = {},
 }
 
 ServerHopService.badServerState = badServerState
@@ -69,7 +78,207 @@ function highPopPoolState.ensureDir()
     end
 end
 
-function highPopPoolState.save(servers, expiresAtOverride)
+function highPopPoolState.ensureDryLoaded()
+    if highPopPoolState.dryLoaded then
+        return highPopPoolState.dryServers
+    end
+    highPopPoolState.dryLoaded = true
+    local nowSec = os.time()
+    local loaded = {}
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local okEx, exists = pcall(isfile, highPopPoolState.dryPath)
+            if not okEx or not exists then
+                return
+            end
+            local okRd, raw = pcall(readfile, highPopPoolState.dryPath)
+            if not okRd or type(raw) ~= "string" or #raw == 0 then
+                return
+            end
+            local okDec, decoded = pcall(function()
+                return HttpService:JSONDecode(raw)
+            end)
+            if okDec and type(decoded) == "table" then
+                for sid, exp in pairs(decoded) do
+                    local expTs = tonumber(exp) or 0
+                    if type(sid) == "string" and #sid > 0 and expTs > nowSec then
+                        loaded[sid] = expTs
+                    end
+                end
+            end
+        end)
+    end
+    highPopPoolState.dryServers = loaded
+    return loaded
+end
+
+function highPopPoolState.isDryServer(jobId)
+    if type(jobId) ~= "string" or #jobId == 0 then
+        return false
+    end
+    local dryMap = highPopPoolState.ensureDryLoaded()
+    local exp = tonumber(dryMap[jobId]) or 0
+    if exp <= 0 then
+        return false
+    end
+    if os.time() >= exp then
+        dryMap[jobId] = nil
+        return false
+    end
+    return true
+end
+
+function highPopPoolState.ensureHotspotsLoaded()
+    if highPopPoolState.hotspotLoaded then
+        return highPopPoolState.hotspots
+    end
+    highPopPoolState.hotspotLoaded = true
+    local nowSec = os.time()
+    local loaded = {}
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local okEx, exists = pcall(isfile, highPopPoolState.hotspotPath)
+            if not okEx or not exists then
+                return
+            end
+            local okRd, raw = pcall(readfile, highPopPoolState.hotspotPath)
+            if not okRd or type(raw) ~= "string" or #raw == 0 then
+                return
+            end
+            local okDec, decoded = pcall(function()
+                return HttpService:JSONDecode(raw)
+            end)
+            if okDec and type(decoded) == "table" then
+                for sid, row in pairs(decoded) do
+                    local expTs = type(row) == "table" and (tonumber(row.expiresAt) or 0) or (tonumber(row) or 0)
+                    if type(sid) == "string" and #sid > 0 and expTs > nowSec then
+                        loaded[sid] = type(row) == "table" and row or { expiresAt = expTs, villainCount = 2 }
+                    end
+                end
+            end
+        end)
+    end
+    highPopPoolState.hotspots = loaded
+    return loaded
+end
+
+function highPopPoolState.isHotspotServer(jobId)
+    if type(jobId) ~= "string" or #jobId == 0 then
+        return false
+    end
+    local map = highPopPoolState.ensureHotspotsLoaded()
+    local row = map[jobId]
+    local exp = type(row) == "table" and (tonumber(row.expiresAt) or 0) or 0
+    if exp <= 0 then
+        return false
+    end
+    if os.time() >= exp then
+        map[jobId] = nil
+        return false
+    end
+    return true
+end
+
+function ServerHopService.markServerVillainOutcome(jobId, villainCount)
+    if type(jobId) ~= "string" or #jobId == 0 then
+        return false
+    end
+    local count = tonumber(villainCount) or 0
+    local nowSec = os.time()
+    if count <= 0 then
+        local dryMap = highPopPoolState.ensureDryLoaded()
+        dryMap[jobId] = nowSec + highPopPoolState.dryTtlSec
+        for sid, exp in pairs(dryMap) do
+            if (tonumber(exp) or 0) <= nowSec then
+                dryMap[sid] = nil
+            end
+        end
+        State.markServerVisited(jobId)
+        if type(writefile) == "function" then
+            pcall(function()
+                highPopPoolState.ensureDir()
+                writefile(highPopPoolState.dryPath, HttpService:JSONEncode(dryMap))
+            end)
+        end
+        return true
+    elseif count >= 2 then
+        local map = highPopPoolState.ensureHotspotsLoaded()
+        map[jobId] = {
+            jobId = jobId,
+            villainCount = count,
+            expiresAt = nowSec + highPopPoolState.hotspotTtlSec,
+            updatedAt = nowSec,
+        }
+        for sid, row in pairs(map) do
+            local exp = type(row) == "table" and (tonumber(row.expiresAt) or 0) or 0
+            if exp <= nowSec then
+                map[sid] = nil
+            end
+        end
+        if type(writefile) == "function" then
+            pcall(function()
+                highPopPoolState.ensureDir()
+                writefile(highPopPoolState.hotspotPath, HttpService:JSONEncode(map))
+            end)
+        end
+        return true
+    end
+    return false
+end
+
+function ServerHopService.getRecentHopStreakCount(windowSec)
+    local win = math.max(10, tonumber(windowSec) or 300)
+    local nowSec = os.time()
+    local cutoff = nowSec - win
+    local count = 0
+    local seen = {}
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local histFile = "GenesisHub/diagnostics/rejoin_history.json"
+            local okEx, exists = pcall(isfile, histFile)
+            if not okEx or not exists then
+                return
+            end
+            local okRd, raw = pcall(readfile, histFile)
+            if not okRd or type(raw) ~= "string" or #raw == 0 then
+                return
+            end
+            local okDec, decoded = pcall(function()
+                return HttpService:JSONDecode(raw)
+            end)
+            if okDec and type(decoded) == "table" then
+                for _, item in ipairs(decoded) do
+                    if type(item) == "table" and tostring(item.source or "") == "SPTS_HOP" then
+                        local ts = tonumber(item.timestamp) or 0
+                        if ts >= cutoff then
+                            local key = tostring(ts) .. "|" .. tostring(item.targetJobId or "")
+                            if not seen[key] then
+                                seen[key] = true
+                                count = count + 1
+                            end
+                        end
+                    end
+                end
+            end
+        end)
+    end
+    local pruned = {}
+    for _, rec in ipairs(highPopPoolState.recentHopTimes) do
+        local ts = type(rec) == "table" and (tonumber(rec.ts) or 0) or (tonumber(rec) or 0)
+        if ts >= cutoff then
+            table.insert(pruned, rec)
+            local key = tostring(ts) .. "|" .. tostring(type(rec) == "table" and rec.targetJobId or "")
+            if not seen[key] then
+                seen[key] = true
+                count = count + 1
+            end
+        end
+    end
+    highPopPoolState.recentHopTimes = pruned
+    return count
+end
+
+function highPopPoolState.save(servers, expiresAtOverride, nextCursorOverride)
     if type(writefile) ~= "function" then
         return false
     end
@@ -89,6 +298,7 @@ function highPopPoolState.save(servers, expiresAtOverride)
     local payload = {
         expiresAt = tonumber(expiresAtOverride) or (os.time() + highPopPoolState.ttlSec),
         servers = clean,
+        nextCursor = (type(nextCursorOverride) == "string" and #nextCursorOverride > 0) and nextCursorOverride or nil,
     }
     return pcall(function()
         highPopPoolState.ensureDir()
@@ -98,10 +308,11 @@ end
 
 function highPopPoolState.loadRaw()
     if type(isfile) ~= "function" or type(readfile) ~= "function" then
-        return nil, 0
+        return nil, 0, nil
     end
     local servers = nil
     local expiresAt = 0
+    local nextCursor = nil
     pcall(function()
         local okEx, exists = pcall(isfile, highPopPoolState.path)
         if not okEx or not exists then
@@ -114,20 +325,25 @@ function highPopPoolState.loadRaw()
         local okDec, decoded = pcall(function()
             return HttpService:JSONDecode(raw)
         end)
-        if okDec and type(decoded) == "table" and type(decoded.servers) == "table" then
-            expiresAt = tonumber(decoded.expiresAt) or 0
-            if os.time() < expiresAt then
-                servers = decoded.servers
+        if okDec and type(decoded) == "table" then
+            if type(decoded.nextCursor) == "string" and #decoded.nextCursor > 0 then
+                nextCursor = decoded.nextCursor
+            end
+            if type(decoded.servers) == "table" then
+                expiresAt = tonumber(decoded.expiresAt) or 0
+                if os.time() < expiresAt then
+                    servers = decoded.servers
+                end
             end
         end
     end)
-    return servers, expiresAt
+    return servers, expiresAt, nextCursor
 end
 
 function highPopPoolState.loadFiltered(visitedTtl, badMap)
-    local raw, expiresAt = highPopPoolState.loadRaw()
+    local raw, expiresAt, nextCursor = highPopPoolState.loadRaw()
     if type(raw) ~= "table" then
-        return {}, 0
+        return {}, 0, nextCursor
     end
     local out = {}
     for _, srv in ipairs(raw) do
@@ -138,6 +354,7 @@ function highPopPoolState.loadFiltered(visitedTtl, badMap)
             and sid ~= game.JobId
             and playing >= 6
             and not State.isServerVisited(sid, visitedTtl)
+            and not highPopPoolState.isDryServer(sid)
             and (type(badMap) ~= "table" or not badMap[sid])
         then
             table.insert(out, {
@@ -149,7 +366,7 @@ function highPopPoolState.loadFiltered(visitedTtl, badMap)
             })
         end
     end
-    return out, expiresAt
+    return out, expiresAt, nextCursor
 end
 
 function ServerHopService.getHighPopPoolSize()
@@ -185,10 +402,22 @@ function ServerHopService.clearHopState()
     isHopping = false
     hopShieldUntil = 0
     State.isHopShieldActive = false
+    if tsState then
+        tsState.activeHopSafeZoneStage = false
+    end
 end
 
 -- --- Server Scanner, Yield Memory & Private Server Fortress ---
 local function appendHopHistory(entry)
+    if type(entry) == "table" and tostring(entry.source or "") == "SPTS_HOP" then
+        table.insert(highPopPoolState.recentHopTimes, {
+            ts = entry.timestamp or os.time(),
+            targetJobId = tostring(entry.targetJobId or ""),
+        })
+        while #highPopPoolState.recentHopTimes > 40 do
+            table.remove(highPopPoolState.recentHopTimes, 1)
+        end
+    end
     if type(writefile) ~= "function" then
         return
     end
@@ -681,6 +910,12 @@ function ServerHopService.computeHighPopServerScore(srv)
     elseif openSlots == 1 then
         score = score - 90
     end
+    if playing >= 12 and playing <= 19 and openSlots >= 2 then
+        score = score + 140
+    end
+    if srv and type(srv.id) == "string" and highPopPoolState.isHotspotServer(srv.id) then
+        score = score + 160
+    end
     local pingPenalty = math.min(180, math.max(0, ping - 120) * 0.6)
     return score - pingPenalty
 end
@@ -879,6 +1114,9 @@ ServerHopService.stepPrivateServerFortress = stepPrivateServerFortress
 -- --- Server Hop Execution ---
 function ServerHopService.triggerServerHop(reason, opts)
     opts = type(opts) == "table" and opts or {}
+    if opts.emergency ~= true and opts.forceBypassKeyLock ~= true and type(State.isUiHopHoldActive) == "function" and State.isUiHopHoldActive() == true then
+        return false
+    end
     local label = tostring(reason or "Server Hop")
     local lowerLabel = string.lower(label)
     local isAdminHop = string.find(lowerLabel, "admin", 1, true) ~= nil
@@ -947,7 +1185,13 @@ function ServerHopService.triggerServerHop(reason, opts)
     isHopping = true
     Watcher.recordAction("HOP", label .. " triggered")
     ctx.notify("Server Hop", label .. ": scanning servers...", 4, "shield-alert")
-    if opts.isCrowdHop ~= true and not State.isDead and not Movement.isAtSkyPerch(80) then
+    local useSafeZoneStage = (opts.safeZoneStage == true) or (opts.preferHighPop == true) or (opts.emergency == true)
+    tsState.activeHopSafeZoneStage = useSafeZoneStage
+    if useSafeZoneStage and not State.isDead then
+        if not Movement.isInSafeZone() then
+            Movement.tpToSafeZone({ emergency = true })
+        end
+    elseif opts.isCrowdHop ~= true and not State.isDead and not Movement.isAtSkyPerch(80) then
         Movement.tpToSkyPerch({ emergency = true })
     end
 
@@ -968,10 +1212,12 @@ function ServerHopService.triggerServerHop(reason, opts)
             local selectedList = {}
             local usedPoolCache = false
             local cachedPoolExpiresAt = 0
+            local savedNextCursor = nil
 
-            if preferHighPop and opts.forceRefreshPool ~= true then
-                local cachedList, cExp = highPopPoolState.loadFiltered(visitedTtl, badMap)
-                if #cachedList >= 1 then
+            if preferHighPop then
+                local cachedList, cExp, cCur = highPopPoolState.loadFiltered(visitedTtl, badMap)
+                savedNextCursor = cCur
+                if opts.forceRefreshPool ~= true and #cachedList >= 1 then
                     table.sort(cachedList, function(a, b)
                         local sa = ServerHopService.computeHighPopServerScore(a)
                         local sb = ServerHopService.computeHighPopServerScore(b)
@@ -989,43 +1235,55 @@ function ServerHopService.triggerServerHop(reason, opts)
 
             if not usedPoolCache then
                 local highPopStrongCount = 0
-                local cursor = nil
+                local cursor = (preferHighPop and opts.forceRefreshPool ~= true) and savedNextCursor or nil
+                local startedWithSavedCursor = (cursor ~= nil)
+                local wrappedCursor = false
                 for _ = 1, maxScanPages do
                     local decoded = fetchPublicServersPage(cursor, preferHighPop and "Desc" or "Asc")
                     if not decoded or type(decoded.data) ~= "table" then
-                        break
-                    end
-                    local foundUnderCap = false
-                    for _, srv in ipairs(decoded.data) do
-                        local sid = srv.id
-                        local playing = tonumber(srv.playing) or 0
-                        local maxP = tonumber(srv.maxPlayers) or 20
-                        if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid, visitedTtl) and playing > 0 and playing < maxP then
-                            local item = {
-                                id = sid,
-                                playing = playing,
-                                maxPlayers = maxP,
-                                ping = tonumber(srv.ping) or 9999,
-                                badExpiresAt = badMap[sid] or 0,
-                            }
-                            if item.badExpiresAt > 0 then
-                                table.insert(excludedBad, item)
-                            else
-                                table.insert(candidates, item)
-                                if playing >= 12 then
-                                    highPopStrongCount = highPopStrongCount + 1
-                                end
-                                if playing <= maxPlayersCap then
-                                    foundUnderCap = true
+                        if startedWithSavedCursor and not wrappedCursor then
+                            cursor = nil
+                            wrappedCursor = true
+                        else
+                            break
+                        end
+                    else
+                        local foundUnderCap = false
+                        for _, srv in ipairs(decoded.data) do
+                            local sid = srv.id
+                            local playing = tonumber(srv.playing) or 0
+                            local maxP = tonumber(srv.maxPlayers) or 20
+                            if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid, visitedTtl) and not highPopPoolState.isDryServer(sid) and playing > 0 and playing < maxP then
+                                local item = {
+                                    id = sid,
+                                    playing = playing,
+                                    maxPlayers = maxP,
+                                    ping = tonumber(srv.ping) or 9999,
+                                    badExpiresAt = badMap[sid] or 0,
+                                }
+                                if item.badExpiresAt > 0 then
+                                    table.insert(excludedBad, item)
+                                else
+                                    table.insert(candidates, item)
+                                    if playing >= 12 then
+                                        highPopStrongCount = highPopStrongCount + 1
+                                    end
+                                    if playing <= maxPlayersCap then
+                                        foundUnderCap = true
+                                    end
                                 end
                             end
                         end
-                    end
-                    cursor = decoded.nextPageCursor
-                    if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) or (preferHighPop and highPopStrongCount >= 24) then
-                        break
+                        cursor = decoded.nextPageCursor
+                        if (not cursor or #tostring(cursor) == 0) and startedWithSavedCursor and not wrappedCursor and #candidates == 0 then
+                            cursor = nil
+                            wrappedCursor = true
+                        elseif not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) or (preferHighPop and highPopStrongCount >= 24) then
+                            break
+                        end
                     end
                 end
+                savedNextCursor = (type(cursor) == "string" and #cursor > 0) and cursor or nil
 
                 if #candidates == 0 and #excludedBad > 0 then
                     table.sort(excludedBad, function(a, b)
@@ -1119,7 +1377,7 @@ function ServerHopService.triggerServerHop(reason, opts)
                             end
                         end
                     end
-                    highPopPoolState.save(remaining, usedPoolCache and cachedPoolExpiresAt or nil)
+                    highPopPoolState.save(remaining, usedPoolCache and cachedPoolExpiresAt or nil, savedNextCursor)
                 end
                 State.markServerVisited(best.id)
                 appendHopHistory({
@@ -1201,6 +1459,7 @@ function ServerHopService.destroy()
         tsState.activeHopIndex = 0
         tsState.activeHopCreatedAt = 0
         tsState.activeHopIsCrowd = false
+        tsState.activeHopSafeZoneStage = false
         tsState.activeHopFallbackAttempted = false
         tsState.activeHopFallbackJobId = ""
         tsState.activeHopFallbackUntil = 0

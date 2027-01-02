@@ -1281,6 +1281,36 @@ function QuestService.getWeeklyQuestTargets()
     return out
 end
 
+function QuestService.hasActionablePeriodicQuest()
+    local allowMob = Config.get("q_auto_periodic_mob") ~= false
+    local buckets = {
+        { enabled = Config.get("q_auto_daily") ~= false, list = QuestService.getDailyQuestTargets() },
+        { enabled = Config.get("q_auto_weekly") ~= false, list = QuestService.getWeeklyQuestTargets() },
+    }
+    for _, bucket in ipairs(buckets) do
+        if bucket.enabled and type(bucket.list) == "table" then
+            for _, row in ipairs(bucket.list) do
+                if type(row) == "table" and row.eligible == true and row.met ~= true and row.kind ~= "alive" then
+                    local keyLow = string.lower(tostring(row.questKey or row.name or ""))
+                    local isIgnored = string.find(keyLow, "alive", 1, true) ~= nil
+                        or string.find(keyLow, "playtime", 1, true) ~= nil
+                        or string.find(keyLow, "pvp", 1, true) ~= nil
+                        or string.find(keyLow, "killplayer", 1, true) ~= nil
+                        or string.find(keyLow, "reputation", 1, true) ~= nil
+                    if not isIgnored then
+                        if (row.kind == "extra" or row.isPeriodicMob == true) and allowMob then
+                            return true, "Mob", tostring(row.name or row.questKey or "Periodic Mob"), nil
+                        elseif row.kind == "stat" and type(row.statCode) == "string" and #row.statCode > 0 then
+                            return true, "Stat", tostring(row.name or row.questKey or row.statCode), row.statCode
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return false, nil, "", nil
+end
+
 function QuestService.getPeriodicFilterSummary()
     local daily, dailyMeta = collectPeriodicTargets("Daily", "DailyQuest")
     local weekly, weeklyMeta = collectPeriodicTargets("Weekly", "WeeklyQuest")

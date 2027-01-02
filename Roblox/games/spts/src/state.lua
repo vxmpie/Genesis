@@ -60,6 +60,10 @@ local State = {
     rejoinHookActive = false,
     isProxDodgeActive = false,
     isHopShieldActive = false,
+    uiHopHoldActive = false,
+    isUiOpen = false,
+    isRepQuestDetour = false,
+    isRepSafeZoneStaging = false,
     isBtRetreating = false,
     activeBtStepLabel = "None",
     lastPreWarpAt = 0,
@@ -1874,6 +1878,61 @@ function State.getPendingTokenGift()
     return tonumber(v138State.tokenGift.pendingAmount) or 0
 end
 
+function State.setUiHopHold(active)
+    State.uiHopHoldActive = (active == true)
+end
+
+function State.isUiHopHoldActive()
+    return State.uiHopHoldActive == true or State.isUiOpen == true
+end
+
+function State.getHeroRepBreakdown()
+    local curRep = math.max(0, tonumber(State.getStat("Reputation")) or tonumber(State.getStat("Rep")) or 0)
+    local maxTier = #HERO_REP_TIERS
+    local tier = 0
+    local info = State.getReputationBonusInfo()
+    if type(info) == "table" and info.side == "Good" and (tonumber(info.tier) or 0) > 0 then
+        tier = math.clamp(math.floor(tonumber(info.tier) or 0), 0, maxTier)
+    elseif curRep > 0 then
+        for i = maxTier, 1, -1 do
+            if curRep >= HERO_REP_TIERS[i].req then
+                tier = HERO_REP_TIERS[i].tier
+                break
+            end
+        end
+    end
+    local curEntry = (tier >= 1 and tier <= maxTier) and HERO_REP_TIERS[tier] or nil
+    local nextEntry = (tier >= 0 and tier < maxTier) and HERO_REP_TIERS[tier + 1] or nil
+    local nextRepReq = nextEntry and nextEntry.req or nil
+    local repNeeded = nextRepReq and math.max(0, nextRepReq - curRep) or 0
+    local bonusPct = tier * 5
+    local nextBonusPct = nextEntry and (nextEntry.tier * 5) or bonusPct
+    local upcomingTiers = {}
+    for i = tier + 1, maxTier do
+        local e = HERO_REP_TIERS[i]
+        table.insert(upcomingTiers, {
+            tier = e.tier,
+            title = e.title,
+            req = e.req,
+            repNeeded = math.max(0, e.req - curRep),
+            bonusPct = e.tier * 5,
+        })
+    end
+    return {
+        tier = tier,
+        maxTier = maxTier,
+        title = curEntry and curEntry.title or "None",
+        nextTitle = nextEntry and nextEntry.title or nil,
+        curRep = curRep,
+        nextRepReq = nextRepReq,
+        repNeeded = repNeeded,
+        estKillsToNext = math.ceil(repNeeded),
+        bonusPct = bonusPct,
+        nextBonusPct = nextBonusPct,
+        upcomingTiers = upcomingTiers,
+    }
+end
+
 function State.getPendingTokenGiftInfo()
     local tg = v138State.tokenGift
     return {
@@ -3466,6 +3525,59 @@ function State.resetDeltaKeyTimer(durationSec, source)
     return wroteOk or (type(writefile) ~= "function"), State.getDeltaKeyStatus(false)
 end
 
+function State.setDeltaKeyRemainingHours(hours)
+    local clampedHours = math.clamp(tonumber(hours) or 24, 0.1, 168)
+    local dur = math.floor(clampedHours * 3600 + 0.5)
+    local nowSec = os.time()
+    local existingLicenseHash = nil
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local okEx, exists = pcall(isfile, DELTA_KEY_STATE_PATH)
+            if okEx and exists then
+                local okRd, raw = pcall(readfile, DELTA_KEY_STATE_PATH)
+                if okRd and type(raw) == "string" and #raw > 0 then
+                    local okDec, decoded = pcall(function()
+                        return HttpService:JSONDecode(raw)
+                    end)
+                    if okDec and type(decoded) == "table" and type(decoded.licenseHash) == "string" and #decoded.licenseHash > 0 then
+                        existingLicenseHash = decoded.licenseHash
+                    end
+                end
+            end
+        end)
+    end
+    deltaKeyState.loaded = true
+    deltaKeyState.lastReloadAt = os.clock()
+    deltaKeyState.renewedAt = nowSec
+    deltaKeyState.expiresAt = nowSec + dur
+    deltaKeyState.durationSec = dur
+    deltaKeyState.source = "manual_set_hours"
+    deltaKeyState.updatedAt = nowSec
+    local payload = {
+        version = 1,
+        renewedAt = nowSec,
+        expiresAt = nowSec + dur,
+        durationSec = dur,
+        source = "manual_set_hours",
+        updatedAt = nowSec,
+    }
+    if existingLicenseHash ~= nil then
+        payload.licenseHash = existingLicenseHash
+    end
+    local wroteOk = false
+    if type(writefile) == "function" then
+        ensureDiagnosticsDir()
+        local okEnc, json = pcall(function()
+            return HttpService:JSONEncode(payload)
+        end)
+        if okEnc and type(json) == "string" then
+            local okWr = pcall(writefile, DELTA_KEY_STATE_PATH, json)
+            wroteOk = okWr == true
+        end
+    end
+    return wroteOk or (type(writefile) ~= "function"), State.getDeltaKeyStatus(false)
+end
+
 -- --- Lifecycle ---
 function State.init()
     State.running = true
@@ -3495,6 +3607,10 @@ function State.init()
     State.rejoinHookActive = false
     State.isProxDodgeActive = false
     State.isHopShieldActive = false
+    State.uiHopHoldActive = false
+    State.isUiOpen = false
+    State.isRepQuestDetour = false
+    State.isRepSafeZoneStaging = false
     State.isBtRetreating = false
     State.activeBtStepLabel = "None"
     State.lastSelfProjectileAt = 0
@@ -3615,6 +3731,10 @@ function State.destroy()
     State.rejoinHookActive = false
     State.isProxDodgeActive = false
     State.isHopShieldActive = false
+    State.uiHopHoldActive = false
+    State.isUiOpen = false
+    State.isRepQuestDetour = false
+    State.isRepSafeZoneStaging = false
     State.isBtRetreating = false
     State.activeBtStepLabel = "None"
     State.lastPreWarpAt = 0

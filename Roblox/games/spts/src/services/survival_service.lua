@@ -212,6 +212,135 @@ function SurvivalService.getNemesisGuardStatus()
     }
 end
 
+evadeState.isDeadlyApexChaser = function(plr, myPP, safePart)
+    if (not plr) or plr == LocalPlayer or plr.Parent ~= Players then
+        return false, nil
+    end
+    if State.isFriendCached(plr, false) or KillLogService.isAllySquadMember(plr) then
+        return false, nil
+    end
+    local char = plr.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if (not char) or (not hum) or (not hrp) or hum.Health <= 0 then
+        return false, nil
+    end
+    if char:FindFirstChild("SafeZoneShield") ~= nil or char:FindFirstChildOfClass("ForceField") ~= nil then
+        return false, nil
+    end
+    if safePart and Movement.isInsideBox(hrp.Position, safePart, 1.5) then
+        return false, nil
+    end
+    local rawInvis = plr:GetAttribute("SPTS_Invisible")
+    local enemyInvisPP = (type(rawInvis) == "number" and rawInvis > 0) and rawInvis or 0
+    local enemyCanMeltUs = (myPP > 0 and enemyInvisPP >= (myPP * 10))
+    local pRatio = State.getPlayerPowerRatio(plr)
+    local lbTag = State.getPlayerLeaderboardTag(plr)
+    local lbPlace = (type(lbTag) == "table" and tonumber(lbTag.place)) or 9999
+    local theirMaxHp = State.getPlayerRealMaxHp(hum)
+    local isDeadly = KillLogService.isNemesis(plr)
+        or enemyCanMeltUs == true
+        or (pRatio ~= nil and pRatio >= 0.6)
+        or (myPP > 0 and enemyInvisPP >= myPP)
+        or (lbPlace <= 100 and theirMaxHp <= 0)
+    return isDeadly, hrp
+end
+
+function SurvivalService.hasDeadlyApexInServer()
+    local now = os.clock()
+    local cache = tsState and tsState.deadlyApexCache or nil
+    if type(cache) == "table" and (now - (cache.at or 0)) < 1.5 then
+        return cache.found == true, cache.name
+    end
+    local myPP = tonumber(State.getStat("PP")) or 0
+    local safePart = Registry.getSafeZonePart()
+    local found = false
+    local apexName = nil
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local isDeadly = evadeState.isDeadlyApexChaser(plr, myPP, safePart)
+        if isDeadly then
+            found = true
+            apexName = plr.Name
+            break
+        end
+    end
+    if tsState then
+        tsState.deadlyApexCache = {
+            at = now,
+            found = found,
+            name = apexName,
+        }
+    end
+    return found, apexName
+end
+
+function SurvivalService.stepRepPredatorShield()
+    if Config.get("rep_enabled") ~= true or Config.get("rep_predator_shield") == false then
+        return false
+    end
+    if State.isDead == true or Movement.isInSafeZone() then
+        return false
+    end
+    local myHrp = State.getHRP()
+    if not myHrp then
+        return false
+    end
+    local now = os.clock()
+    local myPos = myHrp.Position
+    local myPP = tonumber(State.getStat("PP")) or 0
+    local safePart = Registry.getSafeZonePart()
+    tsState.predatorChaserTrack = tsState.predatorChaserTrack or {}
+    local chaserTrack = tsState.predatorChaserTrack
+    local seenUids = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local uid = plr.UserId
+            seenUids[uid] = true
+            local isDeadly, hrp = evadeState.isDeadlyApexChaser(plr, myPP, safePart)
+            if isDeadly and hrp then
+                local dist = (hrp.Position - myPos).Magnitude
+                local prev = chaserTrack[uid]
+                local closingSpeed = 0
+                if type(prev) == "table" and prev.pos ~= nil and prev.at ~= nil then
+                    local dt = now - prev.at
+                    if dt >= 0.05 and dt <= 3.0 then
+                        local prevDist = (prev.pos - (prev.myPos or myPos)).Magnitude
+                        closingSpeed = (prevDist - dist) / dt
+                    end
+                end
+                chaserTrack[uid] = {
+                    pos = hrp.Position,
+                    myPos = myPos,
+                    at = now,
+                }
+                if dist <= 450 or (dist <= 700 and closingSpeed >= 60) then
+                    Movement.tpToSafeZone({ emergency = true })
+                    Watcher.recordAction(
+                        "PREDATOR_SHIELD",
+                        string.format("APEX Chaser %s at %dm (v=%.0f) -> SafeZone + Hop", plr.Name, math.floor(dist), closingSpeed)
+                    )
+                    State.setDoing("Predator Shield: Evading " .. plr.Name, "Evade")
+                    ctx.hop.triggerServerHop("APEX Chaser Evade: " .. plr.Name, {
+                        preferHighPop = true,
+                        fallbackMode = "High-Pop",
+                        emergency = true,
+                        safeZoneStage = true,
+                    })
+                    return true
+                end
+            else
+                chaserTrack[uid] = nil
+            end
+        end
+    end
+    for uid in pairs(chaserTrack) do
+        if not seenUids[uid] then
+            chaserTrack[uid] = nil
+        end
+    end
+    return false
+end
+
 local function checkProximityThreat()
     if Movement.isInSafeZone() then
         return false
@@ -1263,7 +1392,11 @@ function SurvivalService.stepSurvival()
     State.isHopShieldActive = activeHopHold
     State.isProxDodgeActive = proxDodgeUntil > 0 and nowSurv < proxDodgeUntil
     if activeHopHold then
-        if not Movement.isAtSkyPerch(80) then
+        if tsState.activeHopSafeZoneStage == true or Config.get("rep_enabled") == true then
+            if not Movement.isInSafeZone() then
+                Movement.tpToSafeZone({ emergency = true })
+            end
+        elseif not Movement.isAtSkyPerch(80) then
             Movement.tpToSkyPerch({ emergency = true })
         end
         State.setDoing("Server Hopping (Instant)", "Evade")
@@ -1434,6 +1567,10 @@ function SurvivalService.stepSurvival()
         State.isEvading = false
     end
 
+    if not State.isQuestTalking and SurvivalService.stepRepPredatorShield() then
+        return true
+    end
+
     if not State.isQuestTalking and stepCrowdAutoHop() then
         return true
     end
@@ -1539,6 +1676,7 @@ function SurvivalService.stepSurvival()
         and (not State.isQuestTalking)
         and (not State.isEvading)
         and (not State.isCombatRetreating)
+        and (State.isRepSafeZoneStaging ~= true)
         and (os.clock() - lastExitSafeZoneAt) >= SAFEZONE_EXIT_DEBOUNCE
         and Movement.isInSafeZone()
     then
@@ -1856,6 +1994,8 @@ function SurvivalService.destroy()
         tsState.respawnWalkUntil = 0
         tsState.lastKeyLockLogAt = 0
         tsState.lastUpdateNoticeAt = 0
+        tsState.predatorChaserTrack = {}
+        tsState.deadlyApexCache = nil
     end
     rejoinBlockerInstalled = false
     cachedResetTimerConn = nil
