@@ -65,6 +65,17 @@ local evadeState = {
     killLogUntil = 0,
     lowHpUntil = 0,
 }
+evadeState.ensureChainUnequippedEmergency = function()
+    if not (ctx and ctx.gear) then
+        return true
+    end
+    local char = State.getCharacter()
+    local hasTool = char ~= nil and char:FindFirstChild("BTWeight") ~= nil
+    if ctx.gear.getLiveBTChainTier() > 0 or ctx.gear.getAppliedChainIdx() > 0 or hasTool then
+        return ctx.gear.applyBodyChainNow(0, "emergency") == true
+    end
+    return true
+end
 local farmZoneSidestepHandler = nil
 local wasDead = false
 local lastInputPingAt = 0
@@ -83,6 +94,7 @@ function SurvivalService.requestImmediateRecloak()
 end
 
 function SurvivalService.setProxDodgeHold(durationSec, reason)
+    evadeState.ensureChainUnequippedEmergency()
     local dur = math.clamp(tonumber(durationSec) or 10.0, 2.0, 60.0)
     local now = os.clock()
     proxDodgeUntil = math.max(proxDodgeUntil, now + dur)
@@ -101,6 +113,7 @@ function SurvivalService.setFarmZoneSidestepHandler(fn)
 end
 
 function SurvivalService.panicSafeZone()
+    evadeState.ensureChainUnequippedEmergency()
     Config.set("pause_all", true)
     State.setPaused(true)
     Movement.tpToSafeZone({ emergency = true })
@@ -325,6 +338,7 @@ function SurvivalService.stepRepPredatorShield()
                 if pHum and pHum.Health > 0 and pHrp then
                     local skyDist = (pHrp.Position - myPos).Magnitude
                     if skyDist <= 450 then
+                        evadeState.ensureChainUnequippedEmergency()
                         Movement.tpToSafeZone({ emergency = true })
                         Watcher.recordAction(
                             "PREDATOR_SHIELD",
@@ -373,6 +387,7 @@ function SurvivalService.stepRepPredatorShield()
                     at = now,
                 }
                 if dist <= 450 or firstSeenClose or (dist <= 700 and closingSpeed >= 60) then
+                    evadeState.ensureChainUnequippedEmergency()
                     Movement.tpToSafeZone({ emergency = true })
                     Watcher.recordAction(
                         "PREDATOR_SHIELD",
@@ -545,6 +560,7 @@ local function checkProximityThreat()
                             proxLoopCount = proxLoopCount + 1
                             tsState.proxLastThreatPlr = plr
                             State.recordProxDodge()
+                            evadeState.ensureChainUnequippedEmergency()
                             if prof.action == "Server Hop" then
                                 Watcher.recordAction("PROX", string.format("[%s] %s%s within %dm -> Instant %s", prof.tag, tierTag, plr.Name, dist, prof.action))
                                 local hopped = ctx.hop.triggerServerHop("Witness Hop (" .. plr.Name .. ")", buildHopOpts({
@@ -1327,6 +1343,7 @@ local function checkKillLogThreat()
     if action == "Server Hop" then
         if (now - tsState.lastThreatHopAt) >= 15.0 then
             tsState.lastThreatHopAt = now
+            evadeState.ensureChainUnequippedEmergency()
             Watcher.recordAction("THREAT", "KillLog threat hop: " .. detail)
             ctx.notify("Threat Alert", "Server hopping (" .. detail .. ")", 4)
             ctx.hop.triggerServerHop("KillLog Threat", buildHopOpts({ isCrowdHop = false }))
@@ -1335,6 +1352,7 @@ local function checkKillLogThreat()
     elseif action == "Evade" then
         if not State.isEvading and (now - tsState.lastThreatEvadeAt) >= 12.0 then
             tsState.lastThreatEvadeAt = now
+            evadeState.ensureChainUnequippedEmergency()
             evadeState.reason = "KillLogThreat"
             evadeState.killLogUntil = now + 8.0
             State.isEvading = true
@@ -1568,6 +1586,7 @@ function SurvivalService.stepSurvival()
     State.isHopShieldActive = activeHopHold
     State.isProxDodgeActive = proxDodgeUntil > 0 and nowSurv < proxDodgeUntil
     if activeHopHold then
+        evadeState.ensureChainUnequippedEmergency()
         if tsState.activeHopSafeZoneStage == true or Config.get("rep_enabled") == true then
             if not Movement.isInSafeZone() then
                 Movement.tpToSafeZone({ emergency = true })
@@ -1592,6 +1611,7 @@ function SurvivalService.stepSurvival()
     end
 
     if State.uiDodgeHopRequested == true then
+        evadeState.ensureChainUnequippedEmergency()
         local hopReason = tostring(State.uiDodgeHopReason or "UI Dodge Hop")
         State.uiDodgeHopRequested = false
         State.uiDodgeHopReason = nil
@@ -1620,6 +1640,7 @@ function SurvivalService.stepSurvival()
     end
 
     if proxDodgeUntil > 0 then
+        evadeState.ensureChainUnequippedEmergency()
         local nowProx = os.clock()
         local isFarmHold = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
         local defconHold = SurvivalService.getAliveInsuranceStatus().defcon == 1
@@ -1695,6 +1716,7 @@ function SurvivalService.stepSurvival()
     end
 
     if State.isEvading and evadeState.reason == "KillLogThreat" then
+        evadeState.ensureChainUnequippedEmergency()
         if os.clock() < evadeState.killLogUntil then
             State.setDoing("Evading KillLog Threat", "Evade")
             return true
@@ -1727,9 +1749,7 @@ function SurvivalService.stepSurvival()
         local safeTrainRelease = Config.get("cb_hp_retreat_enabled") == true
             and Config.get("cb_hp_retreat_mode") == "Safe Train (No-Dmg)"
         if not State.isEvading and (hpPct <= lowHpThresh or criticalBackstop) then
-            if criticalBackstop and (ctx.gear.getLiveBTChainTier() > 0 or ctx.gear.getAppliedChainIdx() > 0 or (State.getCharacter() and State.getCharacter():FindFirstChild("BTWeight") ~= nil)) then
-                ctx.gear.applyBodyChainNow(0, "emergency")
-            end
+            evadeState.ensureChainUnequippedEmergency()
             evadeState.reason = "LowHP"
             evadeState.lowHpUntil = os.clock() + 12.0
             State.isEvading = true
@@ -1744,6 +1764,7 @@ function SurvivalService.stepSurvival()
             Watcher.recordAction("EVADE", "Low HP evade triggered at " .. tostring(math.floor(hpPct)) .. "%")
             return true
         elseif State.isEvading and evadeState.reason == "LowHP" then
+            evadeState.ensureChainUnequippedEmergency()
             if safeTrainRelease and hpPct >= math.min(55, math.max(45, lowHpThresh + 15)) then
                 evadeState.reason = nil
                 evadeState.lowHpUntil = 0
@@ -1983,6 +2004,7 @@ function SurvivalService.bind(newCtx)
             return false
         end
         tsState.lastNemesisHopAt = now
+        evadeState.ensureChainUnequippedEmergency()
         if State.isDeltaKeyLocked() then
             if not Movement.isAtSkyPerch(80) then
                 Movement.tpToSkyPerch({ emergency = true })

@@ -213,6 +213,7 @@ local function verifyPendingLegWeight()
         appliedWeightIdx = liveWeight
     end
     if isLegWeightCheckBlocked() then
+        weightVerifyPending.checkAt = os.clock() + 1.2
         return
     end
     if os.clock() < weightVerifyPending.checkAt then
@@ -371,27 +372,37 @@ end
 
 local function getLiveBTChainTier()
     local char = State.getCharacter()
-    if (not char) or char:FindFirstChild("BTWeight") == nil then
-        return 0
-    end
-    local hasChild, suffixTier = detectCharacterWeightChild(char, "SPTS_BT_Weight")
-    if hasChild then
-        if suffixTier and suffixTier > 0 then
-            return suffixTier
+    local btTool = char and char:FindFirstChild("BTWeight") or nil
+    if char then
+        local hasChild, suffixTier = detectCharacterWeightChild(char, "SPTS_BT_Weight")
+        if hasChild then
+            if suffixTier and suffixTier > 0 then
+                return suffixTier
+            end
+            if appliedChainIdx > 0 then
+                return appliedChainIdx
+            end
+            return 1
         end
-        if appliedChainIdx > 0 then
-            return appliedChainIdx
-        end
     end
-    local attr = LocalPlayer and LocalPlayer:GetAttribute("SPTS_BT_Weight")
-    if attr == nil then
-        attr = char:GetAttribute("SPTS_BT_Weight")
+    local lpAttr = LocalPlayer and tonumber(LocalPlayer:GetAttribute("SPTS_BT_Weight")) or 0
+    if lpAttr > 0 then
+        return lpAttr
     end
-    if attr ~= nil then
-        return tonumber(attr) or 0
+    local charAttr = char and tonumber(char:GetAttribute("SPTS_BT_Weight")) or 0
+    if charAttr > 0 then
+        return charAttr
+    end
+    local toolAttr = btTool and tonumber(btTool:GetAttribute("SPTS_BT_Weight")) or 0
+    if toolAttr > 0 then
+        return toolAttr
     end
     local data = State.getClientData()
-    return type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
+    local dataTier = type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
+    if dataTier > 0 then
+        return dataTier
+    end
+    return 0
 end
 
 
@@ -641,8 +652,17 @@ function TrainGearLock.applyBodyChainNow(idx, force)
         local now = os.clock()
         verifyPendingChain(now)
         local liveTier = getLiveBTChainTier()
-        if char:FindFirstChild("BTWeight") ~= nil and (liveTier == target or appliedChainIdx == target) then
-            if gearState.pendingChainTier == target and now < gearState.pendingChainCheckAt then
+        local hasTool = char:FindFirstChild("BTWeight") ~= nil
+        local pendingSame = gearState.pendingChainTier == target and now < (gearState.pendingChainCheckAt or 0)
+        if (not hasTool) or (liveTier == 0 and not pendingSame) then
+            appliedChainIdx = 0
+            if not pendingSame then
+                gearState.chainEquipAt = 0
+            end
+        end
+        local trusted = hasTool and (liveTier == target or pendingSame)
+        if trusted then
+            if pendingSame then
                 hideWeightFrame("BTWeightFrame")
                 return true
             end
@@ -700,14 +720,16 @@ function TrainGearLock.applyBodyChainNow(idx, force)
         if (os.clock() - State.lastSwapAt) < minWait then
             return false
         end
-    elseif char and hum then
-        pcall(hum.UnequipTools, hum)
     end
     local liveTier = getLiveBTChainTier()
     local firedOk = true
     local firedRemote = false
     if liveTier > 0 or appliedChainIdx > 0 or isEmergencyUnequip then
-        firedOk = State.fireRemote({ "BTWeight_Request", 0 }) == true
+        if isEmergencyUnequip then
+            firedOk = State.fireRemote({ "BTWeight_Request", 0 }, { priority = true }) == true
+        else
+            firedOk = State.fireRemote({ "BTWeight_Request", 0 }) == true
+        end
         if firedOk then
             local tNow = os.clock()
             State.lastSwapAt = tNow
@@ -719,8 +741,25 @@ function TrainGearLock.applyBodyChainNow(idx, force)
             Watcher.recordAction("CHAIN", isEmergencyUnequip and "Emergency unequipped Body Chain" or "Unequipped Body Chain")
         end
     end
-    if char and hum and char:FindFirstChild("BTWeight") ~= nil and (((not isWarpUnequip) or (not firedRemote)) or isEmergencyUnequip) then
+    if char and hum and (isEmergencyUnequip or (char:FindFirstChild("BTWeight") ~= nil and ((not isWarpUnequip) or (not firedRemote)))) then
         pcall(hum.UnequipTools, hum)
+    end
+    local postLiveTier = getLiveBTChainTier()
+    local confirmedZero = firedOk and postLiveTier == 0
+    if isEmergencyUnequip then
+        if confirmedZero then
+            appliedChainIdx = 0
+            gearState.chainEquipAt = 0
+            gearState.pendingChainTier = 0
+            gearState.pendingChainCheckAt = 0
+            gearState.chainBackoffTier = 0
+            gearState.chainBackoffUntil = 0
+            gearState.chainFailCount = 0
+        elseif (not firedOk) and appliedChainIdx <= 0 and liveTier > 0 then
+            appliedChainIdx = liveTier
+        end
+        hideWeightFrame("BTWeightFrame")
+        return confirmedZero
     end
     if firedOk or liveTier == 0 then
         appliedChainIdx = 0
@@ -1002,19 +1041,55 @@ function TrainGearLock.stepAutoMaxSkillLevel()
         end
     end
     table.sort(skillKeys)
+    local cds = type(Registry.getCDS) == "function" and Registry.getCDS() or nil
+    local uInfo = type(cds) == "table" and type(cds.Unlocked_INFO) == "table" and cds.Unlocked_INFO or nil
+    local function resolveSkillGateStatCode(name)
+        if type(uInfo) == "table" then
+            local lowTarget = string.lower(tostring(name or ""))
+            for k, req in pairs(uInfo) do
+                if type(req) == "table" and string.lower(tostring(k)) == lowTarget then
+                    local reqPP = tonumber(req.PsychicPower) or 0
+                    local reqFS = tonumber(req.FistStrength) or 0
+                    if reqPP > 0 and reqPP >= reqFS then
+                        return "PP"
+                    elseif reqFS > 0 then
+                        return "FS"
+                    end
+                end
+            end
+        end
+        if type(Registry.getSpecialSkillMeta) == "function" then
+            local meta = Registry.getSpecialSkillMeta(name)
+            if type(meta) == "table" then
+                local sc = tostring(meta.stat or meta.statCode or meta.scaleStat or "")
+                if sc == "PP" or sc == "PsychicPower" then
+                    return "PP"
+                elseif sc == "FS" or sc == "FistStrength" then
+                    return "FS"
+                end
+            end
+        end
+        local lowName = string.lower(tostring(name or ""))
+        if string.find(lowName, "soul", 1, true) ~= nil
+            or string.find(lowName, "psychic", 1, true) ~= nil
+            or string.find(lowName, "mind", 1, true) ~= nil
+        then
+            return "PP"
+        end
+        return "FS"
+    end
     for _, skillName in ipairs(skillKeys) do
         local curLv = tonumber(lvlTbl[skillName]) or 1
         local maxLv = tonumber(tops[skillName]) or SKILL_LVL_MAX[skillName] or 10
         local prevLv = sl.lastLv[skillName]
-        local gateStat = string.find(string.lower(skillName), "soul", 1, true)
-            and (tonumber(State.getStat("PP")) or 0)
-            or (tonumber(State.getStat("FS")) or 0)
+        local gateStatCode = resolveSkillGateStatCode(skillName)
+        local gateStat = tonumber(State.getStat(gateStatCode)) or 0
         local cap = sl.caps[skillName]
         local capLocked = false
         if type(cap) == "table" then
             local capLv = tonumber(cap.lv) or 0
             local capGate = tonumber(cap.gateStat) or 0
-            if curLv > capLv or gateStat >= (capGate * 5.0) then
+            if curLv > capLv or gateStat >= (capGate * 2.0) then
                 sl.caps[skillName] = nil
                 saveCaps()
             else
@@ -1046,7 +1121,7 @@ function TrainGearLock.stepAutoMaxSkillLevel()
         elseif not capLocked then
             local backoff = tonumber(sl.backoffUntil[skillName]) or 0
             local staleBase = sl.staleStat[skillName]
-            local statLocked = staleBase ~= nil and gateStat < (staleBase * 5.0) and now < (backoff + 1800.0)
+            local statLocked = staleBase ~= nil and gateStat < (staleBase * 2.0) and now < (backoff + 1800.0)
             if now >= backoff and not statLocked then
                 if prevLv ~= nil and curLv <= prevLv then
                     local nextStale = (tonumber(sl.stale[skillName]) or 0) + 1
@@ -1142,7 +1217,7 @@ function TrainGearLock.stepPrecisionDumbbellHeartbeat()
     end
     local wantDumbbell = TrainGearLock.shouldCombatDumbbellFallback() == true
         or (Config.get("tr_enabled") == true
-            and State.activeTrainStat == "FS"
+            and (State.activeTrainStat == "FS" or State.activeTrainDualStat == "FS")
             and TrainGearLock.hasUnlockedDumbbell() == true)
         or (Config.get("rep_enabled") == true
             and Config.get("rep_idle_dumbbell") ~= false

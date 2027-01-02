@@ -168,7 +168,16 @@ local function isBodyChainEquipped()
         return true
     end
     local btAttr = LocalPlayer and tonumber(LocalPlayer:GetAttribute("SPTS_BT_Weight")) or 0
-    return (btAttr or 0) > 0
+    if btAttr > 0 then
+        return true
+    end
+    local charAttr = char and tonumber(char:GetAttribute("SPTS_BT_Weight")) or 0
+    if charAttr > 0 then
+        return true
+    end
+    local data = State.getClientData()
+    local eqBt = type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
+    return eqBt > 0
 end
 
 local function isSurvivalBusy()
@@ -677,19 +686,14 @@ function QuestService.claimMainNow(force)
             State.fireRemote({ "Meditation_Request", false })
         end
         local hum = State.getHumanoid()
+        if isBodyChainEquipped() then
+            State.fireRemote({ "BTWeight_Request", 0 }, { priority = true })
+            task.wait(0.12)
+        end
         if hum then
             pcall(function()
                 hum:UnequipTools()
             end)
-        end
-        if isBodyChainEquipped() then
-            State.fireRemote({ "BTWeight_Request", 0 })
-            task.wait(0.12)
-            if hum then
-                pcall(function()
-                    hum:UnequipTools()
-                end)
-            end
         end
 
         Movement.tpToSafeZone()
@@ -2190,6 +2194,10 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
             task.wait(0.08)
         end
         local hum = State.getHumanoid()
+        if isBodyChainEquipped() then
+            State.fireRemote({ "BTWeight_Request", 0 }, { priority = true })
+            task.wait(0.12)
+        end
         if hum then
             pcall(function()
                 hum:UnequipTools()
@@ -2199,16 +2207,6 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
         if (tonumber(liveWeight) or 0) > 0 then
             State.fireRemote({ "EquipWeight_Request", 0 })
             task.wait(0.12)
-        end
-
-        if isBodyChainEquipped() then
-            State.fireRemote({ "BTWeight_Request", 0 })
-            task.wait(0.12)
-            if hum then
-                pcall(function()
-                    hum:UnequipTools()
-                end)
-            end
         end
 
         local curHrp = State.getHRP()

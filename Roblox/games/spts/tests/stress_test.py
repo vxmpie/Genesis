@@ -2644,8 +2644,9 @@ def test_update_1_34_v1570_contracts() -> None:
         and "local baseReq = (reqMulti > 0) and reqMulti" in train_bt_block
         and "tonumber(ch.reqGrowth) or 2.65" in train_bt_block
         and "tonumber(ch.giveGrowth) or 2" in train_bt_block
-        and "reqGrowth ^ math.max(0, vIdx - 1)" in train_bt_block
-        and "giveGrowth ^ math.max(0, vIdx - 1)" in train_bt_block
+        and "Registry.getBtChainStepExponent(area, vIdx)" in train_bt_block
+        and "reqGrowth ^ stepExp" in train_bt_block
+        and "giveGrowth ^ stepExp" in train_bt_block
         and "d.give == best.give and d.id > best.id" in pick_db_block,
     )
 
@@ -2787,8 +2788,8 @@ def test_v5_6_audit_bugfix_and_roi_contracts() -> None:
         and "State.recordHop()" in hop_block
         and "TrainService.unequipTrainingLocks()" in db_block
         and "TrainService.unequipTrainingLocks()" in fs_block
-        and 'State.setActiveTrainStats("PP", nil, "safe_regen", nil)' in safe_regen_block
-        and 'State.setActiveTrainStats("FS", nil, "safe_regen", nil)' in safe_regen_block
+        and 'State.setActiveTrainStats("PP", nil, "safe_regen", longTermStat)' in safe_regen_block
+        and 'State.setActiveTrainStats("FS", nil, "safe_regen", longTermStat)' in safe_regen_block
         and "QuestService.getUnderlyingLongTermStat()" in train_step_block
         and "longTermStat" in train_step_block,
     )
@@ -8668,7 +8669,7 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         and "math.clamp(math.ceil(dist / math.max(maxNativeRange, 250)) + 1, 2, 8)" in move_src
         and "sl.staleStat" in skill_lvl_block
         and "now + 600.0" in skill_lvl_block
-        and "staleBase * 5.0" in skill_lvl_block
+        and "staleBase * 2.0" in skill_lvl_block
         and "root:GetDescendants()" in paired_style_block
         and "desc.TextWrapped = false" in paired_style_block
         and "desc.TextTruncate = Enum.TextTruncate.AtEnd" in paired_style_block
@@ -9295,7 +9296,7 @@ def test_v8_2_0_peak_efficiency_overdrive() -> None:
         '"GenesisHub/cache/skill_lvl_caps.json"' in tr_src
         and "sl.cacheLoaded" in sl_fn
         and "sl.caps[skillName]" in sl_fn
-        and "capGate * 5.0" in sl_fn
+        and "capGate * 2.0" in sl_fn
         and "saveCaps()" in sl_fn,
         "train_service.lua missing persistent skill_lvl_caps.json cache in stepAutoMaxSkillLevel",
     )
@@ -11204,7 +11205,7 @@ def test_v8_7_phase1_contracts() -> None:
         and '(tonumber(preTarget.resetSec) or math.huge) <= 1800' in resolve_fn
         and "local function findSameChainStepDown(ladderTbl, floorIdx)" in bt_fn
         and 'Config.get("tr_bt_same_chain_oscillator") ~= false and hpBtRatio >= 25' in bt_fn
-        and "(os.clock() - btTier1EnteredAt) >= 3.0 and hpPct < (btTier1EntryHpPct + 1.0)" in bt_fn
+        and "(os.clock() - btTier1EnteredAt) >= 1.5 and hpPct < (btTier1EntryHpPct + 1.0)" in bt_fn
         and "btDutyState.sameChainOscActive = true" in bt_fn
         and "BT Same-Chain Regen" in bt_fn
         and 'hpPct <= emergPct or btEmergencyRetreat' in bt_fn
@@ -15671,7 +15672,7 @@ def test_v10_0_phase_1c_contracts() -> None:
         "v10.0.P1C.BodyChainAndLiveEventsInvalidate",
         'char:FindFirstChild("BTWeight") ~= nil' in bt_fn
         and 'GetAttribute("SPTS_BT_Weight")' in bt_fn
-        and "EquippedBTWeight" not in quest_src
+        and "data.EquippedBTWeight" in bt_fn
         and "isBodyChainEquipped()" in claim_main_fn
         and "isBodyChainEquipped()" in sp_talk_fn
         and '{ "BTWeight_Request", 0 }' in claim_main_fn
@@ -16202,9 +16203,9 @@ def test_v10_0_phase_2b_contracts() -> None:
         and "task.spawn(" in save_ym_fn
         and "sl.saveInFlight" in sl_fn
         and "task.spawn(" in sl_fn
-        and "capGate * 5.0" in sl_fn
-        and "staleBase * 5.0" in sl_fn,
-        "PowerSense 2.0s direct lookup, async saveInFlight yield/cap writes, and 5.0x skill cap re-probe verified",
+        and "capGate * 2.0" in sl_fn
+        and "staleBase * 2.0" in sl_fn,
+        "PowerSense 2.0s direct lookup, async saveInFlight yield/cap writes, and 2.0x skill cap re-probe verified",
     )
 
     # --- Test 6: BT emergency retreat, criticalBackstop, thermal pause, cleanupIfIdle ---
@@ -17821,6 +17822,132 @@ def test_v11_phase3_immortal_survival_and_reconnect() -> None:
     )
 
 
+def test_v11_phase4_body_chain_and_training() -> None:
+    gl_src = (SPTS_SRC / "services" / "train_gear_lock.lua").read_text(encoding="utf-8")
+    ts_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    qs_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    gs_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    sv_src = (SPTS_SRC / "services" / "survival_service.lua").read_text(encoding="utf-8")
+
+    live_bt_fn = gl_src.split("local function getLiveBTChainTier()", 1)[1].split("isBodyChainActive = function()", 1)[0]
+    apply_chain_fn = gl_src.split("function TrainGearLock.applyBodyChainNow(", 1)[1].split("function TrainGearLock.unequipChainIfNeeded()", 1)[0]
+    unequip_branch = apply_chain_fn.split('local isWarpUnequip = (force == "warp")', 1)[1]
+    verify_lw_fn = gl_src.split("local function verifyPendingLegWeight()", 1)[1].split("local function handleWarnText(", 1)[0]
+    hb_fn = gl_src.split("function TrainGearLock.stepPrecisionDumbbellHeartbeat()", 1)[1].split("TrainGearLock.findTool = findTool", 1)[0]
+    sl_fn = gl_src.split("function TrainGearLock.stepAutoMaxSkillLevel()", 1)[1].split("function TrainGearLock.shouldDumbbellFarmMobs()", 1)[0]
+
+    check(
+        "v11.P4.GearLockEmergencyOrderLiveTierAndStaleIdx",
+        'char:FindFirstChild("BTWeight") == nil then\n        return 0' not in live_bt_fn
+        and 'LocalPlayer:GetAttribute("SPTS_BT_Weight")' in live_bt_fn
+        and 'char:GetAttribute("SPTS_BT_Weight")' in live_bt_fn
+        and "data.EquippedBTWeight" in live_bt_fn
+        and 'State.fireRemote({ "BTWeight_Request", 0 }, { priority = true })' in unequip_branch
+        and unequip_branch.index('State.fireRemote({ "BTWeight_Request", 0 }, { priority = true })') < unequip_branch.index("pcall(hum.UnequipTools, hum)")
+        and "local confirmedZero = firedOk and postLiveTier == 0" in unequip_branch
+        and "if confirmedZero then" in unequip_branch
+        and "local trusted = hasTool and (liveTier == target or pendingSame)" in apply_chain_fn
+        and "liveTier == target or appliedChainIdx == target" not in apply_chain_fn
+        and "weightVerifyPending.checkAt = os.clock() + 1.2" in verify_lw_fn
+        and 'State.activeTrainStat == "FS" or State.activeTrainDualStat == "FS"' in hb_fn
+        and "capGate * 2.0" in sl_fn
+        and "staleBase * 2.0" in sl_fn
+        and "resolveSkillGateStatCode" in sl_fn
+        and "Registry.getSpecialSkillMeta" in sl_fn,
+        "train_gear_lock.lua emergency remote-before-unequip, live BT tier, stale idx, leg-weight defer, dual BT+FS heartbeat, and 2.0x skill cap verified",
+    )
+
+    duty_fn = ts_src.split("local function resolveBtDutyCycleStep(", 1)[1].split("function TrainService.getBtDutyCycleStatus()", 1)[0]
+    mq_stat_fn = ts_src.split("local function resolveMainQuestStat()", 1)[1].split("function TrainService.setZonePushProvider(", 1)[0]
+    db_fb_fn = ts_src.split("function TrainService.stepDumbbellFallback(", 1)[1].split("local function trainFS()", 1)[0]
+    bt_fn = ts_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
+    ensure_unequip_fn = bt_fn.split("local function ensureChainUnequippedBeforeWarp(", 1)[1].split("local function applyLadderStep(", 1)[0]
+    same_chain_fn = bt_fn.split("local function findSameChainStepDown(", 1)[1].split("if btRetreatActive then", 1)[0]
+    safe_retreat_fn = bt_fn.split("local function findSafeRetreatStep(", 1)[1].split("local function retreatToSafeBasePool(", 1)[0]
+    msjf_fn = ts_src.split("local function trainMSorJF(", 1)[1].split("function TrainService.stepSafeHpRegenTrain()", 1)[0]
+    safe_regen_fn = ts_src.split("function TrainService.stepSafeHpRegenTrain()", 1)[1].split("-- --- Concurrent MS/JF Tick ---", 1)[0]
+    step_fn = ts_src.split("function TrainService.step()", 1)[1].split("function TrainService.destroy()", 1)[0]
+
+    check(
+        "v11.P4.TrainBtDefcon1EmergencyRetreatAndLadderParity",
+        'if aliveDefcon == 1 then\n        btMode = "Safe AFK"' in bt_fn
+        and 'return TrainService.applyBodyChainNow(0, "emergency") == true' in ensure_unequip_fn
+        and 'TrainService.applyBodyChainNow(0, isDeepRetreat == true and "emergency" or true)' in bt_fn
+        and "local chainSafeOk = (tonumber(cand.chainIdx) or 0) <= 0" in safe_retreat_fn
+        and "cand.safeReqBT ~= nil and bt >= (tonumber(cand.safeReqBT) or math.huge)" in safe_retreat_fn
+        and "if sDmg <= 0 or bt >= sSafeReq then" in same_chain_fn
+        and "(os.clock() - btTier1EnteredAt) >= 1.5" in bt_fn
+        and "Registry.getBtChainStepExponent(area, vIdx)" in bt_fn
+        and "if mq >= (tonumber(ch.reqMainQuest) or 0) then" in bt_fn,
+        "trainBT DEFCON 1 Safe AFK downgrade, emergency Tier-2/3 retreat unequip, safeReqBT checks, 1.5s stall escalation, and Registry exponent parity verified",
+    )
+
+    check(
+        "v11.P4.ThermalGovernorGapPausedSecAndRetreatCount90",
+        "th.lastTrainBtTickAt" in duty_fn
+        and "if tickGap > 2.0 then" in duty_fn
+        and "th.pausedSec = (tonumber(th.pausedSec) or 0) + tickGap" in duty_fn
+        and "(nowClock - th.windowStartAt) - (tonumber(th.pausedSec) or 0)" in duty_fn
+        and "btDutyState.thermal.retreatCount90" in duty_fn
+        and "local retreats90 = tonumber(th.retreatCount90) or 0" in duty_fn
+        and "arrivedSample and chainReadySample" in duty_fn,
+        "BT Thermal Governor gap-based pausedSec, isolated retreatCount90, and post-arrival BASELINE-SAMPLE verified",
+    )
+
+    check(
+        "v11.P4.MsJfSyncAfkPadOverrideMetadataAndGuards",
+        "TrainGearLock.pickBestLegWeight(statKey)" in msjf_fn
+        and 'method == "Gym AFK Pad"' in msjf_fn
+        and 'method ~= "Remote" and usePadCfg == true' in msjf_fn
+        and "concurrentMsJfState.nextMsAt = now + msInterval" in msjf_fn
+        and "concurrentMsJfState.nextJfAt = now + jfInterval" in msjf_fn
+        and 'State.setActiveTrainStats("FS", nil)' not in db_fb_fn
+        and 'State.setActiveTrainStats("BT", dual, "safe_regen", longTermStat)' in safe_regen_fn
+        and 'State.setActiveTrainStats(stat, nil, "safe_regen", longTermStat)' in safe_regen_fn
+        and "if TrainGearLock.getLiveBTChainTier() <= 0 then\n        TrainGearLock.ensureDesiredLegWeight(stat)" in step_fn
+        and "if State.isDataDesynced() then" in mq_stat_fn,
+        "trainMSorJF timer sync & Remote override, metadata preservation, leg-weight chain guard, and desync guard verified",
+    )
+
+    qs_bt_fn = qs_src.split("local function isBodyChainEquipped()", 1)[1].split("local function isSurvivalBusy()", 1)[0]
+    qs_main_fn = qs_src.split("function QuestService.claimMainNow(", 1)[1].split("Movement.tpToSafeZone()", 1)[0]
+    qs_spec_fn = qs_src.split("local function runSpecialNpcTalkSequence(", 1)[1].split("local curHrp = State.getHRP()", 1)[0]
+    gear_npc_fn = gs_src.split("local function fireNearNpc()", 1)[1].split("State.isRollingPack = false", 1)[0]
+    surv_step_fn = sv_src.split("function SurvivalService.stepSurvival()", 1)[1].split("function SurvivalService.ensurePostRespawnWalk()", 1)[0]
+    surv_pred_fn = sv_src.split("function SurvivalService.stepRepPredatorShield()", 1)[1].split("local function checkProximityThreat()", 1)[0]
+    surv_prox_fn = sv_src.split("local function checkProximityThreat()", 1)[1].split("function SurvivalService.stepBootAndNotices()", 1)[0]
+    surv_kl_fn = sv_src.split("local function checkKillLogThreat()", 1)[1].split("local flingRecoverUntil = 0", 1)[0]
+
+    check(
+        "v11.P4.CrossServiceBodyChainUnequipGuards",
+        'char:FindFirstChild("BTWeight") ~= nil' in qs_bt_fn
+        and 'LocalPlayer:GetAttribute("SPTS_BT_Weight")' in qs_bt_fn
+        and 'char:GetAttribute("SPTS_BT_Weight")' in qs_bt_fn
+        and "data.EquippedBTWeight" in qs_bt_fn
+        and qs_main_fn.index('State.fireRemote({ "BTWeight_Request", 0 }, { priority = true })') < qs_main_fn.index("hum:UnequipTools()")
+        and qs_spec_fn.index('State.fireRemote({ "BTWeight_Request", 0 }, { priority = true })') < qs_spec_fn.index("hum:UnequipTools()")
+        and "unequipChainIfNeeded" in gear_npc_fn
+        and '{ "BTWeight_Request", 0 }' in gear_npc_fn
+        and gear_npc_fn.index("BTWeight_Request") < gear_npc_fn.index("State.isRollingPack = true")
+        and "evadeState.ensureChainUnequippedEmergency" in sv_src
+        and 'ctx.gear.applyBodyChainNow(0, "emergency")' in sv_src
+        and "evadeState.ensureChainUnequippedEmergency()" in surv_pred_fn
+        and "evadeState.ensureChainUnequippedEmergency()" in surv_prox_fn
+        and "evadeState.ensureChainUnequippedEmergency()" in surv_kl_fn
+        and surv_step_fn.count("evadeState.ensureChainUnequippedEmergency()") >= 6,
+        "quest_service, gear_service, and survival_service Body Chain unequip guards verified",
+    )
+
+    ts_top = sum(1 for ln in ts_src.splitlines() if ln.startswith("local "))
+    gl_top = sum(1 for ln in gl_src.splitlines() if ln.startswith("local "))
+    sv_top = sum(1 for ln in sv_src.splitlines() if ln.startswith("local "))
+    check(
+        "v11.P4.LocalBudgetsPreserved",
+        ts_top <= 55 and gl_top <= 45 and sv_top <= 62,
+        f"train_service={ts_top} (<=55), train_gear_lock={gl_top} (<=45), survival_service={sv_top} (<=62)",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v10.0.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -17985,6 +18112,7 @@ def main() -> int:
     test_v11_phase1_core_data_and_intel()
     test_v11_phase2_movement_and_init()
     test_v11_phase3_immortal_survival_and_reconnect()
+    test_v11_phase4_body_chain_and_training()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

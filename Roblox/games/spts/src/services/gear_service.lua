@@ -580,6 +580,31 @@ function GearService.rollPack(packId, count, opts)
             if not State.acquireActionLock("gear_roll_npc", 4.0) then
                 return beforeShards, true
             end
+            local char = State.getCharacter()
+            local lpAttr = LocalPlayer and tonumber(LocalPlayer:GetAttribute("SPTS_BT_Weight")) or 0
+            local charAttr = char and tonumber(char:GetAttribute("SPTS_BT_Weight")) or 0
+            local data = State.getClientData()
+            local eqBt = type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
+            local hasChain = (char and char:FindFirstChild("BTWeight") ~= nil) or lpAttr > 0 or charAttr > 0 or eqBt > 0
+            if hasChain then
+                local okTs, ts = pcall(require, "services/train_service")
+                if okTs and type(ts) == "table" and type(ts.applyBodyChainNow) == "function" then
+                    local okUn, res = pcall(ts.applyBodyChainNow, 0, "emergency")
+                    if not (okUn and res == true) then
+                        if type(ts.unequipChainIfNeeded) == "function" then
+                            pcall(ts.unequipChainIfNeeded)
+                        end
+                        State.fireRemote({ "BTWeight_Request", 0 }, { priority = true })
+                    end
+                else
+                    State.fireRemote({ "BTWeight_Request", 0 }, { priority = true })
+                    local hum = State.getHumanoid()
+                    if hum then
+                        pcall(hum.UnequipTools, hum)
+                    end
+                end
+                task.wait(0.12)
+            end
             State.isRollingPack = true
             local after = beforeShards
             local ok, err = pcall(function()
