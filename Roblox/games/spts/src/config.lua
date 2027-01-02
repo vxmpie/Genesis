@@ -116,6 +116,7 @@ local DEFAULTS = {
     surv_threat_alert_action = "Alert Only",
     surv_f2p_guard = true,
     surv_auto_guard_squad = false,
+    surv_auto_guard_public_m2 = false,
     surv_auto_power_sense = true,
     squad_prevent_ally_dmg = true,
     squad_hide_online = false,

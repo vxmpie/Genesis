@@ -82,6 +82,7 @@ local function buildStealthBootSubTab(ctx, box)
         Theme.bindDependency(hub, ghostDep, { { travelModeDd or "surv_travel_mode", "Ghost-Step (Safe)" } })
     end
     Theme.addToggle(box, "surv_auto_guard_squad", "Auto-Guard Squadmate (Mission 2)", "Automatically guard a nearby squadmate to advance Guardian Mission 2")
+    Theme.addToggle(box, "surv_auto_guard_public_m2", "Auto-Guard Public Innocent/Hero (M2 Power Sense)", "Only targets safe non-Villain, non-Nemesis players within 56m outside SafeZone and auto-stops once Power Sense (300m) unlocks")
     Theme.addToggle(box, "surv_auto_power_sense", "Auto PowerSense Intel", "Automatically activate PowerSense once unlocked and feed intel into RadarService")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
 

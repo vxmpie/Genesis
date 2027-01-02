@@ -1287,6 +1287,43 @@ function Watcher.dumpNow()
             end
             return nil
         end)(),
+        heroGrind = (function()
+            local okRs, rs = pcall(require, "services/rep_service")
+            if okRs and type(rs) == "table" and type(rs.getHeroGrindStats) == "function" then
+                local okHg, hg = pcall(rs.getHeroGrindStats)
+                if okHg then
+                    return hg
+                end
+            end
+            return nil
+        end)(),
+        heroRepBreakdown = (function()
+            if type(State.getHeroRepBreakdown) == "function" then
+                local okHb, hb = pcall(State.getHeroRepBreakdown)
+                if okHb then
+                    return hb
+                end
+            end
+            return nil
+        end)(),
+        partialMulti = (function()
+            if type(State.getMultiplierBreakdown) == "function" then
+                local activeStat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+                local okPm, bd = pcall(State.getMultiplierBreakdown, activeStat)
+                if okPm and type(bd) == "table" then
+                    return {
+                        stat = activeStat,
+                        base = tonumber(bd.base) or 1,
+                        nextMulti = tonumber(bd.nextMulti) or 0,
+                        paid = tonumber(bd.paid) or 0,
+                        cost = tonumber(bd.fullPrice) or 0,
+                        paidPct = math.floor(((tonumber(bd.paidRatio) or 0) * 1000) + 0.5) / 10,
+                        effectiveMulti = tonumber(bd.effectiveMulti) or (tonumber(bd.base) or 1),
+                    }
+                end
+            end
+            return nil
+        end)(),
         efficiency = computeEfficiencyTelemetry(),
         empiricalCadence = (type(Registry.getEmpiricalCadenceSnapshot) == "function") and Registry.getEmpiricalCadenceSnapshot() or nil,
         brainDecision = (function()

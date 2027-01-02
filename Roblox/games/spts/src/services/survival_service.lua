@@ -1836,7 +1836,9 @@ function SurvivalService.bind(newCtx)
         gap.powerSenseUnlocked = psUnlocked
         gap.targetName = gInfo and gInfo.guardingName or nil
 
-        if Config.get("surv_auto_guard_squad") ~= true then
+        local allowSquad = Config.get("surv_auto_guard_squad") == true
+        local allowPublicM2 = Config.get("surv_auto_guard_public_m2") == true
+        if (not allowSquad) and (not allowPublicM2) then
             gap.active = false
             gap.status = psUnlocked and "M2 Done" or "Disabled"
             return false
@@ -1878,39 +1880,62 @@ function SurvivalService.bind(newCtx)
             return false
         end
         local safePart = Registry.getSafeZonePart()
+        local myPP = tonumber(State.getStat("PP")) or 0
         local bestCandidate = nil
+        local bestPriority = 99
         local bestDist = 56
+        local bestIsSquad = false
         for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer and KillLogService.isSameSquadMember(plr) then
-                local char = plr.Character
-                local hum = char and char:FindFirstChildOfClass("Humanoid")
-                local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                if hum and hum.Health > 0 and hrp then
-                    local inSafe = (char:FindFirstChild("SafeZoneShield") ~= nil)
-                        or (safePart ~= nil and Movement.isInsideBox(hrp.Position, safePart, 1.5))
-                    local isVillainSquad = (State.getPlayerReputation(plr) < 0)
-                    local alreadyGuarded = (type(State.getPlayerGuardian) == "function" and State.getPlayerGuardian(plr) ~= nil)
-                        or (plr:GetAttribute("GuardedBy") ~= nil and tostring(plr:GetAttribute("GuardedBy")) ~= "")
-                        or (char:FindFirstChild("GuardianShield") ~= nil)
-                    local dist = (hrp.Position - myHrp.Position).Magnitude
-                    if (not inSafe) and (not isVillainSquad) and (not alreadyGuarded) and dist <= bestDist then
-                        bestDist = dist
-                        bestCandidate = plr
+            if plr ~= LocalPlayer then
+                local isSquad = KillLogService.isSameSquadMember(plr)
+                local isFriend = (not isSquad) and State.isFriendCached(plr, false)
+                local rep = tonumber(State.getPlayerReputation(plr)) or 0
+                local candidatePriority = nil
+                if isSquad then
+                    candidatePriority = 1
+                elseif isFriend then
+                    candidatePriority = 2
+                elseif allowPublicM2 and rep >= 0 then
+                    candidatePriority = 3
+                end
+                if candidatePriority ~= nil then
+                    local char = plr.Character
+                    local hum = char and char:FindFirstChildOfClass("Humanoid")
+                    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                    if hum and hum.Health > 0 and hrp then
+                        local inSafe = (char:FindFirstChild("SafeZoneShield") ~= nil)
+                            or (safePart ~= nil and Movement.isInsideBox(hrp.Position, safePart, 1.5))
+                        local isVillain = (rep < 0)
+                        local isNemesis = (type(KillLogService.isNemesis) == "function") and KillLogService.isNemesis(plr)
+                        local isApexThreat = (type(evadeState.isDeadlyApexChaser) == "function") and select(1, evadeState.isDeadlyApexChaser(plr, myPP, safePart)) == true
+                        local alreadyGuarded = (type(State.getPlayerGuardian) == "function" and State.getPlayerGuardian(plr) ~= nil)
+                            or (plr:GetAttribute("GuardedBy") ~= nil and tostring(plr:GetAttribute("GuardedBy")) ~= "")
+                            or (char:FindFirstChild("GuardianShield") ~= nil)
+                        local dist = (hrp.Position - myHrp.Position).Magnitude
+                        if (not inSafe) and (not isVillain) and (not isNemesis) and (not isApexThreat) and (not alreadyGuarded) and dist <= 56 then
+                            if candidatePriority < bestPriority or (candidatePriority == bestPriority and dist < bestDist) then
+                                bestPriority = candidatePriority
+                                bestDist = dist
+                                bestCandidate = plr
+                                bestIsSquad = isSquad
+                            end
+                        end
                     end
                 end
             end
         end
         if bestCandidate then
             tsState.lastGuardSquadFireAt = now
+            local statusLabel = "Auto-guarding " .. bestCandidate.Name .. (bestIsSquad and " (Squad)" or " (Public M2)")
             gap.active = true
             gap.targetName = bestCandidate.Name
-            gap.status = "Linking " .. bestCandidate.Name
+            gap.status = statusLabel
             State.fireRemote({ "Guardian_Request", bestCandidate })
-            Watcher.recordAction("GUARDIAN", "Auto-guarding squadmate " .. bestCandidate.Name)
+            Watcher.recordAction("GUARDIAN", statusLabel)
             return true
         end
         gap.active = false
-        gap.status = "No Squadmate in 56m"
+        gap.status = allowPublicM2 and "No Safe Target in 56m" or "No Squadmate in 56m"
         return false
     end
 

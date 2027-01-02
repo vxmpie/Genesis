@@ -16241,7 +16241,7 @@ def test_v10_0_phase_2b_contracts() -> None:
         and respawn_fn.index('{ "Skill_Invisible" }') < respawn_fn.index('Config.get("surv_return_spot")')
         and respawn_fn.index('{ "ConcealRevealAura" }') < respawn_fn.index('Config.get("surv_return_spot")')
         and "TrainService.getAliveInsuranceStatus().defcon == 1" in guard_fn
-        and "State.getPlayerReputation(plr) < 0" in guard_fn
+        and ("State.getPlayerReputation(plr) < 0" in guard_fn or ("State.getPlayerReputation(plr)" in guard_fn and "rep < 0" in guard_fn))
         and "State.getPlayerGuardian(plr) ~= nil" in guard_fn
         and 'isThreat = (not hasSafeShield) and (tier ~= "HARMLESS")' in prox_fn
         and "msZeroStreak" in conc_fn
@@ -17370,6 +17370,60 @@ def test_v10_2_master_hardening() -> None:
     )
 
 
+def test_v10_2_phase_9a_telemetry_and_guard() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    surv_src = (SPTS_SRC / "services" / "survival_service.lua").read_text(encoding="utf-8")
+    surv_tab_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+
+    check(
+        "v10.2.P9A.ConfigDefault",
+        "surv_auto_guard_public_m2 = false" in cfg_src,
+        "config.lua missing surv_auto_guard_public_m2 = false",
+    )
+
+    guard_block = surv_src.split("function tsState.stepAutoGuardSquad()", 1)[1].split("function tsState.stepPowerSense()", 1)[0]
+    check(
+        "v10.2.P9A.PublicM2GuardianFallback",
+        'Config.get("surv_auto_guard_public_m2")' in guard_block
+        and "KillLogService.isSameSquadMember(plr)" in guard_block
+        and "State.isFriendCached(plr, false)" in guard_block
+        and "KillLogService.isNemesis(plr)" in guard_block
+        and "evadeState.isDeadlyApexChaser" in guard_block
+        and "local isVillain = (rep < 0)" in guard_block
+        and "(not isVillain)" in guard_block
+        and "(not isNemesis)" in guard_block
+        and "(not isApexThreat)" in guard_block
+        and "(not inSafe)" in guard_block
+        and "allowPublicM2 and rep >= 0" in guard_block
+        and '" (Squad)"' in guard_block
+        and '" (Public M2)"' in guard_block
+        and 'State.fireRemote({ "Guardian_Request", bestCandidate })' in guard_block,
+        "survival_service.lua stepAutoGuardSquad missing public M2 fallback or safety exclusions",
+    )
+
+    check(
+        "v10.2.P9A.SurvivalTabToggle",
+        '"surv_auto_guard_public_m2"' in surv_tab_src
+        and "Auto-Guard Public Innocent/Hero (M2 Power Sense)" in surv_tab_src,
+        "tab_survival.lua missing surv_auto_guard_public_m2 toggle",
+    )
+
+    snap_block = watcher_src.split("pvpHunter = (function()", 1)[1].split("efficiency = computeEfficiencyTelemetry()", 1)[0]
+    check(
+        "v10.2.P9A.WatcherTelemetryExports",
+        "heroGrind = (function()" in snap_block
+        and "rs.getHeroGrindStats" in snap_block
+        and "heroRepBreakdown = (function()" in snap_block
+        and "State.getHeroRepBreakdown" in snap_block
+        and "partialMulti = (function()" in snap_block
+        and "State.getMultiplierBreakdown" in snap_block
+        and "paidPct" in snap_block
+        and "effectiveMulti" in snap_block,
+        "watcher.lua buildSnapshot missing heroGrind, heroRepBreakdown, or partialMulti exports",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v10.0.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -17529,6 +17583,7 @@ def main() -> int:
     test_v10_0_phase_5c_final_lock()
     test_v10_1_apex_hero_engine()
     test_v10_2_master_hardening()
+    test_v10_2_phase_9a_telemetry_and_guard()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
