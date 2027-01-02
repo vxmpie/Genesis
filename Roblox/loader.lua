@@ -34,6 +34,7 @@ local function shouldAllowTeleportAutoStart()
 end
 
 if _G.GenesisFromTeleport then
+    _G.GenesisWasTeleportBoot = true
     _G.GenesisFromTeleport = nil
     if not shouldAllowTeleportAutoStart() then
         return
@@ -64,11 +65,36 @@ local function ensureCacheDir()
     pcall(makefolder, "GenesisHub/cache")
 end
 
+local SHA_CACHE_PATH = "GenesisHub/cache/latest_sha.json"
+local SHA_CACHE_TTL = 180
+
 local function resolveLatestCommitSha()
     if type(_G.GenesisReloadCommit) == "string" and string.match(_G.GenesisReloadCommit, "^[0-9a-fA-F]+$") and #_G.GenesisReloadCommit >= 7 then
         local pinned = _G.GenesisReloadCommit
         _G.GenesisReloadCommit = nil
         return pinned
+    end
+    if type(isfile) == "function" and type(readfile) == "function" then
+        local okEx, exists = pcall(isfile, SHA_CACHE_PATH)
+        if okEx and exists == true then
+            local okRd, raw = pcall(readfile, SHA_CACHE_PATH)
+            if okRd and type(raw) == "string" and #raw > 0 then
+                local okDec, decoded = pcall(function()
+                    return HttpService:JSONDecode(raw)
+                end)
+                if okDec and type(decoded) == "table" then
+                    local cachedSha = type(decoded.sha) == "string" and decoded.sha or nil
+                    local savedAt = tonumber(decoded.savedAt) or 0
+                    if cachedSha
+                        and string.match(cachedSha, "^[0-9a-fA-F]+$")
+                        and #cachedSha >= 7
+                        and (os.time() - savedAt) < SHA_CACHE_TTL
+                    then
+                        return cachedSha
+                    end
+                end
+            end
+        end
     end
     local apiUrl = "https://api.github.com/repos/vxmpie/Genesis/commits/main?t=" .. tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
     local reqFn = (type(request) == "function" and request)
@@ -76,6 +102,7 @@ local function resolveLatestCommitSha()
         or (syn and type(syn.request) == "function" and syn.request)
         or (http and type(http.request) == "function" and http.request)
     local rawBody = nil
+    local reqStatus = 0
     if type(reqFn) == "function" then
         local okReq, res = pcall(reqFn, {
             Url = apiUrl,
@@ -85,11 +112,14 @@ local function resolveLatestCommitSha()
                 ["Accept"] = "application/vnd.github+json",
             },
         })
-        if okReq and type(res) == "table" and tonumber(res.StatusCode) == 200 and type(res.Body) == "string" then
-            rawBody = res.Body
+        if okReq and type(res) == "table" then
+            reqStatus = tonumber(res.StatusCode) or 0
+            if reqStatus == 200 and type(res.Body) == "string" then
+                rawBody = res.Body
+            end
         end
     end
-    if not rawBody then
+    if not rawBody and reqStatus ~= 403 then
         local okGet, body = pcall(function()
             return game:HttpGet(apiUrl)
         end)
@@ -103,6 +133,13 @@ local function resolveLatestCommitSha()
         end)
         local sha = (okDec and type(decoded) == "table" and type(decoded.sha) == "string") and decoded.sha or nil
         if sha and string.match(sha, "^[0-9a-fA-F]+$") and #sha >= 7 then
+            if type(writefile) == "function" then
+                ensureCacheDir()
+                pcall(writefile, SHA_CACHE_PATH, HttpService:JSONEncode({
+                    sha = sha,
+                    savedAt = os.time(),
+                }))
+            end
             return sha
         end
     end
@@ -192,29 +229,6 @@ if _G.GenesisLoaderToken ~= myToken then
     return
 end
 
--- ================= RECONNECT MODULE =================
-local UTILS_URL = latestSha
-    and ("https://raw.githubusercontent.com/vxmpie/Genesis/" .. latestSha .. "/Roblox/utils/reconnect.lua")
-    or "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/utils/reconnect.lua"
-task.spawn(function()
-    pcall(function()
-        local recCode = game:HttpGet(UTILS_URL .. "?t=" .. tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999)))
-        if _G.GenesisLoaderToken ~= myToken then
-            return
-        end
-        local recFn = loadstring(recCode)
-        if recFn then
-            local recMod = recFn()
-            if recMod and recMod.Start then
-                if type(_G.GenesisReconnectStop) == "function" then
-                    pcall(_G.GenesisReconnectStop)
-                end
-                recMod.Start()
-            end
-        end
-    end)
-end)
-
 -- ================= GAME DISPATCH =================
 local BASE = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/games/"
 local CDN_BASE = "https://cdn.jsdelivr.net/gh/vxmpie/Genesis@main/Roblox/games/"
@@ -233,6 +247,7 @@ local games = {
 local file = games[game.PlaceId] or games[game.GameId] or games[game.CreatorId] or "universal/main.lua"
 local slug = string.gsub(string.gsub(file, "%.lua$", ""), "/", "_")
 local cachePath = "GenesisHub/cache/" .. slug .. ".lua"
+_G.GenesisGameCachePath = cachePath
 
 local pinnedUrls = nil
 if latestSha then
@@ -262,6 +277,31 @@ end
 if type(_G.GenesisUnload) == "function" then
     pcall(_G.GenesisUnload)
 end
+
+-- ================= RECONNECT MODULE =================
+local sessionToken = tostring(myToken) .. "_" .. tostring(os.time())
+_G.GenesisReconnectSessionToken = sessionToken
+local UTILS_URL = latestSha
+    and ("https://raw.githubusercontent.com/vxmpie/Genesis/" .. latestSha .. "/Roblox/utils/reconnect.lua")
+    or "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/utils/reconnect.lua"
+task.spawn(function()
+    pcall(function()
+        local recCode = game:HttpGet(UTILS_URL .. "?t=" .. tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999)))
+        if _G.GenesisLoaderToken ~= myToken then
+            return
+        end
+        local recFn = loadstring(recCode)
+        if recFn then
+            local recMod = recFn()
+            if recMod and recMod.Start then
+                if type(_G.GenesisReconnectStop) == "function" then
+                    pcall(_G.GenesisReconnectStop)
+                end
+                recMod.Start(sessionToken)
+            end
+        end
+    end)
+end)
 
 local okExec, execErr = xpcall(fn, debug.traceback)
 if not okExec then

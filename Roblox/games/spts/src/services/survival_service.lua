@@ -37,7 +37,7 @@ local function buildHopOpts(baseOpts)
             out[k] = v
         end
     end
-    if Config.get("rep_enabled") == true then
+    if out.preferHighPop == nil and Config.get("rep_enabled") == true then
         out.preferHighPop = true
         out.fallbackMode = "High-Pop"
     end
@@ -154,13 +154,19 @@ function SurvivalService.getAliveInsuranceStatus()
     local enabled = (Config.get("surv_alive_insurance") ~= false)
     local prog = (type(State.getNextRankProgress) == "function") and State.getNextRankProgress() or nil
     local alivePct = (type(prog) == "table" and tonumber(prog.alivePct)) or 0
+    local aliveMin = tonumber(State.getStat("AliveTime")) or 0
+    local defconMin = tonumber(Config.get("surv_alive_defcon_min")) or 1440
     local waitingRank = (type(prog) == "table" and prog.waitingAliveOnly == true) and tostring(prog.nickname or "") or nil
-    local isDefcon1 = enabled and type(prog) == "table" and prog.waitingAliveOnly == true and alivePct >= 50
+    local isDefcon1 = enabled and (
+        (type(prog) == "table" and prog.waitingAliveOnly == true and alivePct >= 50)
+        or (aliveMin >= defconMin)
+    )
     return {
         enabled = enabled,
         defcon = isDefcon1 and 1 or 2,
         label = isDefcon1 and "PROTECT" or "NORMAL",
         alivePct = math.floor(alivePct * 10 + 0.5) / 10,
+        aliveMin = aliveMin,
         waitingRank = waitingRank,
     }
 end
@@ -212,7 +218,7 @@ function SurvivalService.getNemesisGuardStatus()
     }
 end
 
-evadeState.isDeadlyApexChaser = function(plr, myPP, safePart)
+evadeState.isDeadlyApexChaser = function(plr, myPP, safePart, allowInSafe)
     if (not plr) or plr == LocalPlayer or plr.Parent ~= Players then
         return false, nil
     end
@@ -225,24 +231,39 @@ evadeState.isDeadlyApexChaser = function(plr, myPP, safePart)
     if (not char) or (not hum) or (not hrp) or hum.Health <= 0 then
         return false, nil
     end
-    if char:FindFirstChild("SafeZoneShield") ~= nil or char:FindFirstChildOfClass("ForceField") ~= nil then
+    local inSafe = char:FindFirstChild("SafeZoneShield") ~= nil
+        or char:FindFirstChildOfClass("ForceField") ~= nil
+        or (safePart ~= nil and Movement.isInsideBox(hrp.Position, safePart, 1.5))
+    if inSafe and allowInSafe ~= true then
         return false, nil
     end
-    if safePart and Movement.isInsideBox(hrp.Position, safePart, 1.5) then
-        return false, nil
-    end
+    local intel = State.getPlayerPowerIntel(plr)
+    local myMaxHp = tonumber(State.getEffectiveMaxHp()) or 0
+    local myFS = (tonumber(State.getStat("FS")) or 0) * (tonumber(State.getDamageMultiplier()) or 1)
     local rawInvis = plr:GetAttribute("SPTS_Invisible")
-    local enemyInvisPP = (type(rawInvis) == "number" and rawInvis > 0) and rawInvis or 0
+    local enemyInvisPP = (type(intel) == "table" and tonumber(intel.invisPP))
+        or ((type(rawInvis) == "number" and rawInvis > 0) and rawInvis or 0)
     local enemyCanMeltUs = (myPP > 0 and enemyInvisPP >= (myPP * 10))
-    local pRatio = State.getPlayerPowerRatio(plr)
+    local pRatio = (type(intel) == "table" and intel.powerRatio) or State.getPlayerPowerRatio(plr)
     local lbTag = State.getPlayerLeaderboardTag(plr)
-    local lbPlace = (type(lbTag) == "table" and tonumber(lbTag.place)) or 9999
+    local lbPlace = (type(intel) == "table" and tonumber(intel.lbPlace))
+        or (type(lbTag) == "table" and tonumber(lbTag.place))
+        or 9999
+    local isPowerBoard = (type(intel) == "table" and intel.lbPlace ~= nil) and (intel.isPowerBoard ~= false)
+        or (type(lbTag) == "table" and lbTag.isPowerBoard ~= false)
     local theirMaxHp = State.getPlayerRealMaxHp(hum)
-    local isDeadly = KillLogService.isNemesis(plr)
+    local observedDmg = (type(intel) == "table" and tonumber(intel.observedDmg)) or 0
+    local isDeadly = (select(1, KillLogService.isNemesis(plr)) == true)
+        or KillLogService.isBlackListed(plr)
+        or KillLogService.isEnemySquadMember(plr)
+        or (myMaxHp > 0 and observedDmg >= myMaxHp * 0.15)
+        or (type(intel) == "table" and intel.isGlassCannon == true)
+        or (myMaxHp > 0 and theirMaxHp >= myMaxHp * 0.50)
+        or (myFS > 0 and theirMaxHp >= myFS * 0.80)
         or enemyCanMeltUs == true
-        or (pRatio ~= nil and pRatio >= 0.6)
+        or (pRatio ~= nil and pRatio >= 0.60)
         or (myPP > 0 and enemyInvisPP >= myPP)
-        or (lbPlace <= 100 and theirMaxHp <= 0)
+        or (lbPlace <= 100 and isPowerBoard)
     return isDeadly, hrp
 end
 
@@ -250,34 +271,39 @@ function SurvivalService.hasDeadlyApexInServer()
     local now = os.clock()
     local cache = tsState and tsState.deadlyApexCache or nil
     if type(cache) == "table" and (now - (cache.at or 0)) < 1.5 then
-        return cache.found == true, cache.name
+        return (cache.found == true or cache.hasDeadlyApexAnywhere == true), cache.name
     end
     local myPP = tonumber(State.getStat("PP")) or 0
     local safePart = Registry.getSafeZonePart()
     local found = false
+    local hasDeadlyApexAnywhere = false
     local apexName = nil
     for _, plr in ipairs(Players:GetPlayers()) do
-        local isDeadly = evadeState.isDeadlyApexChaser(plr, myPP, safePart)
-        if isDeadly then
+        local isDeadlyExposed = evadeState.isDeadlyApexChaser(plr, myPP, safePart, false)
+        if isDeadlyExposed then
             found = true
+            hasDeadlyApexAnywhere = true
             apexName = plr.Name
             break
+        end
+        local isDeadlyAny = evadeState.isDeadlyApexChaser(plr, myPP, safePart, true)
+        if isDeadlyAny then
+            hasDeadlyApexAnywhere = true
+            apexName = apexName or plr.Name
         end
     end
     if tsState then
         tsState.deadlyApexCache = {
             at = now,
             found = found,
+            hasDeadlyApexAnywhere = hasDeadlyApexAnywhere,
             name = apexName,
         }
     end
-    return found, apexName
+    return (found or hasDeadlyApexAnywhere), apexName
 end
 
 function SurvivalService.stepRepPredatorShield()
-    if Config.get("rep_enabled") ~= true or Config.get("rep_predator_shield") == false then
-        return false
-    end
     if State.isDead == true or Movement.isInSafeZone() then
         return false
     end
@@ -287,6 +313,38 @@ function SurvivalService.stepRepPredatorShield()
     end
     local now = os.clock()
     local myPos = myHrp.Position
+    if myPos.Y > 1000 then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer
+                and (not State.isFriendCached(plr, false))
+                and (not KillLogService.isAllySquadMember(plr))
+            then
+                local pChar = plr.Character
+                local pHum = pChar and pChar:FindFirstChildOfClass("Humanoid")
+                local pHrp = pChar and pChar:FindFirstChild("HumanoidRootPart")
+                if pHum and pHum.Health > 0 and pHrp then
+                    local skyDist = (pHrp.Position - myPos).Magnitude
+                    if skyDist <= 450 then
+                        Movement.tpToSafeZone({ emergency = true })
+                        Watcher.recordAction(
+                            "PREDATOR_SHIELD",
+                            string.format("Sky Perch Intrusion: %s at %dm (Y=%.0f) -> SafeZone + Hop", plr.Name, math.floor(skyDist), myPos.Y)
+                        )
+                        State.setDoing("Sky Perch Intrusion: " .. plr.Name, "Evade")
+                        ctx.hop.triggerServerHop("Sky Perch Intrusion (" .. plr.Name .. ")", buildHopOpts({
+                            emergency = true,
+                            safeZoneStage = true,
+                            fallbackMode = "Any Low-Pop",
+                        }))
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    if Config.get("rep_enabled") ~= true or Config.get("rep_predator_shield") == false then
+        return false
+    end
     local myPP = tonumber(State.getStat("PP")) or 0
     local safePart = Registry.getSafeZonePart()
     tsState.predatorChaserTrack = tsState.predatorChaserTrack or {}
@@ -296,7 +354,7 @@ function SurvivalService.stepRepPredatorShield()
         if plr ~= LocalPlayer then
             local uid = plr.UserId
             seenUids[uid] = true
-            local isDeadly, hrp = evadeState.isDeadlyApexChaser(plr, myPP, safePart)
+            local isDeadly, hrp = evadeState.isDeadlyApexChaser(plr, myPP, safePart, false)
             if isDeadly and hrp then
                 local dist = (hrp.Position - myPos).Magnitude
                 local prev = chaserTrack[uid]
@@ -308,12 +366,13 @@ function SurvivalService.stepRepPredatorShield()
                         closingSpeed = (prevDist - dist) / dt
                     end
                 end
+                local firstSeenClose = (prev == nil and dist <= 500)
                 chaserTrack[uid] = {
                     pos = hrp.Position,
                     myPos = myPos,
                     at = now,
                 }
-                if dist <= 450 or (dist <= 700 and closingSpeed >= 60) then
+                if dist <= 450 or firstSeenClose or (dist <= 700 and closingSpeed >= 60) then
                     Movement.tpToSafeZone({ emergency = true })
                     Watcher.recordAction(
                         "PREDATOR_SHIELD",
@@ -491,20 +550,31 @@ local function checkProximityThreat()
                                 local hopped = ctx.hop.triggerServerHop("Witness Hop (" .. plr.Name .. ")", buildHopOpts({
                                     isCrowdHop = false,
                                     fallbackMode = "Any Low-Pop",
+                                    emergency = ins.defcon == 1,
+                                    safeZoneStage = ins.defcon == 1,
                                 }))
                                 if hopped == true then
                                     proxDodgeUntil = 0
                                     proxWaitStartedAt = 0
                                 else
-                                    if not Movement.isAtSkyPerch(80) then
+                                    if ins.defcon == 1 then
+                                        if not Movement.isInSafeZone() then
+                                            Movement.tpToSafeZone({ emergency = true })
+                                        end
+                                    elseif not Movement.isAtSkyPerch(80) then
                                         Movement.tpToSkyPerch({ emergency = true })
                                     end
                                     proxDodgeUntil = os.clock() + 4.0
                                     if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                                 end
                             else
-                                Watcher.recordAction("PROX", string.format("[%s] %s%s within %dm -> Sky Perch (In-Bounds)", prof.tag, tierTag, plr.Name, dist))
-                                Movement.tpToSkyPerch({ emergency = true })
+                                if ins.defcon == 1 then
+                                    Watcher.recordAction("PROX", string.format("[%s] %s%s within %dm -> SafeZone (DEFCON 1)", prof.tag, tierTag, plr.Name, dist))
+                                    Movement.tpToSafeZone({ emergency = true })
+                                else
+                                    Watcher.recordAction("PROX", string.format("[%s] %s%s within %dm -> Sky Perch (In-Bounds)", prof.tag, tierTag, plr.Name, dist))
+                                    Movement.tpToSkyPerch({ emergency = true })
+                                end
                                 proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                                 if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                             end
@@ -914,6 +984,13 @@ local function isStaffCached(plr)
     if plr:GetAttribute("IsModerator") == true then
         return true, "IsModerator"
     end
+    if plr:GetAttribute("IsAdmin") == true
+        or plr:GetAttribute("Admin") == true
+        or plr:GetAttribute("Staff") == true
+        or plr:GetAttribute("Developer") == true
+    then
+        return true, "StaffAttribute"
+    end
     local char = plr.Character
     if char and char:FindFirstChild("CST_Admin_FF") ~= nil then
         return true, "CST_Admin_FF"
@@ -932,7 +1009,7 @@ local function isStaffCached(plr)
             local okRank, rank = pcall(function()
                 return plr:GetRankInGroup(game.CreatorId)
             end)
-            local isStaff = (okRank and type(rank) == "number" and rank >= 150) == true
+            local isStaff = (okRank and type(rank) == "number" and rank >= 100) == true
             local okRole = false
             if not isStaff then
                 local role = nil
@@ -952,6 +1029,11 @@ local function isStaffCached(plr)
                         tester = true,
                         headmod = true,
                         headadmin = true,
+                        helper = true,
+                        trial = true,
+                        founder = true,
+                        manager = true,
+                        gm = true,
                     }
                     local rLow = string.lower(role)
                     for token in string.gmatch(rLow, "[%a]+") do
@@ -990,7 +1072,13 @@ local function checkAdminGuard()
             end
             local action = tostring(Config.get("surv_admin_action") or "Pause & Alert")
             if action == "Server Hop" then
-                ctx.hop.triggerServerHop("Admin/Mod detected: " .. plr.Name, buildHopOpts({ isCrowdHop = false }))
+                ctx.hop.triggerServerHop("Admin/Mod detected: " .. plr.Name, buildHopOpts({
+                    isCrowdHop = false,
+                    emergency = true,
+                    preferHighPop = false,
+                    forceBypassKeyLock = true,
+                    safeZoneStage = true,
+                }))
             else
                 Config.set("pause_all", true)
                 State.setPaused(true)
@@ -1040,53 +1128,138 @@ local function stepCrowdAutoHop()
 end
 
 local function ensureRejoinBlocker()
-    if rejoinBlockerInstalled then
-        return
-    end
-    rejoinBlockerInstalled = true
     _G.GenesisSptsRejoinGuard = {
         shouldBlock = function()
             return State.running and (Config.get("surv_block_game_rejoin") == true or State.isDeltaKeyLocked() == true)
         end,
         onBlocked = function()
             local now = os.clock()
-            if (now - tsState.lastRejoinBlockLogAt) >= 600 then
-                local sup = tsState.rejoinBlockSuppressedCount or 0
-                tsState.lastRejoinBlockLogAt = now
-                tsState.rejoinBlockSuppressedCount = 0
+            if (now - (tsState and tsState.lastRejoinBlockLogAt or 0)) >= 600 then
+                local sup = tsState and tsState.rejoinBlockSuppressedCount or 0
+                if tsState then
+                    tsState.lastRejoinBlockLogAt = now
+                    tsState.rejoinBlockSuppressedCount = 0
+                end
                 local suffix = sup > 0 and string.format(" (x%d suppressed)", sup) or ""
                 Watcher.recordAction("AFK", "Blocked SPTS 15m Rejoin_Request" .. suffix)
-            else
+            elseif tsState then
                 tsState.rejoinBlockSuppressedCount = (tsState.rejoinBlockSuppressedCount or 0) + 1
             end
         end,
     }
-    if _G.GenesisSptsRejoinHookInstalled then
+    if _G.GenesisSptsRejoinHookInstalled == true then
         State.rejoinHookActive = true
+        rejoinBlockerInstalled = true
         return
     end
-    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" or type(checkcaller) ~= "function" then
+    if rejoinBlockerInstalled and State.rejoinHookActive == true then
+        return
+    end
+    local now = os.clock()
+    if tsState and (tsState.lastRejoinHookAttemptAt or 0) > 0 and (now - tsState.lastRejoinHookAttemptAt) < 30.0 then
+        return
+    end
+    if tsState then
+        tsState.lastRejoinHookAttemptAt = now
+    end
+    if type(getnamecallmethod) ~= "function" or type(checkcaller) ~= "function" then
         State.rejoinHookActive = false
+        Watcher.recordAction("AFK", "Rejoin blocker unavailable (missing getnamecallmethod/checkcaller)")
         return
     end
-    local okHook = pcall(function()
-        local oldNamecall
-        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-            local guard = _G.GenesisSptsRejoinGuard
-            if not checkcaller() and getnamecallmethod() == "FireServer" and type(guard) == "table" and type(guard.shouldBlock) == "function" and guard.shouldBlock() then
-                local arg1 = ...
-                if type(arg1) == "table" and arg1[1] == "Rejoin_Request" then
-                    if type(guard.onBlocked) == "function" then
-                        guard.onBlocked()
+    local wrapClosure = type(newcclosure) == "function" and newcclosure or function(f)
+        return f
+    end
+    local okHook = false
+    local lastErr = nil
+    if type(hookmetamethod) == "function" then
+        local okH, errH = pcall(function()
+            local oldNamecall
+            oldNamecall = hookmetamethod(game, "__namecall", wrapClosure(function(self, ...)
+                local guard = _G.GenesisSptsRejoinGuard
+                if not checkcaller() and getnamecallmethod() == "FireServer" and type(guard) == "table" and type(guard.shouldBlock) == "function" and guard.shouldBlock() then
+                    local arg1 = ...
+                    if type(arg1) == "table" and arg1[1] == "Rejoin_Request" then
+                        if type(guard.onBlocked) == "function" then
+                            guard.onBlocked()
+                        end
+                        return nil
                     end
-                    return nil
                 end
-            end
-            return oldNamecall(self, ...)
+                return oldNamecall(self, ...)
+            end))
         end)
-    end)
-    _G.GenesisSptsRejoinHookInstalled = okHook == true
-    State.rejoinHookActive = okHook == true
+        okHook = (okH == true)
+        lastErr = errH
+    end
+    if (not okHook) and type(getrawmetatable) == "function" and type(setreadonly) == "function" then
+        local okMt, errMt = pcall(function()
+            local mt = getrawmetatable(game)
+            if type(mt) ~= "table" or type(mt.__namecall) ~= "function" then
+                error("metatable __namecall unavailable")
+            end
+            local oldNamecall = mt.__namecall
+            setreadonly(mt, false)
+            mt.__namecall = wrapClosure(function(self, ...)
+                local guard = _G.GenesisSptsRejoinGuard
+                if not checkcaller() and getnamecallmethod() == "FireServer" and type(guard) == "table" and type(guard.shouldBlock) == "function" and guard.shouldBlock() then
+                    local arg1 = ...
+                    if type(arg1) == "table" and arg1[1] == "Rejoin_Request" then
+                        if type(guard.onBlocked) == "function" then
+                            guard.onBlocked()
+                        end
+                        return nil
+                    end
+                end
+                return oldNamecall(self, ...)
+            end)
+            setreadonly(mt, true)
+        end)
+        okHook = (okMt == true)
+        if not okHook then
+            lastErr = errMt or lastErr
+        end
+    end
+    if okHook then
+        _G.GenesisSptsRejoinHookInstalled = true
+        State.rejoinHookActive = true
+        rejoinBlockerInstalled = true
+    else
+        State.rejoinHookActive = false
+        rejoinBlockerInstalled = false
+        Watcher.recordAction("AFK", "Rejoin blocker hook failed (30s retry): " .. tostring(lastErr or "unsupported"))
+    end
+end
+
+function SurvivalService.init()
+    ensureRejoinBlocker()
+    if tsState then
+        tsState.survivalInitialized = true
+        if not tsState.invisBroadcastConn then
+            local okConn, conn = pcall(function()
+                return Players.PlayerAdded:Connect(function(newPlr)
+                    if not newPlr or newPlr == LocalPlayer then
+                        return
+                    end
+                    task.delay(3.0, function()
+                        if not State.running or not newPlr or newPlr.Parent ~= Players then
+                            return
+                        end
+                        if State.isLocalInvisible() then
+                            local myChar = State.getCharacter()
+                            local head = myChar and myChar:FindFirstChild("Head")
+                            if head and head:IsA("BasePart") and head.Transparency == 0 then
+                                State.fireRemote({ "CheckInvisible", newPlr })
+                            end
+                        end
+                    end)
+                end)
+            end)
+            if okConn and conn then
+                tsState.invisBroadcastConn = conn
+            end
+        end
+    end
 end
 
 local function stepSptsTimerReset()
@@ -1257,6 +1430,9 @@ end
 
 function SurvivalService.stepSurvival()
     _G.GenesisAutoRejoinEnabled = Config.get("surv_auto_rejoin") ~= false
+    if tsState and tsState.survivalInitialized ~= true then
+        SurvivalService.init()
+    end
     ensureRejoinBlocker()
     stepSptsTimerReset()
     ctx.gear.verifyPendingLegWeight()
@@ -1419,15 +1595,19 @@ function SurvivalService.stepSurvival()
         local hopReason = tostring(State.uiDodgeHopReason or "UI Dodge Hop")
         State.uiDodgeHopRequested = false
         State.uiDodgeHopReason = nil
-        State.isUltraInstinctDodging = false
-        if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch({ emergency = true })
+        if not Movement.isInSafeZone() then
+            Movement.tpToSafeZone({ emergency = true })
         end
         local hopped = ctx.hop.triggerServerHop(hopReason, buildHopOpts({
             isCrowdHop = false,
             fallbackMode = "Any Low-Pop",
+            emergency = true,
+            safeZoneStage = true,
         }))
-        if hopped ~= true then
+        if hopped == true then
+            State.isUltraInstinctDodging = false
+        else
+            State.isUltraInstinctDodging = false
             if State.isDeltaKeyLocked() then
                 proxDodgeUntil = os.clock() + 15.0
             else
@@ -1442,8 +1622,13 @@ function SurvivalService.stepSurvival()
     if proxDodgeUntil > 0 then
         local nowProx = os.clock()
         local isFarmHold = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
+        local defconHold = SurvivalService.getAliveInsuranceStatus().defcon == 1
         if nowProx < proxDodgeUntil then
-            if not Movement.isAtSkyPerch(80) then
+            if defconHold then
+                if not Movement.isInSafeZone() then
+                    Movement.tpToSafeZone({ emergency = true })
+                end
+            elseif not Movement.isAtSkyPerch(80) then
                 Movement.tpToSkyPerch({ emergency = true })
             end
             State.setDoing("Proximity Dodge Hold", "Evade")
@@ -1468,21 +1653,32 @@ function SurvivalService.stepSurvival()
                     if State.isDeltaKeyLocked() then
                         proxDodgeUntil = nowProx + 6.0
                         proxWaitStartedAt = nowProx
-                        if not Movement.isAtSkyPerch(80) then
+                        if defconHold then
+                            if not Movement.isInSafeZone() then
+                                Movement.tpToSafeZone({ emergency = true })
+                            end
+                        elseif not Movement.isAtSkyPerch(80) then
                             Movement.tpToSkyPerch({ emergency = true })
                         end
                         State.setDoing("Key-Lock Sky Hold (" .. camperName .. ")", "Evade")
                         return true
                     end
-                    proxLoopCount = 0
-                    proxDodgeUntil = 0
-                    proxWaitStartedAt = 0
-                    tsState.proxLastThreatPlr = nil
                     Watcher.recordAction("PROX", string.format("[CampHop] %s camped spot for %ds -> hopping Any Low-Pop", camperName, math.floor(waitedSec)))
-                    ctx.hop.triggerServerHop("Spot Camped (" .. camperName .. ")", buildHopOpts({
+                    local hopped = ctx.hop.triggerServerHop("Spot Camped (" .. camperName .. ")", buildHopOpts({
                         isCrowdHop = false,
                         fallbackMode = "Any Low-Pop",
+                        emergency = true,
+                        safeZoneStage = true,
                     }))
+                    if hopped == true then
+                        proxLoopCount = 0
+                        proxDodgeUntil = 0
+                        proxWaitStartedAt = 0
+                        tsState.proxLastThreatPlr = nil
+                    else
+                        proxDodgeUntil = nowProx + 4.0
+                        State.isProxDodgeActive = true
+                    end
                     return true
                 end
                 if proxWaitStartedAt <= 0 then
@@ -1537,7 +1733,11 @@ function SurvivalService.stepSurvival()
             evadeState.reason = "LowHP"
             evadeState.lowHpUntil = os.clock() + 12.0
             State.isEvading = true
-            if not Movement.isAtSkyPerch(80) then
+            if SurvivalService.getAliveInsuranceStatus().defcon == 1 then
+                if not Movement.isInSafeZone() then
+                    Movement.tpToSafeZone({ emergency = true })
+                end
+            elseif not Movement.isAtSkyPerch(80) then
                 Movement.tpToSkyPerch({ emergency = true })
             end
             State.setDoing("Evading Low HP (" .. tostring(math.floor(hpPct)) .. "%)", "Evade")
@@ -1549,15 +1749,25 @@ function SurvivalService.stepSurvival()
                 evadeState.lowHpUntil = 0
                 State.isEvading = false
                 Watcher.recordAction("EVADE", "LowHP handoff to Safe Train")
-            elseif hpPct >= 90 or os.clock() >= (evadeState.lowHpUntil or 0) then
+            elseif hpPct >= 90 or (os.clock() >= (evadeState.lowHpUntil or 0) and hpPct >= 75) then
+                local anchor = State.lastFarmAnchor
+                local threatAtAnchor = anchor and anchor.cframe and select(1, KillLogService.hasNearbyThreatPlayer(anchor.cframe.Position, 160)) or false
+                if threatAtAnchor then
+                    evadeState.lowHpUntil = os.clock() + 4.0
+                    State.setDoing("LowHP Hold (Threat at spot)", "Evade")
+                    return true
+                end
                 evadeState.reason = nil
                 evadeState.lowHpUntil = 0
                 State.isEvading = false
-                if State.lastFarmAnchor and State.lastFarmAnchor.cframe then
-                    Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true, allowNativeSkillTp = true })
+                if anchor and anchor.cframe then
+                    Movement.tpTo(anchor.cframe, { skyPlatform = true, allowNativeSkillTp = true })
                 end
                 Watcher.recordAction("EVADE", "HP recovered, resuming farm")
             else
+                if os.clock() >= (evadeState.lowHpUntil or 0) and hpPct < 75 then
+                    evadeState.lowHpUntil = os.clock() + 4.0
+                end
                 State.setDoing("Recovering HP (" .. tostring(math.floor(hpPct)) .. "%)", "Evade")
                 return true
             end
@@ -1588,6 +1798,8 @@ function SurvivalService.stepSurvival()
     end
 
     enforceBloxyStealthGuard()
+    tsState.stepStrangerGuardianDismiss()
+    tsState.stepRepRankConceal()
     tsState.stepAutoGuardSquad()
     tsState.stepPowerSense()
     ctx.gear.stepAutoMaxSkillLevel()
@@ -1781,10 +1993,15 @@ function SurvivalService.bind(newCtx)
             return true
         else
             Watcher.recordAction("NEMESIS", string.format("APEX Nemesis %s (%s, %dm lost) -> 0ms Server Hop", tostring(badRow.name), tostring(riskTag), math.floor(tonumber(badRow.aliveLostMin) or 0)))
-            local hopped = ctx.hop.triggerServerHop("Nemesis APEX (" .. tostring(badRow.name) .. ")", buildHopOpts({ isCrowdHop = false, fallbackMode = "Any Low-Pop" }))
+            local hopped = ctx.hop.triggerServerHop("Nemesis APEX (" .. tostring(badRow.name) .. ")", buildHopOpts({
+                isCrowdHop = false,
+                fallbackMode = "Any Low-Pop",
+                emergency = true,
+                safeZoneStage = true,
+            }))
             if hopped ~= true then
-                if not Movement.isAtSkyPerch(80) then
-                    Movement.tpToSkyPerch({ emergency = true })
+                if not Movement.isInSafeZone() then
+                    Movement.tpToSafeZone({ emergency = true })
                 end
                 SurvivalService.setProxDodgeHold(6.0)
             end
@@ -1815,6 +2032,66 @@ function SurvivalService.bind(newCtx)
         end
     end
 
+    function tsState.stepStrangerGuardianDismiss()
+        if Config.get("surv_auto_dismiss_stranger_guardian") ~= true then
+            return false
+        end
+        local now = os.clock()
+        if (now - (tsState.lastStrangerDismissAt or 0)) < 10.0 then
+            return false
+        end
+        local gInfo = State.getGuardianInfo()
+        local list = type(gInfo) == "table" and gInfo.guardedByList or nil
+        if type(list) ~= "table" or #list == 0 then
+            return false
+        end
+        for _, rawName in ipairs(list) do
+            local name = tostring(rawName or "")
+            if #name > 0 and (not LocalPlayer or name ~= LocalPlayer.Name) then
+                local guardPlr = Players:FindFirstChild(name)
+                local isTrusted = guardPlr ~= nil and (State.isFriendCached(guardPlr, false) or KillLogService.isAllySquadMember(guardPlr))
+                if not isTrusted then
+                    tsState.lastStrangerDismissAt = now
+                    State.fireRemote({ "Guardian_Request", { "Dismiss", name } })
+                    Watcher.recordAction("GUARDIAN", "Auto-dismissed stranger guardian: " .. name)
+                    return true
+                end
+            end
+        end
+        return false
+    end
+
+    function tsState.stepRepRankConceal()
+        if not State.isSaveLoaded() then
+            return false
+        end
+        local wantConceal = (Config.get("rep_enabled") == true)
+            and (Config.get("rep_side") == "Hero Farm")
+            and (Config.get("rep_conceal_rank_tag") ~= false)
+        if not wantConceal then
+            tsState.lastRepRankConceal = false
+            return false
+        end
+        local data = State.getClientData()
+        local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+        if settings and settings.RepRank_Conceal == true then
+            tsState.lastRepRankConceal = true
+            return false
+        end
+        if settings and settings.RepRank_Conceal == false then
+            tsState.lastRepRankConceal = false
+        end
+        if tsState.lastRepRankConceal == true then
+            return false
+        end
+        if State.fireRemoteThrottled("setting_rep_rank_conceal", 5.0, { "Setting", "RepRank_Conceal", true }) then
+            tsState.lastRepRankConceal = true
+            Watcher.recordAction("SURV", "Enabled RepRank_Conceal for Hero Farm")
+            return true
+        end
+        return false
+    end
+
     function tsState.stepAutoGuardSquad()
         local gInfo = State.getGuardianInfo()
         local unlocked = gInfo ~= nil and (gInfo.unlocked == true or (tonumber(gInfo.mission1Pts) or 0) >= (tonumber(gInfo.mission1Goal) or 500))
@@ -1835,6 +2112,18 @@ function SurvivalService.bind(newCtx)
         gap.mission2Min = gInfo and (tonumber(gInfo.mission2Min) or 0) or 0
         gap.powerSenseUnlocked = psUnlocked
         gap.targetName = gInfo and gInfo.guardingName or nil
+
+        local inCombatOrDefcon = State.isCombatEngaged == true
+            or State.isCombatRetreating == true
+            or SurvivalService.getAliveInsuranceStatus().defcon == 1
+        if inCombatOrDefcon and gInfo and gInfo.guardingName ~= nil then
+            if State.fireRemoteThrottled("guardian_unlink", 5.0, { "Guardian_Request" }) then
+                Watcher.recordAction("GUARDIAN", "Unlinked active guard (Combat/DEFCON 1): " .. tostring(gInfo.guardingName))
+            end
+            gap.active = false
+            gap.status = "Unlinked (Combat/DEFCON 1)"
+            return false
+        end
 
         local allowSquad = Config.get("surv_auto_guard_squad") == true
         local allowPublicM2 = Config.get("surv_auto_guard_public_m2") == true
@@ -1890,12 +2179,15 @@ function SurvivalService.bind(newCtx)
                 local isSquad = KillLogService.isSameSquadMember(plr)
                 local isFriend = (not isSquad) and State.isFriendCached(plr, false)
                 local rep = tonumber(State.getPlayerReputation(plr)) or 0
+                local isHostilePublic = KillLogService.isBlackListed(plr)
+                    or KillLogService.isEnemySquadMember(plr)
+                    or KillLogService.isRevengeTarget(plr)
                 local candidatePriority = nil
                 if isSquad then
                     candidatePriority = 1
                 elseif isFriend then
                     candidatePriority = 2
-                elseif allowPublicM2 and rep >= 0 then
+                elseif allowPublicM2 and rep >= 0 and (not isHostilePublic) then
                     candidatePriority = 3
                 end
                 if candidatePriority ~= nil then
@@ -1904,6 +2196,7 @@ function SurvivalService.bind(newCtx)
                     local hrp = char and char:FindFirstChild("HumanoidRootPart")
                     if hum and hum.Health > 0 and hrp then
                         local inSafe = (char:FindFirstChild("SafeZoneShield") ~= nil)
+                            or (char:FindFirstChildOfClass("ForceField") ~= nil)
                             or (safePart ~= nil and Movement.isInsideBox(hrp.Position, safePart, 1.5))
                         local isVillain = (rep < 0)
                         local isNemesis = (type(KillLogService.isNemesis) == "function") and KillLogService.isNemesis(plr)
@@ -1958,6 +2251,9 @@ function SurvivalService.bind(newCtx)
         gap.powerSenseActive = psInfo ~= nil and psInfo.active == true
         gap.powerSenseTargets = psInfo and (tonumber(psInfo.count) or 0) or 0
 
+        if not State.isSaveLoaded() then
+            return false
+        end
         if Config.get("surv_auto_power_sense") ~= true then
             return false
         end
@@ -1977,11 +2273,15 @@ function SurvivalService.bind(newCtx)
         local lp = Players.LocalPlayer
         local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
         local psNames = pg and (pg:FindFirstChild("PowerSense_Names") or pg:FindFirstChild("PowerSense_Names", true))
+        local seenTargets = {}
         if psNames then
             for _, child in ipairs(psNames:GetChildren()) do
-                if child:IsA("BillboardGui") or child:IsA("GuiObject") then
+                local isVisible = (child:IsA("BillboardGui") and child.Enabled ~= false)
+                    or (child:IsA("GuiObject") and child.Visible ~= false)
+                if isVisible then
                     local targetPlr = Players:FindFirstChild(child.Name)
                     if targetPlr and targetPlr ~= LocalPlayer then
+                        seenTargets[targetPlr] = true
                         local rawAttr = tonumber(targetPlr:GetAttribute("PowerSenseAlpha") or child:GetAttribute("Alpha")) or 0.5
                         State.setPowerSenseTarget(targetPlr, {
                             alpha = math.clamp(rawAttr, 0.05, 1),
@@ -1993,8 +2293,15 @@ function SurvivalService.bind(newCtx)
                 end
             end
         end
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer and (not seenTargets[plr]) and State.getPowerSenseTarget(plr) ~= nil then
+                State.setPowerSenseTarget(plr, nil)
+            end
+        end
         return true
     end
+
+    SurvivalService.init()
 end
 
 function SurvivalService.destroy()
@@ -2004,7 +2311,17 @@ function SurvivalService.destroy()
         end)
         tsState.staffAddedConn = nil
     end
+    if tsState and tsState.invisBroadcastConn then
+        pcall(function()
+            tsState.invisBroadcastConn:Disconnect()
+        end)
+        tsState.invisBroadcastConn = nil
+    end
     if tsState then
+        tsState.survivalInitialized = false
+        tsState.lastRejoinHookAttemptAt = 0
+        tsState.lastStrangerDismissAt = 0
+        tsState.lastRepRankConceal = false
         tsState.staffRetryAt = {}
         tsState.rejoinBlockSuppressedCount = 0
         tsState.cachedAuraVisible = false

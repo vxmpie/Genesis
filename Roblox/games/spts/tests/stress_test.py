@@ -1694,7 +1694,7 @@ def test_crowd_and_prox_hop_contracts() -> None:
 
     prox_fn = train_src.split("local function checkProximityThreat()")[1].split("function TrainService.stepBootAndNotices()")[0]
     check(
-        "Proximity Threat: smart-only uses State.getPlayerRealMaxHp + getEffectiveMaxHp; Server Hop uses instant Any Low-Pop hop + Sky Perch fallback",
+        "Proximity Threat: smart-only uses State.getPlayerRealMaxHp + getEffectiveMaxHp; Server Hop uses instant Any Low-Pop hop + Sky Perch/DEFCON-1 SafeZone fallback",
         "State.getEffectiveMaxHp()" in prox_fn
         and "State.getPlayerRealMaxHp(char)" in prox_fn
         and "theirHum.MaxHealth" not in prox_fn
@@ -1703,7 +1703,7 @@ def test_crowd_and_prox_hop_contracts() -> None:
         and 'fallbackMode = "Any Low-Pop"' in prox_fn
         and "if hopped == true then" in prox_fn
         and "Movement.tpToSkyPerch({ emergency = true })" in prox_fn
-        and "Movement.tpToSafeZone(" not in prox_fn,
+        and "Movement.tpToSafeZone({ emergency = true })" in prox_fn,
     )
 
     check(
@@ -2241,7 +2241,7 @@ def test_pvp_survival_regressions() -> None:
         "PvP Survival: BT training does not blind hum.HealthChanged ambush reflex",
         "or State.isBtDamaging" not in health_src
         and "local minDrop = (State.isBtDamaging and (not hasDangerPlayer)) and 25 or 15" in health_src
-        and "if dropPct < minDrop then" in health_src,
+        and "if dropPct < minDrop and (not rollingBurst) then" in health_src,
     )
     check(
         "PvP Survival: UseSkill matches IsDescendantOf(myChar) and args[5] ground-AoE proximity",
@@ -4997,7 +4997,7 @@ def test_v7_0_2_anti_explosion_defense() -> None:
         "local function hasNearbyDamagingMob(" in dodge_src
         and "hasNearbyDamagingMob(myHrp.Position, hoverMobRad)" in health_fn
         and "local bestDist = 650" in health_fn
-        and "if nearestThreat or (dropPct >= 20 and not State.isBtDamaging) then" in health_fn,
+        and "if nearestThreat or (dropPct >= 20 and not State.isBtDamaging) or rollingBurst then" in health_fn,
     )
 
     check(
@@ -5049,7 +5049,7 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
         and "resolvePlayerFromObj(attackerObj)" in remote_fn
         and "resolvePlayerFromObj(casterObj)" in remote_fn
         and "elseif attackerPlr ~= LocalPlayer then" in remote_fn
-        and "if (not hasDangerNearby) and distToMe <= 12 and vel.Magnitude >= 8 then" in effects_fn
+        and "if (not hasDangerNearby) and (not enemyCloserThanMe) and distToMe <= 12 and vel.Magnitude >= 8 then" in effects_fn
         and "string.lower(name)" in blast_fn
         and '"explos"' in dodge_src
         and '"hammer"' in dodge_src
@@ -7307,7 +7307,7 @@ def test_v7_9_6_zero_safezone_traps_and_instant_hop() -> None:
     fling_fn = move_src.split("function Movement.recoverFromFling()", 1)[1].split("function Movement.isInsideBox(", 1)[0]
     panic_fn = train_src.split("function TrainService.panicSafeZone()", 1)[1].split("local function checkProximityThreat()", 1)[0]
     check(
-        "v7.9.6 Zero SafeZone Traps: zero tpToSafeZone() in dodge/combat/recoverFromFling; panicSafeZone + v10.2 SafeZone shields verified",
+        "v7.9.6 Zero SafeZone Traps: zero non-emergency tpToSafeZone() in dodge/combat/recoverFromFling; emergency SafeZone shields verified",
         "Movement.tpToSafeZone()" not in dodge_src
         and "Movement.tpToSafeZone()" not in combat_src
         and (
@@ -7316,7 +7316,7 @@ def test_v7_9_6_zero_safezone_traps_and_instant_hop() -> None:
         )
         and "Movement.tpToSafeZone()" not in fling_fn
         and "Movement.tpToSkyPerch({ emergency = true })" in fling_fn
-        and train_src.count("Movement.tpToSafeZone(") <= 4
+        and "Movement.tpToSafeZone()" not in train_src
         and "Movement.tpToSafeZone({ emergency = true })" in panic_fn,
     )
 
@@ -7794,7 +7794,7 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
         and "deepStep and deepStep.area and (not deepStep.isDeath)" in train_bt_fn
         and "retreatStep and retreatStep.area and (not retreatStep.isDeath)" in train_bt_fn
         and "game.CreatorType == Enum.CreatorType.User and uid == game.CreatorId" in staff_fn
-        and "rank >= 150" in staff_fn
+        and "rank >= 100" in staff_fn
         and "GetRoleInGroup" in staff_fn
         and 'string.gmatch(rLow, "[%a]+")' in staff_fn
         and "headadmin = true" in staff_fn
@@ -7802,7 +7802,7 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
         and "tsState.staffRetryAt[uid] = os.clock() + 30.0" in staff_fn
         and 'Config.get("surv_admin_guard") ~= true' in train_src.split("tsState.ensureStaffPrewarm = function()", 1)[1].split("function tsState.stepAutoGuardSquad()", 1)[0]
         and "Players.PlayerAdded:Connect" in train_src.split("tsState.ensureStaffPrewarm = function()", 1)[1].split("function tsState.stepAutoGuardSquad()", 1)[0]
-        and "State.rejoinHookActive = okHook == true" in rejoin_fn
+        and "State.rejoinHookActive = true" in rejoin_fn
         and "State.rejoinHookActive ~= true and VirtualInputManager" in reset_timer_fn
         and "(now - lastInputPingAt) >= 7.5" in input_ping_fn
         and 'Config.get("surv_strict_stealth") == true' in conc_fn
@@ -8705,7 +8705,7 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         "v8.1.0 Dodge Hop Guard: known attacker or nearby exposed player within 750 studs, CreateNPCDamage stamp, and post-death HealthChanged guard",
         "local isKnownAttacker = type(attackerName) == \"string\" and #attackerName > 0 and attackerName ~= \"Unknown\"" in dodge_src
         and "local hasPlayerThreat = isKnownAttacker or remoteBindState.hasNearbyDangerousPlayer(myHrp.Position, 750, true)" in dodge_src
-        and "local wantHop = hasPlayerThreat" in dodge_src
+        and "local wantHop = (hasPlayerThreat or reason == \"GuardianShatter\")" in dodge_src
         and "remoteBindState.lastNpcDamageAt = os.clock()" in dodge_src
         and "if not prevHp or newHp <= 0 or newHp >= prevHp or hum.MaxHealth <= 0 then" in dodge_src
         and "local likelyPlayerHit = nearClosePlayer" in dodge_src
@@ -14444,8 +14444,9 @@ def test_v9_2_phase3_contracts() -> None:
         and "local repActive = isRepOrCounterActive()" in sky_blink_block
         and "pcall(remoteBindState.repThreatEvadedHandler, attackerPlr, reason)" in sky_blink_block
         and "local suppressReturn = wantHop or repActive or repAborted" in sky_blink_block
-        and "local effReturnDelay = repAborted and 0.35 or returnDelay" in sky_blink_block
-        and "local effHardCap = repAborted and 0.80 or math.max(returnDelay + 1.5, 3.5)" in sky_blink_block
+        and "local shortHold = repAborted and (not wantHop) and (not attackerDeadly)" in sky_blink_block
+        and "local effReturnDelay = shortHold and 0.35 or returnDelay" in sky_blink_block
+        and "local effHardCap = shortHold and 0.80 or math.max(returnDelay + 1.5, 3.5)" in sky_blink_block
         and "savedReturnCFrame = suppressReturn and nil or myHrp.CFrame" in sky_blink_block
         and 'triggerPlayerSkyBlink(threatPart, "Unknown", reason, nil)' in try_dodge_block
         and "triggerPlayerSkyBlink(threatPart, attackerPlr.Name, reason, attackerPlr)" in try_dodge_block
@@ -16473,7 +16474,7 @@ def test_v10_0_phase_2d_wave2_hotfixes() -> None:
         and 'obj:FindFirstChild("Player")' in self_proj_fn
         and "not State.isFriendCached(plr, false)" in self_proj_fn
         and "not KillLogService.isAllySquadMember(plr)" in self_proj_fn
-        and "if pDist < distToMe or (pDist <= 14 and distToMe > 6) then" in self_proj_fn,
+        and "if pDist <= (distToMe + 2) or (pDist <= 14 and distToMe > 6) then" in self_proj_fn,
         "HIGH#4 unconditional owner/caster/creator/player and closer-enemy check verified",
     )
 
@@ -17688,6 +17689,138 @@ def test_v11_phase2_movement_and_init() -> None:
     )
 
 
+def test_v11_phase3_immortal_survival_and_reconnect() -> None:
+    surv_src = (SPTS_SRC / "services" / "survival_service.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    proj_src = (SPTS_SRC / "services" / "dodge_projectiles.lua").read_text(encoding="utf-8")
+    radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
+    kl_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
+    rec_src = (UTILS_DIR / "reconnect.lua").read_text(encoding="utf-8")
+    loader_src = (ROBLOX_DIR / "loader.lua").read_text(encoding="utf-8")
+
+    apex_block = surv_src.split("evadeState.isDeadlyApexChaser = function(", 1)[1].split("function SurvivalService.hasDeadlyApexInServer()", 1)[0]
+    has_apex_block = surv_src.split("function SurvivalService.hasDeadlyApexInServer()", 1)[1].split("function SurvivalService.stepRepPredatorShield()", 1)[0]
+    pred_block = surv_src.split("function SurvivalService.stepRepPredatorShield()", 1)[1].split("local function checkProximityThreat()", 1)[0]
+    defcon_block = surv_src.split("function SurvivalService.getAliveInsuranceStatus()", 1)[1].split("function SurvivalService.evaluateNemesisRisk(", 1)[0]
+    rejoin_block = surv_src.split("local function ensureRejoinBlocker()", 1)[1].split("local function stepSptsTimerReset()", 1)[0]
+    init_block = surv_src.split("function SurvivalService.init()", 1)[1].split("local function stepSptsTimerReset()", 1)[0]
+
+    check(
+        "v11.P3.DeadlyApexChaserAndSkyPerchIntrusion",
+        "State.getPlayerPowerIntel(plr)" in apex_block
+        and "theirMaxHp >= myMaxHp * 0.50" in apex_block
+        and "theirMaxHp >= myFS * 0.80" in apex_block
+        and "intel.isGlassCannon == true" in apex_block
+        and "observedDmg >= myMaxHp * 0.15" in apex_block
+        and "lbPlace <= 100 and isPowerBoard" in apex_block
+        and "lbPlace <= 100 and theirMaxHp <= 0" not in apex_block
+        and "hasDeadlyApexAnywhere" in has_apex_block
+        and "myPos.Y > 1000" in pred_block
+        and "skyDist <= 450" in pred_block
+        and "Sky Perch Intrusion" in pred_block
+        and "Movement.tpToSafeZone({ emergency = true })" in pred_block
+        and "prev == nil and dist <= 500" in pred_block,
+        "isDeadlyApexChaser theirMaxHp/Top-100/GlassCannon, hasDeadlyApexAnywhere, and Sky Perch Intrusion Guard verified",
+    )
+
+    check(
+        "v11.P3.Defcon1RejoinBlockerAndV1704Arsenal",
+        'Config.get("surv_alive_defcon_min")' in defcon_block
+        and "aliveMin >= defconMin" in defcon_block
+        and "newcclosure" in rejoin_block
+        and "getrawmetatable" in rejoin_block
+        and "setreadonly" in rejoin_block
+        and "ensureRejoinBlocker()" in init_block
+        and '{ "CheckInvisible", newPlr }' in init_block
+        and "head.Transparency == 0" in init_block
+        and 'Config.get("surv_auto_dismiss_stranger_guardian")' in surv_src
+        and '{ "Guardian_Request", { "Dismiss", name } }' in surv_src
+        and 'Config.get("rep_conceal_rank_tag")' in surv_src
+        and '{ "Setting", "RepRank_Conceal", true }' in surv_src
+        and "forceBypassKeyLock = true" in surv_src
+        and "preferHighPop = false" in surv_src
+        and "rank >= 100" in surv_src
+        and "State.isSaveLoaded()" in surv_src.split("function tsState.stepPowerSense()", 1)[1].split("function SurvivalService.destroy()", 1)[0]
+        and "State.setPowerSenseTarget(plr, nil)" in surv_src
+        and '{ "Guardian_Request" }' in surv_src,
+        "DEFCON 1, newcclosure/getrawmetatable rejoin blocker + init call, CheckInvisible Head9-10, Stranger Guardian Dismiss, RepRank_Conceal, AdminGuard, and PowerSense prune verified",
+    )
+
+    blink_block = dodge_src.split("local function triggerPlayerSkyBlink(", 1)[1].split("local function tryCounterOrDodgePlayer(", 1)[0]
+    resolve_block = dodge_src.split("local function resolveProjectileAttacker(", 1)[1].split("local function isBlastEffectName(", 1)[0]
+    try_block = dodge_src.split("local function tryCounterOrDodgePlayer(", 1)[1].split("local function handleSoulAttackBeam(", 1)[0]
+    check(
+        "v11.P3.DodgeSafeZoneEscapeRollingBurstAndProjectiles",
+        "Movement.tpToSafeZone({ emergency = true })" in blink_block
+        and "Movement.tpToSkyPerch(" not in blink_block
+        and "attackerDeadly" in blink_block
+        and "shortHold" in blink_block
+        and "State.isFriendCached(plr, false)" in resolve_block
+        and "KillLogService.isAllySquadMember(plr)" in resolve_block
+        and "SafeZoneShield" in resolve_block
+        and "hum.Health > 0" in resolve_block
+        and "State.recordObservedPlayerDamage(" in dodge_src
+        and "remoteBindState.recentLoss" in dodge_src
+        and "cumLossPct >= 22" in dodge_src
+        and "hasNearbyNonAllyPlayer(myHrp.Position, 650, true)" in dodge_src
+        and "hasNearbyNonAllyPlayer(child.Position, 650, true)" in dodge_src
+        and "aliveDefcon == 1" in try_block
+        and "intel.isGlassCannon == true" in try_block
+        and "beam.Attachment0.WorldPosition" in dodge_src
+        and "MAX_TRACKED_PROJECTILES = 48" in proj_src
+        and "ctx.hasNearbyNonAllyPlayer(pos, 650, true)" in proj_src
+        and "watchDeferredPart" in proj_src
+        and proj_src.index("DodgeProjectiles.isMonsterBeamVfx(obj, part)") < proj_src.index("IGNORED_COSMETIC_VFX[obj.Name]"),
+        "triggerPlayerSkyBlink SafeZone escape + Rep wantHop, resolveProjectileAttacker filters, rolling burst, observedDmg, and projectile hardening verified",
+    )
+
+    inspect_block = radar_src.split("function RadarService.inspectPlayer(", 1)[1].split("function RadarService.formatInspectText(", 1)[0]
+    check(
+        "v11.P3.RadarGlassCannonAndKillLogHardening",
+        "estTotalPower >= estBT * 5" in inspect_block
+        and "estTotalPower >= maxHp * 5" not in inspect_block
+        and "DANGER (GLASS CANNON)" in inspect_block
+        and "DANGER (APEX)" in inspect_block
+        and "DANGER (NEMESIS)" in inspect_block
+        and inspect_block.index("DANGER (GLASS CANNON)") < inspect_block.index("YOU CAN 1-SHOT (FS)")
+        and "powerRatio ~= nil and powerRatio < 0.25 and (not isNemesis)" in inspect_block
+        and "gPowerRatio" in inspect_block
+        and "gInvisPP" in inspect_block
+        and "pollState.deathRetryAt = now + 3.0" in kl_src
+        and "select(1, ...)" in kl_src
+        and "intel.isGlassCannon == true" in kl_src
+        and "maxHp < (myMaxHp * 0.50)" in kl_src,
+        "Radar estBT*5 Glass Cannon + safety priority + Guardian ratio/PP + KillLog deathRetryAt/harmless/vararg verified",
+    )
+
+    check(
+        "v11.P3.ReconnectAndLoaderReloadRaceFix",
+        "TeleportService.TeleportInitFailed:Connect" in rec_src
+        and "15s watchdog resetting stuck isReconnecting" in rec_src
+        and all(f'"{code}"' in rec_src for code in ("266", "272", "274", "275", "285", "291", "292", "769", "770", "771", "772", "774"))
+        and "GuiService:GetGuiInset()" in rec_src
+        and "child.Visible == true" in rec_src
+        and "resolveGameCachePath()" in rec_src
+        and "function Reconnect.Stop(expectedToken)" in rec_src
+        and "heartbeatInFlight = false" in rec_src
+        and "for _, existing in ipairs(promptOverlay:GetChildren())" in rec_src
+        and "_G.GenesisWasTeleportBoot = true" in loader_src
+        and "_G.GenesisReconnectSessionToken = sessionToken" in loader_src
+        and loader_src.index("_G.GenesisUnload") < loader_src.index("recMod.Start(sessionToken)")
+        and "GenesisHub/cache/latest_sha.json" in loader_src
+        and "reqStatus ~= 403" in loader_src,
+        "reconnect.lua TeleportInitFailed/watchdog/Error 266-774/GetGuiInset/dynamic cache + loader.lua reload race & SHA cache verified",
+    )
+
+    surv_top = sum(1 for ln in surv_src.splitlines() if ln.startswith("local "))
+    dodge_top = sum(1 for ln in dodge_src.splitlines() if ln.startswith("local "))
+    check(
+        "v11.P3.LocalBudgetsPreserved",
+        surv_top <= 62 and dodge_top <= 55,
+        f"survival_top={surv_top} (<=62), dodge_top={dodge_top} (<=55)",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v10.0.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -17851,6 +17984,7 @@ def main() -> int:
     test_v10_2_phase_9a_telemetry_and_guard()
     test_v11_phase1_core_data_and_intel()
     test_v11_phase2_movement_and_init()
+    test_v11_phase3_immortal_survival_and_reconnect()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

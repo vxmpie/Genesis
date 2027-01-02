@@ -19,13 +19,15 @@ local heartbeatInFlight = false
 local runtimeState = {
     active = false,
     sessionToken = 0,
+    expectedToken = nil,
     connections = {},
     hbFailStreak = 0,
+    rejoinAttemptId = 0,
 }
 
 local LOADER_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua"
 local CDN_LOADER_URL = "https://cdn.jsdelivr.net/gh/vxmpie/Genesis@main/Roblox/loader.lua"
-local LOCAL_CACHE_FALLBACK = "GenesisHub/cache/spts_main.lua"
+local LOCAL_CACHE_FALLBACK = "GenesisHub/cache/universal_main.lua"
 local AUTOSTART_FILE = "GenesisHub/autostart.json"
 local DIAGNOSTICS_DIR = "GenesisHub/diagnostics"
 local REJOIN_HISTORY_FILE = "GenesisHub/diagnostics/rejoin_history.json"
@@ -201,7 +203,10 @@ local function clickNativeReconnectButton()
 
         local function searchAndClick(parent)
             for _, child in ipairs(parent:GetChildren()) do
-                if child:IsA("GuiButton") or child:IsA("TextButton") or child:IsA("ImageButton") then
+                if child:IsA("GuiObject") and child.Visible ~= true then
+                    continue
+                end
+                if (child:IsA("GuiButton") or child:IsA("TextButton") or child:IsA("ImageButton")) and child.Visible == true then
                     local text = (child:IsA("TextButton") and child.Text) or child.Name
                     if string.find(text:lower(), "reconnect") or string.find(text:lower(), "retry") then
                         warn("[GENESIS AUTO-RECONNECT] Found Native Reconnect Button: " .. child:GetFullName())
@@ -215,7 +220,8 @@ local function clickNativeReconnectButton()
 
                         pcall(function()
                             if VirtualInputManager then
-                                local pos = child.AbsolutePosition + (child.AbsoluteSize / 2)
+                                local inset = GuiService:GetGuiInset()
+                                local pos = child.AbsolutePosition + (child.AbsoluteSize / 2) + inset
                                 VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 1)
                                 task.wait(0.05)
                                 VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 1)
@@ -237,6 +243,20 @@ local function clickNativeReconnectButton()
     return success and clicked
 end
 
+local function resolveGameCachePath()
+    if type(_G.GenesisGameCachePath) == "string" and #_G.GenesisGameCachePath > 0 then
+        return _G.GenesisGameCachePath
+    end
+    local pid = tonumber(game.PlaceId) or 0
+    local gid = tonumber(game.GameId) or 0
+    if pid == 2202352383 or gid == 767752328 then
+        return "GenesisHub/cache/spts_main.lua"
+    elseif pid == 106267220422944 or gid == 10774759040 then
+        return "GenesisHub/cache/warnetopia_main.lua"
+    end
+    return LOCAL_CACHE_FALLBACK
+end
+
 local function queueScriptOnTeleport()
     if _G.GenesisTeleportQueued then
         return
@@ -252,10 +272,11 @@ local function queueScriptOnTeleport()
             return
         end
         _G.GenesisTeleportQueued = true
+        local cacheFallback = resolveGameCachePath()
         local code = "_G.GenesisFromTeleport=true;pcall(function()"
             .. "local s;local ok=pcall(function()s=game:HttpGet('" .. LOADER_URL .. "?t='..tostring(os.time()))end);"
             .. "if not ok or type(s)~='string' or #s<128 then ok=pcall(function()s=game:HttpGet('" .. CDN_LOADER_URL .. "?t='..tostring(os.time()))end) end;"
-            .. "if (not ok or type(s)~='string' or #s<128) and type(isfile)=='function' and isfile('" .. LOCAL_CACHE_FALLBACK .. "') then s=readfile('" .. LOCAL_CACHE_FALLBACK .. "') end;"
+            .. "if (not ok or type(s)~='string' or #s<128) and type(isfile)=='function' and isfile('" .. cacheFallback .. "') then s=readfile('" .. cacheFallback .. "') end;"
             .. "if type(s)=='string' and #s>=128 then local f=loadstring(s);if type(f)=='function' then f() end end end)"
         qot(code)
     end)
@@ -267,12 +288,24 @@ local function isHardDisconnectMessage(msg)
         return false
     end
     local tokens = {
-        "277",
-        "279",
-        "278",
+        "266",
         "267",
+        "272",
+        "274",
+        "275",
+        "277",
+        "278",
+        "279",
+        "285",
+        "291",
+        "292",
         "529",
+        "769",
+        "770",
+        "771",
+        "772",
         "773",
+        "774",
         "lost connection",
         "internet connection",
         "failed to connect",
@@ -299,8 +332,18 @@ local function executeRejoin(reason)
     end
     isReconnecting = true
     _G.GenesisRejoining = true
+    runtimeState.rejoinAttemptId = (runtimeState.rejoinAttemptId or 0) + 1
+    local myAttemptId = runtimeState.rejoinAttemptId
     local cleanReason = tostring(reason or "Connection lost")
     warn("[GENESIS AUTO-RECONNECT] Triggered: " .. cleanReason)
+
+    task.delay(15, function()
+        if runtimeState.rejoinAttemptId == myAttemptId and (isReconnecting or _G.GenesisRejoining == true) then
+            warn("[GENESIS AUTO-RECONNECT] 15s watchdog resetting stuck isReconnecting state.")
+            isReconnecting = false
+            _G.GenesisRejoining = false
+        end
+    end)
 
     appendRejoinHistory({
         source = "RECONNECT",
@@ -366,20 +409,27 @@ function Reconnect.SyncAutoStart()
     queueScriptOnTeleport()
 end
 
-function Reconnect.Stop()
+function Reconnect.Stop(expectedToken)
+    if expectedToken ~= nil and runtimeState.expectedToken ~= nil and expectedToken ~= runtimeState.expectedToken then
+        return
+    end
     runtimeState.active = false
     runtimeState.sessionToken = runtimeState.sessionToken + 1
+    runtimeState.expectedToken = nil
     for _, conn in ipairs(runtimeState.connections) do
         pcall(function()
             conn:Disconnect()
         end)
     end
     runtimeState.connections = {}
+    isReconnecting = false
+    _G.GenesisRejoining = false
+    heartbeatInFlight = false
     initialized = false
     _G.GenesisReconnectStarted = false
 end
 
-function Reconnect.Start()
+function Reconnect.Start(sessionToken)
     if initialized or _G.GenesisReconnectStarted then
         return
     end
@@ -388,11 +438,23 @@ function Reconnect.Start()
     runtimeState.active = true
     runtimeState.hbFailStreak = 0
     runtimeState.sessionToken = runtimeState.sessionToken + 1
+    runtimeState.expectedToken = sessionToken or _G.GenesisReconnectSessionToken
     local myToken = runtimeState.sessionToken
     _G.GenesisReconnectStop = Reconnect.Stop
 
     print("[GENESIS] Universal Smart Auto-Reconnect & Anti-AFK Active.")
     queueScriptOnTeleport()
+
+    pcall(function()
+        local conn = TeleportService.TeleportInitFailed:Connect(function(_, result, errMsg)
+            if isReconnecting or _G.GenesisRejoining == true then
+                warn("[GENESIS AUTO-RECONNECT] TeleportInitFailed (" .. tostring(result) .. "): " .. tostring(errMsg or ""))
+                isReconnecting = false
+                _G.GenesisRejoining = false
+            end
+        end)
+        table.insert(runtimeState.connections, conn)
+    end)
 
     pcall(function()
         local conn = LocalPlayer.Idled:Connect(function()
@@ -438,17 +500,26 @@ function Reconnect.Start()
             if promptGui and runtimeState.active and runtimeState.sessionToken == myToken then
                 local promptOverlay = promptGui:WaitForChild("promptOverlay", 10)
                 if promptOverlay and runtimeState.active and runtimeState.sessionToken == myToken then
-                    local conn = promptOverlay.ChildAdded:Connect(function(child)
+                    local function handleErrorPrompt(child)
                         if child and child.Name == "ErrorPrompt" then
                             task.wait(0.25)
+                            if not runtimeState.active or runtimeState.sessionToken ~= myToken then
+                                return
+                            end
                             local detail = extractErrorPromptReason(child)
                             if (not isHardDisconnectMessage(detail)) and isIntentionalTeleportWindow() then
                                 return
                             end
                             executeRejoin("Roblox ErrorPrompt: " .. detail)
                         end
-                    end)
+                    end
+                    local conn = promptOverlay.ChildAdded:Connect(handleErrorPrompt)
                     table.insert(runtimeState.connections, conn)
+                    for _, existing in ipairs(promptOverlay:GetChildren()) do
+                        if existing and existing.Name == "ErrorPrompt" then
+                            task.spawn(handleErrorPrompt, existing)
+                        end
+                    end
                 end
             end
         end)

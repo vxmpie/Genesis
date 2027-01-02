@@ -177,10 +177,17 @@ function RadarService.inspectPlayer(plr)
     local unlocked = Registry.getUnlockedSkills()
     local hasSoul = unlocked and unlocked.SoulAttack == true
     local effectiveOffense = hasSoul and math.max(localFS, rawLocalPP * 0.5) or localFS
+    local intel = State.getPlayerPowerIntel(plr)
+    local isNemesis = select(1, KillLogService.isNemesis(plr)) == true
+    local myMaxHp = State.getEffectiveMaxHp()
+    local observedDmg = (type(intel) == "table" and tonumber(intel.observedDmg)) or 0
     local enemyInvisPP = type(invisAttr) == "number" and invisAttr > 0 and invisAttr or nil
-    local isGlassCannon = (enemyInvisPP ~= nil and estBT > 0 and enemyInvisPP >= estBT * 5)
-        or (estTotalPower ~= nil and maxHp > 0 and estTotalPower >= maxHp * 5)
+    local isGlassCannon = (type(intel) == "table" and intel.isGlassCannon == true)
+        or (enemyInvisPP ~= nil and estBT > 0 and enemyInvisPP >= estBT * 5)
+        or (estTotalPower ~= nil and estBT > 0 and estTotalPower >= estBT * 5)
+        or (myMaxHp > 0 and observedDmg >= myMaxHp * 0.20)
     local enemyCanMeltUs = enemyInvisPP ~= nil and rawLocalPP > 0 and enemyInvisPP >= (rawLocalPP * PVP_SOUL_DRAIN_RATIO)
+    local intelTop100 = type(intel) == "table" and intel.lbPlace ~= nil and intel.lbPlace <= 100 and intel.isPowerBoard ~= false
 
     local guardianPlr = State.getPlayerGuardian(plr)
     local senseAlpha = (psTarget and tonumber(psTarget.alpha)) or State.getPowerSenseAlpha(plr)
@@ -195,7 +202,16 @@ function RadarService.inspectPlayer(plr)
         verdict = "SAFE ZONE"
         verdictColor = "#60A5FA"
     elseif enemyCanMeltUs then
-        verdict = "HIGH REFLECT / DANGER"
+        verdict = "DANGER (GLASS CANNON)"
+        verdictColor = "#F87171"
+    elseif isNemesis then
+        verdict = "DANGER (NEMESIS)"
+        verdictColor = "#F87171"
+    elseif isGlassCannon or (myMaxHp > 0 and observedDmg >= myMaxHp * 0.20) then
+        verdict = "DANGER (GLASS CANNON)"
+        verdictColor = "#F87171"
+    elseif intelTop100 or isPowerTop100 or (powerRatio ~= nil and powerRatio >= 1.5) then
+        verdict = "DANGER (APEX)"
         verdictColor = "#F87171"
     elseif maxHp > 0 then
         local fsOneShot = localFS >= maxHp * oneShotMult
@@ -216,11 +232,11 @@ function RadarService.inspectPlayer(plr)
         end
         if powerRatio ~= nil then
             if powerRatio >= 1.5 and (not fsOneShot) and (not ppMelt) then
-                verdict = "HIGH REFLECT / DANGER"
+                verdict = "DANGER (APEX)"
                 verdictColor = "#F87171"
             elseif powerRatio >= 0.5 and isGlassCannon then
                 if powerRatio >= 2.0 then
-                    verdict = "HIGH REFLECT / DANGER"
+                    verdict = "DANGER (GLASS CANNON)"
                     verdictColor = "#F87171"
                 elseif (not ppMelt) and (localFS < maxHp * oneShotMult) then
                     verdict = "EVEN FIGHT"
@@ -229,22 +245,34 @@ function RadarService.inspectPlayer(plr)
             end
         end
     else
-        if (powerRatio ~= nil and powerRatio >= 1.25) or isPowerTop100 then
-            verdict = "HIGH REFLECT / DANGER"
+        if (powerRatio ~= nil and powerRatio >= 1.25) or isPowerTop100 or intelTop100 then
+            verdict = "DANGER (APEX)"
             verdictColor = "#F87171"
         elseif senseAlpha and senseAlpha > 0 then
-            verdict = "YOU CAN 1-SHOT (FS)"
-            verdictColor = "#4ADE80"
-            powerSource = "power_sense"
+            if powerRatio ~= nil and powerRatio < 0.25 and (not isNemesis) then
+                verdict = "YOU CAN 1-SHOT (FS)"
+                verdictColor = "#4ADE80"
+                powerSource = "power_sense"
+            end
         end
     end
     if guardianPlr and guardianPlr ~= LocalPlayer and (not inSafeZone) and (not hasForceField) then
         local gChar = guardianPlr.Character
         local gHum = gChar and gChar:FindFirstChildOfClass("Humanoid")
         local gMaxHp = gHum and State.getPlayerRealMaxHp(gHum) or 0
-        if gMaxHp <= 0 or localFS < (gMaxHp * oneShotMult) then
+        local gIntel = State.getPlayerPowerIntel(guardianPlr)
+        local gPowerRatio = (type(gIntel) == "table" and gIntel.powerRatio) or State.getPlayerPowerRatio(guardianPlr)
+        local gRawInvis = guardianPlr:GetAttribute("SPTS_Invisible")
+        local gInvisPP = (type(gIntel) == "table" and tonumber(gIntel.invisPP))
+            or ((type(gRawInvis) == "number" and gRawInvis > 0) and gRawInvis or 0)
+        local gDangerous = (gMaxHp <= 0)
+            or (localFS < (gMaxHp * oneShotMult))
+            or (gPowerRatio ~= nil and gPowerRatio >= 0.60)
+            or (rawLocalPP > 0 and gInvisPP >= (rawLocalPP * PVP_SOUL_DRAIN_RATIO))
+            or (type(gIntel) == "table" and gIntel.isGlassCannon == true)
+        if gDangerous then
             if verdict == "YOU CAN 1-SHOT (FS)" or verdict == "YOU CAN MELT (PP)" or verdict == "EVEN FIGHT" then
-                verdict = "HIGH REFLECT / DANGER"
+                verdict = "DANGER (APEX)"
                 verdictColor = "#F87171"
             end
         end

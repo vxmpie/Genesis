@@ -97,6 +97,7 @@ local remoteBindState = {
     lastNpcBeamNpc = nil,
     skillLooksConns = {},
     repThreatEvadedHandler = nil,
+    recentLoss = {},
 }
 
 local lastMobBlinkAt = 0
@@ -179,9 +180,19 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
         if KillLogService.isBlackListed(attackerPlr)
             or KillLogService.isEnemySquadMember(attackerPlr)
             or KillLogService.isRevengeTarget(attackerPlr)
+            or select(1, KillLogService.isNemesis(attackerPlr)) == true
             or State.getPlayerReputation(attackerPlr) < 0
         then
             return false
+        end
+        local intel = State.getPlayerPowerIntel(attackerPlr)
+        if type(intel) == "table" then
+            if intel.isGlassCannon == true
+                or (tonumber(intel.observedDmg) or 0) > 0
+                or (intel.lbPlace ~= nil and intel.lbPlace <= 100 and intel.isPowerBoard ~= false)
+            then
+                return false
+            end
         end
     end
     if attackerPlr == nil then
@@ -196,6 +207,7 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
         or reason == "ReapAppear"
         or reason == "AmbushBurst"
         or reason == "BurstDamage"
+        or reason == "RollingBurst"
         or reason ~= "Projectile"
     then
         return false
@@ -205,6 +217,9 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
     local baselineHp = (myMaxHp > 0) and myMaxHp or rawBtHp
     local theirMaxHp = State.getPlayerRealMaxHp(attackerPlr)
     if theirMaxHp <= 0 or baselineHp <= 0 then
+        return false
+    end
+    if theirMaxHp >= baselineHp * 0.50 then
         return false
     end
     local endurancePct = tonumber(Config.get("surv_ui_endurance_pct")) or 25
@@ -226,13 +241,23 @@ end
 
 local function resolveProjectileAttacker(originPos, dirUnit)
     local myHrp = State.getHRP()
+    local safePart = Registry.getSafeZonePart()
     local bestPlr = nil
     local bestScore = math.huge
     local expectedOrigin = dirUnit and (originPos - dirUnit * 15) or originPos
     for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and plr.Character then
-            local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
-            if hrp then
+        if plr ~= LocalPlayer
+            and plr.Character
+            and (not State.isFriendCached(plr, false))
+            and (not KillLogService.isAllySquadMember(plr))
+        then
+            local char = plr.Character
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            local hrp = char:FindFirstChild("HumanoidRootPart")
+            local inSafe = char:FindFirstChild("SafeZoneShield") ~= nil
+                or char:FindFirstChildOfClass("ForceField") ~= nil
+                or (hrp ~= nil and safePart ~= nil and Movement.isInsideBox(hrp.Position, safePart, 1.5))
+            if hum and hum.Health > 0 and hrp and (not inSafe) then
                 local distOrigin = (hrp.Position - expectedOrigin).Magnitude
                 local distMe = myHrp and (hrp.Position - myHrp.Position).Magnitude or distOrigin
                 local dirOk = true
@@ -391,16 +416,22 @@ function remoteBindState.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now,
     end
     local partPos = part and part.Position or nil
     if partPos then
+        local safePart = Registry.getSafeZonePart()
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= LocalPlayer
                 and not State.isFriendCached(plr, false)
                 and not KillLogService.isAllySquadMember(plr)
                 and plr.Character
             then
-                local pHrp = plr.Character:FindFirstChild("HumanoidRootPart")
-                if pHrp then
+                local pChar = plr.Character
+                local pHum = pChar:FindFirstChildOfClass("Humanoid")
+                local pHrp = pChar:FindFirstChild("HumanoidRootPart")
+                local pInSafe = pChar:FindFirstChild("SafeZoneShield") ~= nil
+                    or pChar:FindFirstChildOfClass("ForceField") ~= nil
+                    or (pHrp ~= nil and safePart ~= nil and Movement.isInsideBox(pHrp.Position, safePart, 1.5))
+                if pHum and pHum.Health > 0 and pHrp and (not pInSafe) then
                     local pDist = (pHrp.Position - partPos).Magnitude
-                    if pDist < distToMe or (pDist <= 14 and distToMe > 6) then
+                    if pDist <= (distToMe + 2) or (pDist <= 14 and distToMe > 6) then
                         return false
                     end
                 end
@@ -651,18 +682,36 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason, attackerP
     local proxAction = tostring(Config.get(isFarm and "surv_prox_farm_action" or "surv_prox_train_action") or "")
     local isKnownAttacker = type(attackerName) == "string" and #attackerName > 0 and attackerName ~= "Unknown"
     local hasPlayerThreat = isKnownAttacker or remoteBindState.hasNearbyDangerousPlayer(myHrp.Position, 750, true)
-    local wantHop = hasPlayerThreat
-        and (not repActive)
-        and (proxAction == "Server Hop")
+    local attackerIntel = attackerPlr and State.getPlayerPowerIntel(attackerPlr) or nil
+    local myMaxHpBlink = State.getEffectiveMaxHp()
+    local attackerDeadly = (attackerPlr == nil)
+        or (reason == "GuardianShatter")
+        or (reason == "BurstDamage")
+        or (reason == "RollingBurst")
+        or (type(attackerIntel) == "table" and (
+            attackerIntel.isGlassCannon == true
+            or (attackerIntel.powerRatio ~= nil and attackerIntel.powerRatio >= 0.60)
+            or (attackerIntel.lbPlace ~= nil and attackerIntel.lbPlace <= 100 and attackerIntel.isPowerBoard ~= false)
+            or (myMaxHpBlink > 0 and (tonumber(attackerIntel.observedDmg) or 0) >= myMaxHpBlink * 0.15)
+        ))
+        or (attackerPlr ~= nil and select(1, KillLogService.isNemesis(attackerPlr)) == true)
+    local activelyMidKillOneShot = (State.isRepAmbushing == true) and (not attackerDeadly) and (not repAborted)
+    local wantHop = (hasPlayerThreat or reason == "GuardianShatter")
         and (not State.isDeltaKeyLocked())
+        and (
+            (reason == "GuardianShatter")
+            or ((not repActive) and proxAction == "Server Hop")
+            or (repActive and ((not activelyMidKillOneShot) or attackerDeadly))
+        )
     if wantHop then
         State.uiDodgeHopRequested = true
         State.uiDodgeHopReason = "UI Dodge Hop (" .. tostring(attackerName or "Unknown") .. ")"
     end
 
     local suppressReturn = wantHop or repActive or repAborted
-    local effReturnDelay = repAborted and 0.35 or returnDelay
-    local effHardCap = repAborted and 0.80 or math.max(returnDelay + 1.5, 3.5)
+    local shortHold = repAborted and (not wantHop) and (not attackerDeadly)
+    local effReturnDelay = shortHold and 0.35 or returnDelay
+    local effHardCap = shortHold and 0.80 or math.max(returnDelay + 1.5, 3.5)
 
     if not State.isUltraInstinctDodging then
         savedReturnCFrame = suppressReturn and nil or myHrp.CFrame
@@ -679,8 +728,8 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason, attackerP
                 wantHop = wantHop == true,
             })
         end
-        if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch({ emergency = true })
+        if not Movement.isInSafeZone() then
+            Movement.tpToSafeZone({ emergency = true })
         end
     else
         if threatPart then
@@ -689,13 +738,11 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason, attackerP
         if suppressReturn then
             savedReturnCFrame = nil
         end
-        if wantHop then
-            if not Movement.isAtSkyPerch(80) then
-                Movement.tpToSkyPerch({ emergency = true })
-            end
+        if not Movement.isInSafeZone() then
+            Movement.tpToSafeZone({ emergency = true })
         end
         dodgeReturnAt = math.min(dodgeHardCapAt, math.max(dodgeReturnAt, now + returnDelay * 0.5))
-        if repAborted then
+        if shortHold then
             dodgeReturnAt = math.min(dodgeReturnAt, now + 0.35)
             dodgeHardCapAt = math.min(dodgeHardCapAt, now + 0.80)
         end
@@ -728,9 +775,22 @@ local function tryCounterOrDodgePlayer(attackerPlr, threatPart, reason, projSize
     if State.isFriendCached(attackerPlr, false) or KillLogService.isAllySquadMember(attackerPlr) then
         return false
     end
+    local aliveDefcon = 2
+    if Config.get("surv_alive_insurance") ~= false then
+        local prog = (type(State.getNextRankProgress) == "function") and State.getNextRankProgress() or nil
+        local alivePct = (type(prog) == "table" and tonumber(prog.alivePct)) or 0
+        local aliveMin = tonumber(State.getStat("AliveTime")) or 0
+        local defconMin = tonumber(Config.get("surv_alive_defcon_min")) or 1440
+        if (type(prog) == "table" and prog.waitingAliveOnly == true and alivePct >= 50) or (aliveMin >= defconMin) then
+            aliveDefcon = 1
+        end
+    end
+    local intel = State.getPlayerPowerIntel(attackerPlr)
+    local skipCounterForSafety = (aliveDefcon == 1)
+        or (type(intel) == "table" and (intel.isGlassCannon == true or (tonumber(intel.observedDmg) or 0) > 0))
     local protectGoodRep = Config.get("surv_counter_protect_good_rep") ~= false
     local skipCounterForGoodRep = protectGoodRep and (State.getPlayerReputation(attackerPlr) >= 0)
-    if not skipCounterForGoodRep and Config.get("surv_auto_counter") == true and type(counterHandler) == "function" then
+    if (not skipCounterForSafety) and (not skipCounterForGoodRep) and Config.get("surv_auto_counter") == true and type(counterHandler) == "function" then
         local okC, countered = pcall(counterHandler, attackerPlr, reason)
         if okC and countered == true then
             lastReason = string.format("Counter:%s:%s", attackerPlr.Name, tostring(reason or "Attack"))
@@ -796,6 +856,21 @@ local function handleSoulAttackBeam(inst, deferred)
         end
     end
     local beamPos = getInstancePos(inst)
+    if beam and beam.Attachment0 and beam.Attachment1 then
+        local p0 = beam.Attachment0.WorldPosition
+        local p1 = beam.Attachment1.WorldPosition
+        if not targetsMe and (not State.isSoulAttacking) then
+            if (p0 - myHrp.Position).Magnitude <= 16 then
+                targetsMe = true
+                beamPos = p1
+            elseif (p1 - myHrp.Position).Magnitude <= 16 then
+                targetsMe = true
+                beamPos = p0
+            end
+        elseif not beamPos then
+            beamPos = ((p0 - myHrp.Position).Magnitude > (p1 - myHrp.Position).Magnitude) and p0 or p1
+        end
+    end
     if not targetsMe and beamPos and (not State.isSoulAttacking) and (beamPos - myHrp.Position).Magnitude <= 16 then
         targetsMe = true
     end
@@ -1063,12 +1138,20 @@ local function handleRemoteClientEvent(...)
             if ((not State.isBtDamaging) and isSignificant) or btPlayerHit then
                 if likelyPlayerHit then
                     local attacker = resolveProjectileAttacker(myHrp.Position, nil)
+                    if attacker ~= nil and attacker ~= LocalPlayer and dmgAmount > 0 then
+                        State.recordObservedPlayerDamage(attacker, dmgAmount, "CreateDamageBbGui")
+                    end
                     if attacker ~= LocalPlayer then
                         tryCounterOrDodgePlayer(attacker, nil, "BurstDamage", 0)
                     end
                 elseif (not State.isBtDamaging) and (nearMob or recentNpcDmg) then
                     remoteBindState.lastMobName = tostring(nearMobName or "Mob")
                     triggerMobMicroBlink(myHrp.Position, "MobDamageBbGui", false)
+                end
+            elseif likelyPlayerHit and dmgAmount > 0 then
+                local attacker = resolveProjectileAttacker(myHrp.Position, nil)
+                if attacker ~= nil and attacker ~= LocalPlayer then
+                    State.recordObservedPlayerDamage(attacker, dmgAmount, "CreateDamageBbGui")
                 end
             end
         end
@@ -1331,6 +1414,7 @@ local function bindCharacterHealth(char)
         charDescConn = nil
     end
     lastHealth = nil
+    remoteBindState.recentLoss = {}
     if not char then
         return
     end
@@ -1371,14 +1455,28 @@ local function bindCharacterHealth(char)
         if not myHrp then
             return
         end
+        local nowHp = os.clock()
+        remoteBindState.recentLoss = remoteBindState.recentLoss or {}
+        table.insert(remoteBindState.recentLoss, { at = nowHp, pct = dropPct })
+        local cumLossPct = 0
+        for i = #remoteBindState.recentLoss, 1, -1 do
+            local rec = remoteBindState.recentLoss[i]
+            if (nowHp - rec.at) > 2.5 then
+                table.remove(remoteBindState.recentLoss, i)
+            else
+                cumLossPct = cumLossPct + rec.pct
+            end
+        end
         local hasDangerPlayer = remoteBindState.hasNearbyDangerousPlayer(myHrp.Position, 650, true)
+        local nearExposedNonAlly = hasNearbyNonAllyPlayer(myHrp.Position, 650, true)
+        local rollingBurst = (cumLossPct >= 22) and nearExposedNonAlly and ((not State.isBtDamaging) or hasDangerPlayer)
         local minDrop = (State.isBtDamaging and (not hasDangerPlayer)) and 25 or 15
-        if dropPct < minDrop then
+        if dropPct < minDrop and (not rollingBurst) then
             return
         end
         local hoverMobRad = remoteBindState.getEffectiveMobThreatRadius()
         local hasDmgMob, dmgMobName = hasNearbyDamagingMob(myHrp.Position, hoverMobRad)
-        if hasDmgMob and (not hasNearbyNonAllyPlayer(myHrp.Position, 650)) then
+        if hasDmgMob and (not hasNearbyNonAllyPlayer(myHrp.Position, 650, true)) then
             remoteBindState.lastMobName = tostring(dmgMobName or "Mob")
             if hpPctNow <= 35 then
                 Movement.tpToSkyPerch({ emergency = true })
@@ -1404,6 +1502,13 @@ local function bindCharacterHealth(char)
                 end
             end
         end
+        if nearestThreat then
+            local effMaxHp = State.getEffectiveMaxHp()
+            local obsDmg = (effMaxHp > 0) and ((math.max(dropPct, cumLossPct) / 100) * effMaxHp) or (prevHp - newHp)
+            if obsDmg > 0 then
+                State.recordObservedPlayerDamage(nearestThreat, obsDmg, rollingBurst and "RollingBurst" or "HealthChanged")
+            end
+        end
         local recentPreWarp = (tonumber(State.lastPreWarpAt) or 0) > 0
             and (os.clock() - (tonumber(State.lastPreWarpAt) or 0)) <= 2.5
         if recentPreWarp and (not nearestThreat) then
@@ -1427,8 +1532,8 @@ local function bindCharacterHealth(char)
             end
             return
         end
-        if nearestThreat or (dropPct >= 20 and not State.isBtDamaging) then
-            tryCounterOrDodgePlayer(nearestThreat, nil, "AmbushBurst", 0)
+        if nearestThreat or (dropPct >= 20 and not State.isBtDamaging) or rollingBurst then
+            tryCounterOrDodgePlayer(nearestThreat, nil, rollingBurst and "RollingBurst" or "AmbushBurst", 0)
         end
     end)
 end
@@ -1494,7 +1599,7 @@ function DodgeService.init()
             handleSoulAttackBeam(child)
         elseif child:IsA("Explosion") then
             local myHrp = State.getHRP()
-            if myHrp and (child.Position - myHrp.Position).Magnitude <= 55 and hasNearbyNonAllyPlayer(child.Position, 650) then
+            if myHrp and (child.Position - myHrp.Position).Magnitude <= 55 and hasNearbyNonAllyPlayer(child.Position, 650, true) then
                 local attacker = resolveProjectileAttacker(child.Position, nil)
                 tryCounterOrDodgePlayer(attacker, nil, "ExplosionAoE", tonumber(child.BlastRadius) or 0)
             end
@@ -1517,6 +1622,13 @@ function DodgeService.init()
                         role = roleLabel,
                         partner = partnerName,
                     })
+                end
+                if not Movement.isInSafeZone() then
+                    Movement.tpToSafeZone({ emergency = true })
+                end
+                if not State.isDeltaKeyLocked() then
+                    State.uiDodgeHopRequested = true
+                    State.uiDodgeHopReason = "UI Dodge Hop (GuardianShatter)"
                 end
                 triggerPlayerSkyBlink(nil, "GuardianShatter", "GuardianShatter", nil)
             end
@@ -1551,8 +1663,8 @@ function DodgeService.step()
             trackedThreatPart = nil
             return false
         end
-        if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch({ emergency = true })
+        if not Movement.isInSafeZone() then
+            Movement.tpToSafeZone({ emergency = true })
         end
         return true
     end
@@ -1685,6 +1797,7 @@ function DodgeService.destroy()
     remoteBindState.lastNpcBeamStartPos = nil
     remoteBindState.lastNpcBeamDir = nil
     remoteBindState.lastNpcBeamNpc = nil
+    remoteBindState.recentLoss = {}
     State.isUltraInstinctDodging = false
     mobBlinkUntil = 0
     savedReturnCFrame = nil

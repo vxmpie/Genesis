@@ -22,6 +22,7 @@ local DodgeProjectiles = {}
 local ctx = nil
 local trackedProjectiles = {}
 local heartbeatConn = nil
+local MAX_TRACKED_PROJECTILES = 48
 
 -- --- Context ---
 function DodgeProjectiles.bind(subCtx)
@@ -116,13 +117,14 @@ local function stepProjectiles(dt)
                             end
                         end
                     end
-                elseif (not entry.fromMob) and (now - entry.bornAt) <= 1.5 then
+                end
+                if (not entry.triggered) and (not entry.fromMob) and (now - entry.bornAt) <= 1.5 then
                     local sz = entry.part.Size
                     local radius = math.max(sz.X, sz.Y, sz.Z) * 0.5
                     local expanding = sz.Magnitude > ((entry.initSizeMag or 0) + 1.5)
                     if dist <= math.max(radius + 28, 42)
                         and (expanding or dist <= 24)
-                        and ctx.hasNearbyNonAllyPlayer(pos, 650)
+                        and ctx.hasNearbyNonAllyPlayer(pos, 650, true)
                     then
                         if Config.get("surv_ui_dodge") == true or Config.get("surv_auto_counter") == true then
                             entry.triggered = true
@@ -148,6 +150,46 @@ local function ensureHeartbeat()
     heartbeatConn = RunService.Heartbeat:Connect(stepProjectiles)
 end
 
+local function pushTrackedProjectile(entry)
+    while #trackedProjectiles >= MAX_TRACKED_PROJECTILES do
+        table.remove(trackedProjectiles, 1)
+    end
+    table.insert(trackedProjectiles, entry)
+    ensureHeartbeat()
+end
+
+local function watchDeferredPart(container, onPart)
+    if (not container) or (not container.Parent) or not (container:IsA("Model") or container:IsA("Folder")) then
+        return
+    end
+    local fired = false
+    local conn = nil
+    conn = container.ChildAdded:Connect(function(child)
+        if fired then
+            return
+        end
+        local found = child:IsA("BasePart") and child or child:FindFirstChildWhichIsA("BasePart", true)
+        if found then
+            fired = true
+            if conn then
+                pcall(function()
+                    conn:Disconnect()
+                end)
+                conn = nil
+            end
+            onPart(found)
+        end
+    end)
+    task.delay(0.35, function()
+        if conn then
+            pcall(function()
+                conn:Disconnect()
+            end)
+            conn = nil
+        end
+    end)
+end
+
 -- --- Folder Hooks ---
 function DodgeProjectiles.hookNutcrackerFolder(folder)
     local rbs = ctx.remoteBindState
@@ -160,6 +202,67 @@ function DodgeProjectiles.hookNutcrackerFolder(folder)
     if not folder then
         return
     end
+    local function processNutcrackerPart(obj, part)
+        local myHrp = State.getHRP()
+        if not myHrp or not part or not part.Parent then
+            return
+        end
+        local now = os.clock()
+        local distToMe = (part.Position - myHrp.Position).Magnitude
+        local cachedBv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity") or false
+        local cachedLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity") or false
+        local vel = ctx.readPartVelocity(obj, part, nil, 0, cachedBv, cachedLv)
+        local toMe = myHrp.Position - part.Position
+        local movingAway = vel.Magnitude >= 8 and toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) < -0.2
+        local approachingMe = vel.Magnitude >= 8 and toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) > 0.2
+        local hasDangerNearby = rbs.hasNearbyDangerousPlayer(part.Position, 650, true)
+        local closerEnemy = ctx.resolveProjectileAttacker(part.Position, nil)
+        local enemyCloserThanMe = false
+        if closerEnemy and closerEnemy ~= LocalPlayer and closerEnemy.Character then
+            local eHrp = closerEnemy.Character:FindFirstChild("HumanoidRootPart")
+            if eHrp and (eHrp.Position - part.Position).Magnitude < distToMe then
+                enemyCloserThanMe = true
+            end
+        end
+        if (not enemyCloserThanMe) and rbs.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now, true) then
+            return
+        end
+        if not hasDangerNearby and (not enemyCloserThanMe) then
+            if (now - rbs.getLastLocalSkillCastAt()) <= 1.5
+                and (ctx.isCombatAutomationActive()
+                    or distToMe <= 24
+                    or select(1, ctx.isNearLiveMob(part.Position, 55))
+                    or movingAway
+                    or rbs.isSelfSkillEffectName(obj.Name)
+                    or rbs.isSelfSkillEffectName(part.Name))
+            then
+                return
+            end
+        end
+        if distToMe <= 24 and hasDangerNearby then
+            local attacker = closerEnemy or ctx.resolveProjectileAttacker(part.Position, nil)
+            if attacker == LocalPlayer then
+                return
+            end
+            if (attacker ~= nil and attacker ~= LocalPlayer) or approachingMe then
+                ctx.tryCounterOrDodgePlayer(attacker, part, "Nutcracker:FX", part.Size.Magnitude)
+                return
+            end
+        end
+        pushTrackedProjectile({
+            obj = obj,
+            part = part,
+            bv = cachedBv,
+            lv = cachedLv,
+            prevPos = part.Position,
+            initSizeMag = part.Size.Magnitude,
+            bornAt = now,
+            fromMob = false,
+            mobPos = nil,
+            mobModel = nil,
+            triggered = false,
+        })
+    end
     local okConn, conn = pcall(function()
         return folder.ChildAdded:Connect(function(obj)
             if Config.get("surv_ui_dodge") ~= true and Config.get("surv_auto_counter") ~= true then
@@ -171,56 +274,12 @@ function DodgeProjectiles.hookNutcrackerFolder(folder)
             end
             local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart", true)
             if not part then
+                watchDeferredPart(obj, function(latePart)
+                    processNutcrackerPart(obj, latePart)
+                end)
                 return
             end
-            local now = os.clock()
-            local distToMe = (part.Position - myHrp.Position).Magnitude
-            local cachedBv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity") or false
-            local cachedLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity") or false
-            local vel = ctx.readPartVelocity(obj, part, nil, 0, cachedBv, cachedLv)
-            local toMe = myHrp.Position - part.Position
-            local movingAway = vel.Magnitude >= 8 and toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) < -0.2
-            local approachingMe = vel.Magnitude >= 8 and toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) > 0.2
-            local hasDangerNearby = rbs.hasNearbyDangerousPlayer(part.Position, 650, true)
-            if rbs.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now, true) then
-                return
-            end
-            if not hasDangerNearby then
-                if (now - rbs.getLastLocalSkillCastAt()) <= 1.5
-                    and (ctx.isCombatAutomationActive()
-                        or distToMe <= 24
-                        or select(1, ctx.isNearLiveMob(part.Position, 55))
-                        or movingAway
-                        or rbs.isSelfSkillEffectName(obj.Name)
-                        or rbs.isSelfSkillEffectName(part.Name))
-                then
-                    return
-                end
-            end
-            if distToMe <= 24 and hasDangerNearby then
-                local attacker = ctx.resolveProjectileAttacker(part.Position, nil)
-                if attacker == LocalPlayer then
-                    return
-                end
-                if (attacker ~= nil and attacker ~= LocalPlayer) or approachingMe then
-                    ctx.tryCounterOrDodgePlayer(attacker, part, "Nutcracker:FX", part.Size.Magnitude)
-                    return
-                end
-            end
-            table.insert(trackedProjectiles, {
-                obj = obj,
-                part = part,
-                bv = cachedBv,
-                lv = cachedLv,
-                prevPos = part.Position,
-                initSizeMag = part.Size.Magnitude,
-                bornAt = now,
-                fromMob = false,
-                mobPos = nil,
-                mobModel = nil,
-                triggered = false,
-            })
-            ensureHeartbeat()
+            processNutcrackerPart(obj, part)
         end)
     end)
     if okConn and conn then
@@ -273,7 +332,7 @@ function DodgeProjectiles.hookSkillLooksFolder(folder)
                 return
             end
             if subPart then
-                table.insert(trackedProjectiles, {
+                pushTrackedProjectile({
                     obj = sub,
                     part = subPart,
                     bv = false,
@@ -286,7 +345,6 @@ function DodgeProjectiles.hookSkillLooksFolder(folder)
                     mobModel = beamMob,
                     triggered = false,
                 })
-                ensureHeartbeat()
             end
         end
     end)
@@ -323,6 +381,99 @@ function DodgeProjectiles.hookEffectsFolder(effects)
     if existingSkillLooks then
         DodgeProjectiles.hookSkillLooksFolder(existingSkillLooks)
     end
+    local function processEffectPart(obj, part, expInst)
+        local myHrp = State.getHRP()
+        if not myHrp or not part or not part.Parent then
+            return
+        end
+        local distToMe = (part.Position - myHrp.Position).Magnitude
+        local now = os.clock()
+        local isMobBeamVfx, beamMobModel = DodgeProjectiles.isMonsterBeamVfx(obj, part)
+        if isMobBeamVfx then
+            local nearBeamMob, nearBeamMobPos, nearBeamMobModel = ctx.isNearLiveMob(part.Position, 24)
+            local ownerMob = beamMobModel or nearBeamMobModel
+            if ownerMob and ctx.isZeroDamageMob(ownerMob) then
+                return
+            end
+            pushTrackedProjectile({
+                obj = obj,
+                part = part,
+                bv = false,
+                lv = false,
+                prevPos = part.Position,
+                initSizeMag = part.Size.Magnitude,
+                bornAt = now,
+                fromMob = true,
+                mobPos = nearBeamMob and nearBeamMobPos or (ownerMob and ctx.getInstancePos(ownerMob) or nil),
+                mobModel = ownerMob,
+                triggered = false,
+            })
+            return
+        end
+        if IGNORED_COSMETIC_VFX[obj.Name] then
+            return
+        end
+        local cachedBv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity") or false
+        local cachedLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity") or false
+        local vel = ctx.readPartVelocity(obj, part, nil, 0, cachedBv, cachedLv)
+        local toMe = myHrp.Position - part.Position
+        local hasDangerNearby = rbs.hasNearbyDangerousPlayer(part.Position, 650, true)
+        local movingAwayFromMe = vel.Magnitude >= 8
+            and toMe.Magnitude > 0.01
+            and vel.Unit:Dot(toMe.Unit) < -0.2
+        local closerEnemy = ctx.resolveProjectileAttacker(part.Position, nil)
+        local enemyCloserThanMe = false
+        if closerEnemy and closerEnemy ~= LocalPlayer and closerEnemy.Character then
+            local eHrp = closerEnemy.Character:FindFirstChild("HumanoidRootPart")
+            if eHrp and (eHrp.Position - part.Position).Magnitude < distToMe then
+                enemyCloserThanMe = true
+            end
+        end
+        if (not enemyCloserThanMe) and rbs.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now, false) then
+            return
+        end
+        if (not hasDangerNearby) and (not enemyCloserThanMe) then
+            if (now - rbs.getLastLocalSkillCastAt()) <= 1.5
+                and (ctx.isCombatAutomationActive()
+                    or distToMe <= 24
+                    or select(1, ctx.isNearLiveMob(part.Position, 55))
+                    or movingAwayFromMe
+                    or rbs.isSelfSkillEffectName(obj.Name)
+                    or rbs.isSelfSkillEffectName(part.Name))
+            then
+                return
+            end
+        end
+        if (not hasDangerNearby) and (not enemyCloserThanMe) and distToMe <= 12 and vel.Magnitude >= 8 then
+            if toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) <= 0.1 then
+                return
+            end
+        end
+        local fromMob, mobPos, mobModel = ctx.isNearLiveMob(part.Position, 18)
+        local isBlastPart = (expInst ~= nil) or ctx.isBlastEffectName(obj.Name) or ctx.isBlastEffectName(part.Name)
+        if isBlastPart
+            and distToMe <= 48
+            and (not fromMob)
+            and hasDangerNearby
+        then
+            local attacker = closerEnemy or ctx.resolveProjectileAttacker(part.Position, nil)
+            ctx.tryCounterOrDodgePlayer(attacker, part, "ExplosionAoE", part.Size.Magnitude)
+            return
+        end
+        pushTrackedProjectile({
+            obj = obj,
+            part = part,
+            bv = cachedBv,
+            lv = cachedLv,
+            prevPos = part.Position,
+            initSizeMag = part.Size.Magnitude,
+            bornAt = now,
+            fromMob = fromMob,
+            mobPos = mobPos,
+            mobModel = mobModel,
+            triggered = false,
+        })
+    end
     table.insert(ctx.connections, effects.ChildAdded:Connect(function(obj)
         if Config.get("cb_mob_auto_dodge") ~= true
             and Config.get("surv_ui_dodge") ~= true
@@ -332,9 +483,6 @@ function DodgeProjectiles.hookEffectsFolder(effects)
         end
         if string.sub(obj.Name, 1, 14) == "SoulAttackBeam" then
             ctx.handleSoulAttackBeam(obj)
-            return
-        end
-        if IGNORED_COSMETIC_VFX[obj.Name] then
             return
         end
         if obj.Name == "SkillLooks" and obj:IsA("Folder") then
@@ -356,87 +504,14 @@ function DodgeProjectiles.hookEffectsFolder(effects)
                 then
                     ctx.tryCounterOrDodgePlayer(ctx.resolveProjectileAttacker(expPos, nil), nil, "ExplosionAoE", tonumber(expInst.BlastRadius) or 0)
                 end
+            else
+                watchDeferredPart(obj, function(latePart)
+                    processEffectPart(obj, latePart, expInst)
+                end)
             end
             return
         end
-        local distToMe = (part.Position - myHrp.Position).Magnitude
-        local now = os.clock()
-        local isMobBeamVfx, beamMobModel = DodgeProjectiles.isMonsterBeamVfx(obj, part)
-        if isMobBeamVfx then
-            local nearBeamMob, nearBeamMobPos, nearBeamMobModel = ctx.isNearLiveMob(part.Position, 24)
-            local ownerMob = beamMobModel or nearBeamMobModel
-            if ownerMob and ctx.isZeroDamageMob(ownerMob) then
-                return
-            end
-            table.insert(trackedProjectiles, {
-                obj = obj,
-                part = part,
-                bv = false,
-                lv = false,
-                prevPos = part.Position,
-                initSizeMag = part.Size.Magnitude,
-                bornAt = now,
-                fromMob = true,
-                mobPos = nearBeamMob and nearBeamMobPos or (ownerMob and ctx.getInstancePos(ownerMob) or nil),
-                mobModel = ownerMob,
-                triggered = false,
-            })
-            ensureHeartbeat()
-            return
-        end
-        local cachedBv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity") or false
-        local cachedLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity") or false
-        local vel = ctx.readPartVelocity(obj, part, nil, 0, cachedBv, cachedLv)
-        local toMe = myHrp.Position - part.Position
-        local hasDangerNearby = rbs.hasNearbyDangerousPlayer(part.Position, 650, true)
-        local movingAwayFromMe = vel.Magnitude >= 8
-            and toMe.Magnitude > 0.01
-            and vel.Unit:Dot(toMe.Unit) < -0.2
-        if rbs.isVerifiedSelfProjectileSpawn(obj, part, distToMe, now, false) then
-            return
-        end
-        if not hasDangerNearby then
-            if (now - rbs.getLastLocalSkillCastAt()) <= 1.5
-                and (ctx.isCombatAutomationActive()
-                    or distToMe <= 24
-                    or select(1, ctx.isNearLiveMob(part.Position, 55))
-                    or movingAwayFromMe
-                    or rbs.isSelfSkillEffectName(obj.Name)
-                    or rbs.isSelfSkillEffectName(part.Name))
-            then
-                return
-            end
-        end
-        if (not hasDangerNearby) and distToMe <= 12 and vel.Magnitude >= 8 then
-            if toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) <= 0.1 then
-                return
-            end
-        end
-        local fromMob, mobPos, mobModel = ctx.isNearLiveMob(part.Position, 18)
-        local isBlastPart = (expInst ~= nil) or ctx.isBlastEffectName(obj.Name) or ctx.isBlastEffectName(part.Name)
-        if isBlastPart
-            and distToMe <= 48
-            and (not fromMob)
-            and hasDangerNearby
-        then
-            local attacker = ctx.resolveProjectileAttacker(part.Position, nil)
-            ctx.tryCounterOrDodgePlayer(attacker, part, "ExplosionAoE", part.Size.Magnitude)
-            return
-        end
-        table.insert(trackedProjectiles, {
-            obj = obj,
-            part = part,
-            bv = cachedBv,
-            lv = cachedLv,
-            prevPos = part.Position,
-            initSizeMag = part.Size.Magnitude,
-            bornAt = now,
-            fromMob = fromMob,
-            mobPos = mobPos,
-            mobModel = mobModel,
-            triggered = false,
-        })
-        ensureHeartbeat()
+        processEffectPart(obj, part, expInst)
     end))
 end
 

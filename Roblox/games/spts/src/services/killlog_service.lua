@@ -60,6 +60,7 @@ local pollState = {
     initialLoadedRefreshed = false,
     lastKnownDeaths = 0,
     lastKnownKills = 0,
+    deathRetryAt = 0,
     nemesisByUid = {},
     nemesisByName = {},
 }
@@ -294,10 +295,11 @@ local function ensureSquadOnlineFresh()
 end
 
 local function onSquadMembersEvent(...)
-    local args = { ... }
-    if type(args[1]) == "table" then
-        args = args[1]
+    local first = select(1, ...)
+    if first ~= "SquadMembers" and (type(first) ~= "table" or first[1] ~= "SquadMembers") then
+        return
     end
+    local args = type(first) == "table" and first or { ... }
     if args[1] ~= "SquadMembers" then
         return
     end
@@ -594,6 +596,7 @@ function KillLogService.hasNearbyThreatPlayer(centerPos, radius, opts)
     local allowSquad = type(opts) ~= "table" or opts.allowSquad ~= false
     local localFS = (tonumber(State.getStat("FS")) or 0) * (tonumber(State.getDamageMultiplier()) or 1)
     local rawPP = tonumber(State.getStat("PP")) or 0
+    local myMaxHp = tonumber(State.getEffectiveMaxHp()) or 0
     local nearestPlr = nil
     local bestDist = r
     for _, plr in ipairs(Players:GetPlayers()) do
@@ -611,7 +614,26 @@ function KillLogService.hasNearbyThreatPlayer(centerPos, radius, opts)
                     local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
                     local enemyCanMeltUs = (enemyInvisPP ~= nil and rawPP > 0 and enemyInvisPP >= (rawPP * 10))
                     local isNemesis = select(1, KillLogService.isNemesis(plr)) == true
-                    local isHarmless = (maxHp > 0 and localFS >= (maxHp * 10) and (not enemyCanMeltUs) and (not isNemesis))
+                    local rep = tonumber(State.getPlayerReputation(plr)) or 0
+                    local intel = State.getPlayerPowerIntel(plr)
+                    local isGlassCannon = type(intel) == "table" and intel.isGlassCannon == true
+                    local intelPowerRatio = type(intel) == "table" and tonumber(intel.powerRatio) or nil
+                    local intelObservedDmg = type(intel) == "table" and tonumber(intel.observedDmg) or 0
+                    local intelTop100 = type(intel) == "table" and intel.lbPlace ~= nil and intel.lbPlace <= 100 and intel.isPowerBoard ~= false
+                    local isHostileMark = KillLogService.isBlackListed(plr)
+                        or KillLogService.isEnemySquadMember(plr)
+                        or KillLogService.isRevengeTarget(plr)
+                    local isHarmless = (maxHp > 0
+                        and localFS >= (maxHp * 10)
+                        and (not enemyCanMeltUs)
+                        and (not isNemesis)
+                        and (rep >= 0)
+                        and (not isGlassCannon)
+                        and (intelPowerRatio == nil or intelPowerRatio < 0.6)
+                        and (intelObservedDmg <= 0)
+                        and (not intelTop100)
+                        and (not isHostileMark)
+                        and (myMaxHp <= 0 or maxHp < (myMaxHp * 0.50)))
                     if not isHarmless then
                         local d = (pHrp.Position - centerPos).Magnitude
                         if d <= bestDist then
@@ -849,16 +871,18 @@ function KillLogService.getThreatSummary()
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
-            if KillLogService.isRevengeTarget(plr) then
+            local isFriend = State.isFriendCached(plr, false)
+            local isAlly = KillLogService.isAllySquadMember(plr)
+            if KillLogService.isRevengeTarget(plr) and not isFriend and not isAlly then
                 table.insert(revengePlayers, plr)
             end
-            if KillLogService.isBlackListed(plr) and not KillLogService.isAllySquadMember(plr) then
+            if KillLogService.isBlackListed(plr) and not isFriend and not KillLogService.isAllySquadMember(plr) then
                 table.insert(blackListPlayers, plr)
             end
-            if KillLogService.isAllySquadMember(plr) then
+            if isAlly then
                 table.insert(allyPlayers, plr)
             end
-            if KillLogService.isEnemySquadMember(plr) then
+            if KillLogService.isEnemySquadMember(plr) and not isFriend and not isAlly then
                 table.insert(enemyPlayers, plr)
             end
         end
@@ -963,6 +987,7 @@ function KillLogService.init()
     pollState.initialLoadedRefreshed = false
     pollState.lastKnownDeaths = tonumber(State.deaths) or 0
     pollState.lastKnownKills = (tonumber(State.repKills) or 0) + (tonumber(State.counterKills) or 0)
+    pollState.deathRetryAt = 0
     pollState.nemesisByUid = {}
     pollState.nemesisByName = {}
     resetSquadOnlineState(0)
@@ -996,8 +1021,18 @@ function KillLogService.step()
         return
     end
     if curDeaths ~= pollState.lastKnownDeaths or curKills ~= pollState.lastKnownKills then
+        local diedNow = curDeaths > pollState.lastKnownDeaths
         pollState.lastKnownDeaths = curDeaths
         pollState.lastKnownKills = curKills
+        if diedNow then
+            pollState.deathRetryAt = now + 3.0
+        end
+        lastAutoRefreshAt = now
+        KillLogService.refresh()
+        return
+    end
+    if (pollState.deathRetryAt or 0) > 0 and now >= pollState.deathRetryAt then
+        pollState.deathRetryAt = 0
         lastAutoRefreshAt = now
         KillLogService.refresh()
         return
@@ -1036,6 +1071,7 @@ function KillLogService.destroy()
     pollState.initialLoadedRefreshed = false
     pollState.lastKnownDeaths = 0
     pollState.lastKnownKills = 0
+    pollState.deathRetryAt = 0
     pollState.nemesisByUid = {}
     pollState.nemesisByName = {}
     appliedSquadPrivacy = {
