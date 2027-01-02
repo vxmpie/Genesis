@@ -23,7 +23,7 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(_EMOJI_RE.search(raw_cmds))
         self.assertIsNone(_DASH_RE.search(raw_cmds))
         self.assertEqual(discord_bot.GUILD_HUB_NAME, "Genesis Gamer Hub")
-        self.assertEqual(discord_bot.TOPOLOGY_VERSION, 7)
+        self.assertEqual(discord_bot.TOPOLOGY_VERSION, 8)
 
         for ch_name, topic in discord_bot.CHANNEL_TOPICS.items():
             self.assertNotIn("//", topic, f"Found // in topic for {ch_name}")
@@ -457,6 +457,8 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
             "lang": "dual",
             "channel_ids": {
                 "pc_alerts": "ch_pc_alerts",
+                "spts_milestones": "ch_spts_milestones",
+                "spts_alerts": "ch_spts_alerts",
                 "roblox_alerts": "ch_roblox_alerts",
                 "delta_key": "ch_delta_key",
                 "pc_console": "ch_pc_console",
@@ -465,6 +467,8 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
             },
             "board_message_ids": {
                 "pc_alerts": "msg_pc_alerts_hdr",
+                "spts_milestones": "msg_spts_milestones_hdr",
+                "spts_alerts": "msg_spts_alerts_hdr",
                 "roblox_alerts": "msg_roblox_alerts_hdr",
                 "delta_key": "msg_delta_key_pinned",
                 "pc_console": "msg_pc_console_pinned",
@@ -476,6 +480,8 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
 
         locked = discord_bot.get_locked_board_channel_ids(mock_state)
         self.assertIn("ch_delta_key", locked)
+        self.assertIn("ch_spts_milestones", locked)
+        self.assertIn("ch_spts_alerts", locked)
         self.assertIn("ch_roblox_alerts", locked)
         self.assertEqual(
             discord_bot.get_pinned_board_msg_id_for_channel("ch_pc_console", mock_state),
@@ -495,7 +501,7 @@ class TestDiscordBot(unittest.IsolatedAsyncioTestCase):
         ):
             payload_all, _ = await discord_bot._execute_command_action("purge_all_alerts", {"from_button": True})
             self.assertIn("All Alerts Cleared", payload_all["embeds"][0]["title"])
-            self.assertEqual(len(purge_calls), 6)
+            self.assertEqual(len(purge_calls), 8)
             self.assertTrue(all(c["keep_latest"] == 0 for c in purge_calls))
 
             google_call = next(c for c in purge_calls if c["channel_id"] == "ch_google")

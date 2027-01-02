@@ -78,8 +78,8 @@ UI_ICONS: dict[str, str] = {
 _DOT_SEP = "\u30fb"
 _MID_DOT = "\u00b7"
 
-# --- Casual Gamer Hub v5.5 Topology & Theme Constants ---
-TOPOLOGY_VERSION = 7
+# --- Casual Gamer Hub v5.6 Topology & Theme Constants ---
+TOPOLOGY_VERSION = 8
 GUILD_HUB_NAME = "Genesis Gamer Hub"
 BOT_HUB_NICK = "Genesis Core"
 HUD_PRESETS: tuple[str, ...] = ("default", "grinder", "host_ops", "minimal")
@@ -108,7 +108,8 @@ THEME_PRESETS: dict[str, dict] = {
         "categories": {
             "stats": f"{UI_ICONS['stats']} LIVE STATUS",
             "start": f"{UI_ICONS['start']} START HERE",
-            "roblox": f"{UI_ICONS['roblox']} ROBLOX ARCADE",
+            "spts": f"{UI_ICONS['swords']} SPTS COMMAND",
+            "roblox": f"{UI_ICONS['roblox']} ROBLOX & MUMU",
             "pc": f"{UI_ICONS['pc']} PC CONTROL",
             "feeds": f"{UI_ICONS['feeds']} NEWS & DROPS",
             "chill": f"{UI_ICONS['chill']} CHILL & VOICE",
@@ -125,7 +126,8 @@ THEME_PRESETS: dict[str, dict] = {
         "categories": {
             "stats": f"{UI_ICONS['stats']} MATCH TELEMETRY",
             "start": f"{UI_ICONS['crown']} CLAN BRIEFING",
-            "roblox": f"{UI_ICONS['swords']} GRIND ARENA",
+            "spts": f"{UI_ICONS['swords']} SPTS ARENA",
+            "roblox": f"{UI_ICONS['roblox']} ROBLOX & MUMU",
             "pc": f"{UI_ICONS['bolt']} RIG COMMAND",
             "feeds": f"{UI_ICONS['fire']} META & DROPS",
             "chill": f"{UI_ICONS['headphones']} COMMS & VODS",
@@ -142,7 +144,8 @@ THEME_PRESETS: dict[str, dict] = {
         "categories": {
             "stats": f"{UI_ICONS['stats']} SYS METRICS",
             "start": f"{UI_ICONS['guide']} DOCS & ONBOARD",
-            "roblox": f"{UI_ICONS['cpu']} ADB RUNTIME",
+            "spts": f"{UI_ICONS['swords']} SPTS RUNTIME",
+            "roblox": f"{UI_ICONS['cpu']} MUMU & ADB",
             "pc": f"{UI_ICONS['console']} HOST CONSOLE",
             "feeds": f"{UI_ICONS['robot']} AI & CVE RADAR",
             "chill": f"{UI_ICONS['chat']} STANDUP & VAULT",
@@ -159,7 +162,8 @@ THEME_PRESETS: dict[str, dict] = {
         "categories": {
             "stats": f"{UI_ICONS['stats']} SERVER PULSE",
             "start": f"{UI_ICONS['wave']} WELCOME DESK",
-            "roblox": f"{UI_ICONS['roblox']} GAME CORNER",
+            "spts": f"{UI_ICONS['swords']} SPTS CORNER",
+            "roblox": f"{UI_ICONS['roblox']} ROBLOX & MUMU",
             "pc": f"{UI_ICONS['pc']} TECH DECK",
             "feeds": f"{UI_ICONS['gift']} NEWS & FREEBIES",
             "chill": f"{UI_ICONS['chill']} LOUNGE & VOICE",
@@ -175,6 +179,7 @@ def get_theme_preset(theme: str | None = None) -> dict:
 
 CATEGORY_STATS = THEME_PRESETS["casual_gamer"]["categories"]["stats"]
 CATEGORY_START = THEME_PRESETS["casual_gamer"]["categories"]["start"]
+CATEGORY_SPTS = THEME_PRESETS["casual_gamer"]["categories"]["spts"]
 CATEGORY_ROBLOX = THEME_PRESETS["casual_gamer"]["categories"]["roblox"]
 CATEGORY_PC = THEME_PRESETS["casual_gamer"]["categories"]["pc"]
 CATEGORY_FEEDS = THEME_PRESETS["casual_gamer"]["categories"]["feeds"]
@@ -183,6 +188,7 @@ CATEGORY_CHILL = THEME_PRESETS["casual_gamer"]["categories"]["chill"]
 ALL_CATEGORIES = (
     CATEGORY_STATS,
     CATEGORY_START,
+    CATEGORY_SPTS,
     CATEGORY_ROBLOX,
     CATEGORY_PC,
     CATEGORY_FEEDS,
@@ -193,9 +199,11 @@ CHANNEL_NAMES: dict[str, str] = {
     "welcome_hub": normalize_discord_channel_name(f"{_txt_icon('wave')}{_DOT_SEP}welcome-hub", 0),
     "command_guide": normalize_discord_channel_name(f"{_txt_icon('guide')}{_DOT_SEP}command-guide", 0),
     "spts_live": normalize_discord_channel_name(f"{_txt_icon('swords')}{_DOT_SEP}spts-live", 0),
+    "spts_milestones": normalize_discord_channel_name(f"{_txt_icon('crown')}{_DOT_SEP}spts-milestones", 0),
+    "spts_alerts": normalize_discord_channel_name(f"{_txt_icon('siren')}{_DOT_SEP}spts-alerts", 0),
     "warnetopia_live": normalize_discord_channel_name(f"{_txt_icon('shop')}{_DOT_SEP}warnetopia-live", 0),
     "delta_key": normalize_discord_channel_name(f"{_txt_icon('key')}{_DOT_SEP}delta-key-hub", 0),
-    "roblox_alerts": normalize_discord_channel_name(f"{_txt_icon('siren')}{_DOT_SEP}roblox-alerts", 0),
+    "roblox_alerts": normalize_discord_channel_name(f"{_txt_icon('wrench')}{_DOT_SEP}mumu-recovery", 0),
     "pc_console": normalize_discord_channel_name(f"{_txt_icon('console')}{_DOT_SEP}pc-console", 0),
     "pc_alerts": normalize_discord_channel_name(f"{_txt_icon('warn')}{_DOT_SEP}pc-alerts", 0),
     "free_games": normalize_discord_channel_name(f"{_txt_icon('gift')}{_DOT_SEP}free-games", 0),
@@ -236,9 +244,11 @@ CHANNEL_TOPICS: dict[str, str] = {
     "welcome-hub": "Start here: server map, quick overview, and pick your ping roles | เริ่มต้นที่นี่: แผนที่เซิร์ฟเวอร์และเลือกยศแจ้งเตือน",
     "command-guide": "Slash commands, custom macros, and active news feeds | รวมคำสั่ง Slash Commands มาโครส่วนตัว และแหล่งข่าวทั้งหมด",
     "spts-live": "Live SPTS telemetry deck synced from MuMu ADB (stats, rates, quest, ETA) | แดชบอร์ด SPTS สดจาก MuMu ADB (สเตตัส เรท เควสต์ ETA)",
+    "spts-milestones": "SPTS Rank Up, Hero Rep 22-tier promotions, Zone Unlocks, PowerSense, x2 Skill Speed, PvP Session Summaries & Daily Recaps | อัปเดต Rank Up ยศฮีโร่ 22 ระดับ ปลดล็อกโซน PowerSense x2 Skill Speed สรุป PvP และรีแคปรายวัน",
+    "spts-alerts": "Critical SPTS in-game incidents: Death Forensics, Update Guard, Watchdog Stalls, Script Heartbeat Dead | แจ้งเตือนวิกฤต SPTS: วิเคราะห์การตาย Update Guard Watchdog ค้าง และสคริปต์หยุดทำงาน",
     "warnetopia-live": "Live Warnetopia shop & crafting status from MuMu ADB | สถานะร้าน Warnetopia และล็อกคราฟต์สดจาก MuMu ADB",
     "delta-key-hub": "Delta Key countdown timer, renew tips, and ADB key paste bay | นับถอยหลัง Delta Key วิธีต่ออายุ และวางคีย์ผ่าน ADB",
-    "roblox-alerts": "Dedicated alerts for MuMu crashes, script stalls, milestones, and recoveries | แจ้งเตือนเฉพาะ MuMu ล่ม สคริปต์หลุด milestone และกู้คืนอัตโนมัติ",
+    "mumu-recovery": "MuMu crashes, Error 277 reconnects, and Watchdog RESOLVED recoveries | แจ้งเตือน MuMu ล่ม Error 277 และสถานะกู้คืนอัตโนมัติ (Watchdog RESOLVED)",
     "pc-console": "Clean PC control panel: RAM Boost, MuMu Fleet, deep clean, and screenshots | แผงควบคุมพีซี: เคลียร์แรม ดูจอ MuMu ล้างขยะ และแคปจอ",
     "pc-alerts": "System alerts for RAM spikes, VM disk warnings, drift, and auto-clean | แจ้งเตือนระบบเครื่อง แรมเต็ม ดิสก์ VM และล้างขยะอัตโนมัติ",
     "free-games": "100% off Epic Games and PC giveaway drops | แจ้งเตือนเกมแจกฟรี 100% บน Epic Games และ PC",
@@ -366,7 +376,8 @@ def build_welcome_hub_payload(
     server_map_lines = [
         f"**{cats['stats']}** - Real-time PC, MuMu, SPTS, and Delta Key counters",
         f"**{cats['start']}** - {_ch_mention(cm, 'welcome_hub', 'welcome-hub')} | {_ch_mention(cm, 'command_guide', 'command-guide')}",
-        f"**{cats['roblox']}** - {_ch_mention(cm, 'spts_live', 'spts-live')} | {_ch_mention(cm, 'warnetopia_live', 'warnetopia-live')} | {_ch_mention(cm, 'delta_key', 'delta-key-hub')} | {_ch_mention(cm, 'roblox_alerts', 'roblox-alerts')}",
+        f"**{cats['spts']}** - {_ch_mention(cm, 'spts_live', 'spts-live')} | {_ch_mention(cm, 'spts_milestones', 'spts-milestones')} | {_ch_mention(cm, 'spts_alerts', 'spts-alerts')}",
+        f"**{cats['roblox']}** - {_ch_mention(cm, 'warnetopia_live', 'warnetopia-live')} | {_ch_mention(cm, 'delta_key', 'delta-key-hub')} | {_ch_mention(cm, 'roblox_alerts', 'mumu-recovery')}",
         f"**{cats['pc']}** - {_ch_mention(cm, 'pc_console', 'pc-console')} | {_ch_mention(cm, 'pc_alerts', 'pc-alerts')}",
         f"**{cats['feeds']}** - {_ch_mention(cm, 'free_games', 'free-games')} | {_ch_mention(cm, 'google_ai_radar', 'google-ai-radar')} | {_ch_mention(cm, 'tech_and_ai', 'tech-and-ai')} | {_ch_mention(cm, 'world_pulse', 'world-pulse')}",
         f"**{cats['chill']}** - {_ch_mention(cm, 'chill_chat', 'chill-chat')} | {_ch_mention(cm, 'clips_media', 'clips-media')} | {_ch_mention(cm, 'my_vault', 'my-vault')}",
@@ -395,7 +406,7 @@ def build_welcome_hub_payload(
         "color": int(preset["accent_color"]),
         "fields": [
             {
-                "name": tr(mode, "Server Map (6 Sections)", "แผนที่เซิร์ฟเวอร์ (6 หมวด)"),
+                "name": tr(mode, "Server Map (7 Sections)", "แผนที่เซิร์ฟเวอร์ (7 หมวด)"),
                 "value": "\n".join(server_map_lines)[:1020],
                 "inline": False,
             },
@@ -1282,24 +1293,78 @@ def build_delta_key_hub_payload(snap: dict | None, lang: str | None = "dual") ->
     return {"embeds": [embed], "components": components}
 
 
-def build_roblox_alerts_header_payload(lang: str | None = "dual") -> dict:
+def build_spts_milestones_header_payload(lang: str | None = "dual") -> dict:
     mode = normalize_lang(lang)
     embed = {
-        "title": f"{UI_ICONS['siren']} {tr(mode, 'ROBLOX WATCHDOG & MILESTONE FEED', 'ห้องแจ้งเตือน MuMu และ Milestone')}",
+        "title": f"{UI_ICONS['crown']} {tr(mode, 'SPTS MILESTONES & RECAP FEED', 'ห้องอัปเดต SPTS Milestone และสรุปรายวัน')}",
         "description": tr_block(
             mode,
-            "Receives MuMu crashes, script stalls (with PNG screenshot), watchdog recoveries, and live SPTS milestones.",
-            "รับแจ้งเตือน MuMu ล่ม สคริปต์หลุด (พร้อมภาพหน้าจอ) การกู้คืนอัตโนมัติ และ SPTS milestone",
+            "Receives SPTS Rank Up, Hero Rep 22-tier promotions, Zone Unlocks, PowerSense, x2 Skill Speed, PvP Session Summaries, and Midnight Recaps.",
+            "รับแจ้งเตือน Rank Up ยศฮีโร่ 22 ระดับ ปลดล็อกโซน PowerSense x2 Skill Speed สรุป PvP และรีแคปเที่ยงคืน",
         ),
-        "color": 0x38BDF8,
-        "footer": {"text": f"{GUILD_HUB_NAME} | Dedicated Roblox Alert Route | Lang: {mode.upper()}"},
+        "color": 0xF59E0B,
+        "footer": {"text": f"{GUILD_HUB_NAME} | Dedicated SPTS Milestones Route | Lang: {mode.upper()}"},
         "timestamp": _utc_iso_now(),
     }
     components = [
         {
             "type": 1,
             "components": [
-                {"type": 2, "style": 4, "label": tr(mode, "Sweep Roblox Alerts", "ล้างแจ้งเตือน"), "custom_id": "cmd:purge_roblox_alerts", "emoji": _emoji("trash")},
+                {"type": 2, "style": 4, "label": tr(mode, "Sweep Milestones", "ล้างแจ้งเตือน"), "custom_id": "cmd:purge_spts_milestones", "emoji": _emoji("trash")},
+                {"type": 2, "style": 2, "label": tr(mode, "Refresh SPTS", "รีเฟรช SPTS"), "custom_id": "cmd:spts_refresh", "emoji": _emoji("refresh")},
+                {"type": 2, "style": 2, "label": tr(mode, "Growth Chart", "กราฟเติบโต"), "custom_id": "cmd:spts_chart", "emoji": _emoji("chart")},
+                {"type": 2, "style": 1, "label": tr(mode, "Boss Report", "รายงานรายวัน"), "custom_id": "cmd:boss_report", "emoji": _emoji("crown")},
+            ],
+        }
+    ]
+    return {"embeds": [embed], "components": components}
+
+
+def build_spts_alerts_header_payload(lang: str | None = "dual") -> dict:
+    mode = normalize_lang(lang)
+    embed = {
+        "title": f"{UI_ICONS['siren']} {tr(mode, 'SPTS CRITICAL INCIDENT FEED', 'ห้องแจ้งเตือนวิกฤต SPTS')}",
+        "description": tr_block(
+            mode,
+            "Receives critical SPTS in-game incidents: Death Forensics, Update Guard pauses/diffs, Watchdog Stalls, and Script Heartbeat Dead alerts.",
+            "รับแจ้งเตือนเหตุการณ์วิกฤตในเกม SPTS: วิเคราะห์การตาย Update Guard Watchdog ค้าง และสคริปต์หยุดทำงาน",
+        ),
+        "color": 0xEF4444,
+        "footer": {"text": f"{GUILD_HUB_NAME} | Dedicated SPTS Critical Alert Route | Lang: {mode.upper()}"},
+        "timestamp": _utc_iso_now(),
+    }
+    components = [
+        {
+            "type": 1,
+            "components": [
+                {"type": 2, "style": 4, "label": tr(mode, "Sweep SPTS Alerts", "ล้างแจ้งเตือน"), "custom_id": "cmd:purge_spts_alerts", "emoji": _emoji("trash")},
+                {"type": 2, "style": 2, "label": tr(mode, "Refresh SPTS", "รีเฟรช SPTS"), "custom_id": "cmd:spts_refresh", "emoji": _emoji("refresh")},
+                {"type": 2, "style": 2, "label": tr(mode, "Snap MuMu", "แคปจอ"), "custom_id": "cmd:screenshot_mumu", "emoji": _emoji("camera")},
+                {"type": 2, "style": 1, "label": tr(mode, "Audit & Sync", "ตรวจและซิงค์"), "custom_id": "cmd:spts_audit_sync", "emoji": _emoji("wrench")},
+            ],
+        }
+    ]
+    return {"embeds": [embed], "components": components}
+
+
+def build_roblox_alerts_header_payload(lang: str | None = "dual") -> dict:
+    mode = normalize_lang(lang)
+    embed = {
+        "title": f"{UI_ICONS['wrench']} {tr(mode, 'MUMU RECOVERY & WATCHDOG FEED', 'ห้องกู้คืน MuMu และ Watchdog')}",
+        "description": tr_block(
+            mode,
+            "Receives MuMu crashes, Error 277 reconnects, and Watchdog RESOLVED recoveries (with screenshots when available).",
+            "รับแจ้งเตือน MuMu ล่ม Error 277 และสถานะกู้คืนอัตโนมัติ (Watchdog RESOLVED)",
+        ),
+        "color": 0x38BDF8,
+        "footer": {"text": f"{GUILD_HUB_NAME} | Dedicated MuMu Recovery Route | Lang: {mode.upper()}"},
+        "timestamp": _utc_iso_now(),
+    }
+    components = [
+        {
+            "type": 1,
+            "components": [
+                {"type": 2, "style": 4, "label": tr(mode, "Sweep Recovery Log", "ล้างแจ้งเตือน"), "custom_id": "cmd:purge_roblox_alerts", "emoji": _emoji("trash")},
                 {"type": 2, "style": 2, "label": tr(mode, "MuMu Fleet", "ดูจอ MuMu"), "custom_id": "cmd:mumu", "emoji": _emoji("phone")},
                 {"type": 2, "style": 2, "label": tr(mode, "Snap MuMu", "แคปจอ"), "custom_id": "cmd:screenshot_mumu", "emoji": _emoji("camera")},
                 {"type": 2, "style": 1, "label": tr(mode, "Recover All", "กู้คืนทุกจอ"), "custom_id": "cmd:recover", "emoji": _emoji("siren")},
@@ -1565,18 +1630,20 @@ def build_server_blueprint_markdown(state: dict | None = None, slash_commands: l
         "- Onboarding & Support: `Verify Member` (`Member` role) + `Open Support Ticket` (private thread)",
         "- Diagnostics: `/server-doctor` health audit (0-100 score + 1-click auto-repair)",
         "- Telemetry Bridge: Live MuMu ADB (`spts_diag.json`, `warnetopia_diag.json`, `delta_key_state.json`, `spts_growth_history.json`)",
-        "- Alert Routing: Smart Multi-Channel Router (`pc_alerts`, `roblox_alerts`, `delta_key`) with webhook fallback",
+        "- Alert Routing: Smart Multi-Channel Router (`pc_alerts`, `spts_milestones`, `spts_alerts`, `roblox_alerts`/`mumu-recovery`, `delta_key`) with webhook fallback",
         "",
-        "## 2. Six-Section Topology & Channel Map",
+        "## 2. Seven-Section Topology & Channel Map",
         "| Section | Channel | Type | Access | Route / ID |",
         "| --- | --- | --- | --- | --- |",
         "| LIVE STATUS | PC / MuMu / SPTS / Key counters | Voice (4) | Locked view | HUD updater (6m) + Live Presence |",
         f"| START HERE | welcome-hub | Text | Read-only board | `{ch_map.get('welcome_hub', 'unprovisioned')}` |",
         f"| START HERE | command-guide | Text | Read-only board | `{ch_map.get('command_guide', 'unprovisioned')}` |",
-        f"| ROBLOX ARCADE | spts-live | Text | Read-only board | `{ch_map.get('spts_live', 'unprovisioned')}` |",
-        f"| ROBLOX ARCADE | warnetopia-live | Text | Read-only board | `{ch_map.get('warnetopia_live', 'unprovisioned')}` |",
-        f"| ROBLOX ARCADE | delta-key-hub | Text | Read-only board | `{ch_map.get('delta_key', 'unprovisioned')}` |",
-        f"| ROBLOX ARCADE | roblox-alerts | Text | Read-only alerts | `{ch_map.get('roblox_alerts', 'unprovisioned')}` |",
+        f"| SPTS COMMAND | spts-live | Text | Read-only board | `{ch_map.get('spts_live', 'unprovisioned')}` |",
+        f"| SPTS COMMAND | spts-milestones | Text | Read-only feed | `{ch_map.get('spts_milestones', 'unprovisioned')}` |",
+        f"| SPTS COMMAND | spts-alerts | Text | Read-only alerts | `{ch_map.get('spts_alerts', 'unprovisioned')}` |",
+        f"| ROBLOX & MUMU | warnetopia-live | Text | Read-only board | `{ch_map.get('warnetopia_live', 'unprovisioned')}` |",
+        f"| ROBLOX & MUMU | delta-key-hub | Text | Read-only board | `{ch_map.get('delta_key', 'unprovisioned')}` |",
+        f"| ROBLOX & MUMU | mumu-recovery | Text | Read-only alerts | `{ch_map.get('roblox_alerts', 'unprovisioned')}` |",
         f"| PC CONTROL | pc-console | Text | Read-only board | `{ch_map.get('pc_console', 'unprovisioned')}` |",
         f"| PC CONTROL | pc-alerts | Text | Read-only alerts | `{ch_map.get('pc_alerts', 'unprovisioned')}` |",
         f"| NEWS & DROPS | free-games | Text | Read-only feed | `{ch_map.get('free_games', 'unprovisioned')}` |",
@@ -1623,15 +1690,16 @@ def build_server_blueprint_markdown(state: dict | None = None, slash_commands: l
             "- Dark-mode palette: `#0D1117` canvas, `#161B22` card, `#21262D` grid, gold/cyan/emerald/red series.",
             "- `render_pc_telemetry_chart_png`: Dual-line RAM + CPU chart with 80% warning threshold and min/avg/now legend.",
             "- `render_spts_growth_chart_png`: Growth curve from `spts_growth_history.json` with delta %, Shards/Kills summary, and `<2` sample fallback card.",
-            "- Scheduled daily digests: Morning Briefing (08:30 -> `#world-pulse`) and Midnight 24h SPTS Growth Recap (00:05 -> `#roblox-alerts` with PNG chart).",
+            "- Scheduled daily digests: Morning Briefing (08:30 -> `#world-pulse`) and Midnight 24h SPTS Growth Recap (00:05 -> `#spts-milestones` with PNG chart).",
             "",
             "## 6. Smart Multi-Channel Alert Routing Matrix",
             "| Event Type | Target Route | Channel | Ping Role (Critical) |",
             "| --- | --- | --- | --- |",
             "| `delta_key_alert` | `delta_key` | `delta-key-hub` | `Roblox Ping` |",
-            "| `script_dead` | `roblox_alerts` | `roblox-alerts` | `Roblox Ping` |",
-            "| `mumu_crash` | `roblox_alerts` | `roblox-alerts` | `Roblox Ping` |",
-            "| `watchdog_recovery` | `roblox_alerts` | `roblox-alerts` | - |",
+            "| `rank_up` / `hero_rep_tier` / `zone_unlock` / `powersense_unlocked` / `x2_skill_speed_ready` / PvP & Daily Recaps | `spts_milestones` | `spts-milestones` | `Roblox Ping` |",
+            "| `death_forensics` / `update_guard` / `watchdog_stalled` / `script_dead` | `spts_alerts` | `spts-alerts` | `Roblox Ping` |",
+            "| `mumu_crash` | `roblox_alerts` | `mumu-recovery` | `Roblox Ping` |",
+            "| `watchdog_recovery` | `roblox_alerts` | `mumu-recovery` | - |",
             "| `ram_critical` / `vm_disk_critical` | `pc_alerts` | `pc-alerts` | `PC Alerts` |",
             "| `startup` / `drift` / `tunnel_change` / `net_outage` / `auto_clean` / `test` | `pc_alerts` | `pc-alerts` | - |",
             "",

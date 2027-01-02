@@ -60,6 +60,7 @@ from backend.services.discord_templates import (
     CATEGORY_FEEDS,
     CATEGORY_PC,
     CATEGORY_ROBLOX,
+    CATEGORY_SPTS,
     CATEGORY_START,
     CATEGORY_STATS,
     CHANNEL_NAMES,
@@ -80,8 +81,10 @@ from backend.services.discord_templates import (
     build_pvp_session_summary_payload,
     build_roblox_alerts_header_payload,
     build_server_blueprint_markdown,
+    build_spts_alerts_header_payload,
     build_spts_board_payload,
     build_spts_chart_components,
+    build_spts_milestones_header_payload,
     build_vault_header_payload,
     build_warnetopia_board_payload,
     build_welcome_hub_payload,
@@ -1215,6 +1218,8 @@ def get_locked_board_channel_ids(state: dict | None = None) -> set[str]:
             "welcome_hub",
             "command_guide",
             "spts_live",
+            "spts_milestones",
+            "spts_alerts",
             "warnetopia_live",
             "delta_key",
             "roblox_alerts",
@@ -1469,6 +1474,22 @@ async def refresh_delta_key_hub(bot_token: str | None = None, snap: dict | None 
 
 
 async def refresh_alert_headers(bot_token: str | None = None) -> dict:
+    r_spts_milestones = await _refresh_named_board(
+        "spts_milestones",
+        "",
+        "",
+        lambda lang: build_spts_milestones_header_payload(lang=lang),
+        bot_token=bot_token,
+        pin=True,
+    )
+    r_spts_alerts = await _refresh_named_board(
+        "spts_alerts",
+        "",
+        "",
+        lambda lang: build_spts_alerts_header_payload(lang=lang),
+        bot_token=bot_token,
+        pin=True,
+    )
     r_roblox = await _refresh_named_board(
         "roblox_alerts",
         "",
@@ -1485,7 +1506,13 @@ async def refresh_alert_headers(bot_token: str | None = None) -> dict:
         bot_token=bot_token,
         pin=True,
     )
-    return {"ok": True, "roblox_alerts": r_roblox, "pc_alerts": r_pc}
+    return {
+        "ok": True,
+        "spts_milestones": r_spts_milestones,
+        "spts_alerts": r_spts_alerts,
+        "roblox_alerts": r_roblox,
+        "pc_alerts": r_pc,
+    }
 
 
 async def refresh_vault_header(bot_token: str | None = None) -> dict:
@@ -1785,24 +1812,29 @@ async def provision_guild_station(
         target_name=cats["start"], ch_type=4, position=1,
         legacy_names=_theme_cat_legacy("start", ("[01] START HERE",)),
     )
+    cat_spts = await _safe_ch(
+        "cat_spts", None,
+        target_name=cats["spts"], ch_type=4, position=2,
+        legacy_names=_theme_cat_legacy("spts", ("SPTS COMMAND",)),
+    )
     cat_roblox = await _safe_ch(
         "cat_roblox", None,
-        target_name=cats["roblox"], ch_type=4, position=2,
-        legacy_names=_theme_cat_legacy("roblox", ("[02] ROBLOX ARCADE",)),
+        target_name=cats["roblox"], ch_type=4, position=3,
+        legacy_names=_theme_cat_legacy("roblox", ("[02] ROBLOX ARCADE", "ROBLOX ARCADE")),
     )
     cat_pc = await _safe_ch(
         "cat_pc", None,
-        target_name=cats["pc"], ch_type=4, position=3,
+        target_name=cats["pc"], ch_type=4, position=4,
         legacy_names=_theme_cat_legacy("pc", ("[03] PC CONTROL", "[01] BRIDGE COMMAND", "// OPERATIONS CORE", "// [01] BRIDGE COMMAND DECK")),
     )
     cat_feeds = await _safe_ch(
         "cat_feeds", None,
-        target_name=cats["feeds"], ch_type=4, position=4,
+        target_name=cats["feeds"], ch_type=4, position=5,
         legacy_names=_theme_cat_legacy("feeds", ("[04] NEWS & DROPS", "[02] INTEL CORTEX", "// [02] OMNISCIENT INTEL CORTEX")),
     )
     cat_chill = await _safe_ch(
         "cat_chill", None,
-        target_name=cats["chill"], ch_type=4, position=5,
+        target_name=cats["chill"], ch_type=4, position=6,
         legacy_names=_theme_cat_legacy("chill", ("[05] CHILL & VOICE", "[03] CREW QUARTERS", "// PERSONAL LOUNGE", "// [03] CREW QUARTERS")),
     )
 
@@ -1866,10 +1898,12 @@ async def provision_guild_station(
     channel_specs = [
         ("welcome_hub", _pid(cat_start), 0, readonly_ow, ("welcome-hub",), prev_ch_map.get("welcome_hub"), CHANNEL_TOPICS["welcome-hub"]),
         ("command_guide", _pid(cat_start), 1, readonly_ow, ("command-guide", "command-wall"), prev_ch_map.get("command_guide") or state.get("command_wall_channel_id"), CHANNEL_TOPICS["command-guide"]),
-        ("spts_live", _pid(cat_roblox), 0, readonly_ow, ("spts-live",), prev_ch_map.get("spts_live"), CHANNEL_TOPICS["spts-live"]),
-        ("warnetopia_live", _pid(cat_roblox), 1, readonly_ow, ("warnetopia-live",), prev_ch_map.get("warnetopia_live"), CHANNEL_TOPICS["warnetopia-live"]),
-        ("delta_key", _pid(cat_roblox), 2, readonly_ow, ("delta-key-hub",), prev_ch_map.get("delta_key"), CHANNEL_TOPICS["delta-key-hub"]),
-        ("roblox_alerts", _pid(cat_roblox), 3, readonly_ow, ("roblox-alerts",), prev_ch_map.get("roblox_alerts"), CHANNEL_TOPICS["roblox-alerts"]),
+        ("spts_live", _pid(cat_spts), 0, readonly_ow, ("spts-live",), prev_ch_map.get("spts_live"), CHANNEL_TOPICS["spts-live"]),
+        ("spts_milestones", _pid(cat_spts), 1, readonly_ow, ("spts-milestones",), prev_ch_map.get("spts_milestones"), CHANNEL_TOPICS["spts-milestones"]),
+        ("spts_alerts", _pid(cat_spts), 2, readonly_ow, ("spts-alerts",), prev_ch_map.get("spts_alerts"), CHANNEL_TOPICS["spts-alerts"]),
+        ("warnetopia_live", _pid(cat_roblox), 0, readonly_ow, ("warnetopia-live",), prev_ch_map.get("warnetopia_live"), CHANNEL_TOPICS["warnetopia-live"]),
+        ("delta_key", _pid(cat_roblox), 1, readonly_ow, ("delta-key-hub",), prev_ch_map.get("delta_key"), CHANNEL_TOPICS["delta-key-hub"]),
+        ("roblox_alerts", _pid(cat_roblox), 2, readonly_ow, ("mumu-recovery", "roblox-alerts"), prev_ch_map.get("roblox_alerts"), CHANNEL_TOPICS["mumu-recovery"]),
         ("pc_console", _pid(cat_pc), 0, readonly_ow, ("pc-console", "bridge-command", "command-deck"), prev_ch_map.get("pc_console") or state.get("command_deck_channel_id"), CHANNEL_TOPICS["pc-console"]),
         ("pc_alerts", _pid(cat_pc), 1, readonly_ow, ("pc-alerts", "reactor-telemetry", "dashboard"), prev_ch_map.get("pc_alerts") or dash_ch_id or state.get("reactor_channel_id"), CHANNEL_TOPICS["pc-alerts"]),
         ("free_games", _pid(cat_feeds), 0, readonly_ow, ("free-games", "free-games-loot"), prev_ch_map.get("free_games") or prev_intel.get("loot"), CHANNEL_TOPICS["free-games"]),
@@ -1933,7 +1967,7 @@ async def provision_guild_station(
             except Exception as exc:
                 warnings.append(f"retire_{cid}: {sanitize_error_text(str(exc), bot_token=token)}")
 
-    keep_cat_ids = {cid for cid in (_pid(cat_stats), _pid(cat_start), _pid(cat_roblox), _pid(cat_pc), _pid(cat_feeds), _pid(cat_chill)) if cid}
+    keep_cat_ids = {cid for cid in (_pid(cat_stats), _pid(cat_start), _pid(cat_spts), _pid(cat_roblox), _pid(cat_pc), _pid(cat_feeds), _pid(cat_chill)) if cid}
     try:
         _, latest_channels, _ = await _discord_api("GET", f"/guilds/{guild_id}/channels", token)
         if isinstance(latest_channels, list):
@@ -2067,23 +2101,25 @@ async def build_server_doctor_payload(bot_token: str | None = None, lang: str | 
     if not guild_ok:
         fixes.append("Ensure bot is in the guild with Manage Channels & Roles permissions.")
 
+    expected_cats = len(ALL_CATEGORIES)
     cats_found = sum(1 for c in guild_channels if c.get("type") == 4)
-    cats_ok = cats_found >= 6
-    checks.append(("Categories (6)", cats_ok, 10, f"{cats_found}/6"))
+    cats_ok = cats_found >= expected_cats
+    checks.append((f"Categories ({expected_cats})", cats_ok, 10, f"{cats_found}/{expected_cats}"))
     if not cats_ok:
         fixes.append("Click **Auto-Repair Now** to restore missing categories.")
 
     existing_ids = {str(c.get("id", "")) for c in guild_channels}
     expected_text_keys = (
-        "welcome_hub", "command_guide", "spts_live", "warnetopia_live", "delta_key",
-        "roblox_alerts", "pc_console", "pc_alerts", "free_games", "google_ai_radar",
-        "tech_and_ai", "world_pulse", "chill_chat", "clips_media", "my_vault",
+        "welcome_hub", "command_guide", "spts_live", "spts_milestones", "spts_alerts",
+        "warnetopia_live", "delta_key", "roblox_alerts", "pc_console", "pc_alerts",
+        "free_games", "google_ai_radar", "tech_and_ai", "world_pulse",
+        "chill_chat", "clips_media", "my_vault",
     )
     txt_found = sum(
         1 for k in expected_text_keys if str(ch_map.get(k, "") or "") and (not existing_ids or str(ch_map.get(k)) in existing_ids)
     )
     txt_ok = txt_found == len(expected_text_keys)
-    checks.append(("Text Channels (15)", txt_ok, 20, f"{txt_found}/15"))
+    checks.append((f"Text Channels ({len(expected_text_keys)})", txt_ok, 20, f"{txt_found}/{len(expected_text_keys)}"))
     if not txt_ok:
         fixes.append("Missing text channel(s); run `/setup-server` to recreate cleanly.")
 
@@ -2192,6 +2228,8 @@ async def purge_all_station_alerts(limit: int = 200) -> dict:
         "welcome_hub",
         "command_guide",
         "spts_live",
+        "spts_milestones",
+        "spts_alerts",
         "warnetopia_live",
         "delta_key",
         "roblox_alerts",
@@ -2515,11 +2553,11 @@ async def _maybe_emit_pvp_session_summary(
         )
         token = str(bot_token or "").strip() or discord_bot_service._get_bot_token()
         state = load_station_state()
-        roblox_alerts_cid = _get_channel_id(state, "roblox_alerts")
-        if token and roblox_alerts_cid:
+        target_cid = _get_channel_id(state, "spts_milestones") or _get_channel_id(state, "roblox_alerts")
+        if token and target_cid:
             await _discord_api(
                 "POST",
-                f"/channels/{roblox_alerts_cid}/messages",
+                f"/channels/{target_cid}/messages",
                 token,
                 payload=summary_payload,
             )
@@ -2576,7 +2614,7 @@ async def _execute_command_action(
                 {
                     "title": f"{UI_ICONS['green']} {tr(lang, 'Genesis Hub v5.5 Synced', 'ซิงค์โครงสร้าง v5.5 เรียบร้อย')}" if ok else f"{UI_ICONS['warn']} Server Setup Failed",
                     "description": (
-                        f"Theme: `{res.get('theme', 'casual_gamer')}` | Categories: `6` | Commands: `{len(res.get('commands_registered', []))}` | Topology: `v{res.get('topology_version', TOPOLOGY_VERSION)}`{warn_suffix}"
+                        f"Theme: `{res.get('theme', 'casual_gamer')}` | Categories: `{len(ALL_CATEGORIES)}` | Commands: `{len(res.get('commands_registered', []))}` | Topology: `v{res.get('topology_version', TOPOLOGY_VERSION)}`{warn_suffix}"
                         if ok
                         else str(res.get("error", "Unknown error"))
                     ),
@@ -2601,8 +2639,8 @@ async def _execute_command_action(
                     "title": f"{UI_ICONS['doc']} {tr(lang, 'Server Blueprint Exported', 'ส่งออกพิมพ์เขียวเซิร์ฟเวอร์เรียบร้อย')}",
                     "description": tr_block(
                         lang,
-                        "Portfolio architecture spec attached as `genesis_gamer_hub_blueprint.md` (6 sections, themes, 2-way remote matrix, PNG charts, `/server-doctor`, and slash commands).",
-                        "แนบไฟล์สเปกสถาปัตยกรรม `genesis_gamer_hub_blueprint.md` เรียบร้อยแล้ว (ครบ 6 หมวด ธีม รีโมต 2 ทาง กราฟ PNG และคำสั่งทั้งหมด)",
+                        "Portfolio architecture spec attached as `genesis_gamer_hub_blueprint.md` (7 sections, themes, 2-way remote matrix, PNG charts, `/server-doctor`, and slash commands).",
+                        "แนบไฟล์สเปกสถาปัตยกรรม `genesis_gamer_hub_blueprint.md` เรียบร้อยแล้ว (ครบ 7 หมวด ธีม รีโมต 2 ทาง กราฟ PNG และคำสั่งทั้งหมด)",
                     ),
                     "color": 0x06B6D4,
                     "timestamp": _utc_iso_now(),
@@ -3582,8 +3620,14 @@ async def _execute_command_action(
     if action == "purge":
         return await _purge_single_routed_channel("pc_alerts", "PC Alerts", lang, int(opts.get("limit") or 100)), None
 
+    if action == "purge_spts_milestones":
+        return await _purge_single_routed_channel("spts_milestones", "SPTS Milestones", lang, int(opts.get("limit") or 100)), None
+
+    if action == "purge_spts_alerts":
+        return await _purge_single_routed_channel("spts_alerts", "SPTS Alerts", lang, int(opts.get("limit") or 100)), None
+
     if action == "purge_roblox_alerts":
-        return await _purge_single_routed_channel("roblox_alerts", "Roblox Alerts", lang, int(opts.get("limit") or 100)), None
+        return await _purge_single_routed_channel("roblox_alerts", "MuMu Recovery", lang, int(opts.get("limit") or 100)), None
 
     if action == "purge_delta_key":
         return await _purge_single_routed_channel("delta_key", "Delta Key", lang, int(opts.get("limit") or 100)), None
@@ -3919,6 +3963,30 @@ def evaluate_spts_milestone_alerts(
     return emitted, next_state
 
 
+_SPTS_MILESTONE_ALERT_KEYS: frozenset[str] = frozenset({
+    "rank_up",
+    "hero_rep_tier",
+    "zone_unlock",
+    "tier_unlock",
+    "powersense_unlocked",
+    "x2_skill_speed_ready",
+})
+
+_SPTS_CRITICAL_ALERT_KEYS: frozenset[str] = frozenset({
+    "death_forensics",
+    "update_guard",
+    "watchdog_stalled",
+})
+
+
+def _resolve_spts_alert_channel_id(state: dict, alert_key: str) -> str:
+    if alert_key in _SPTS_CRITICAL_ALERT_KEYS:
+        return _get_channel_id(state, "spts_alerts") or _get_channel_id(state, "roblox_alerts")
+    if alert_key in _SPTS_MILESTONE_ALERT_KEYS:
+        return _get_channel_id(state, "spts_milestones") or _get_channel_id(state, "roblox_alerts")
+    return _get_channel_id(state, "roblox_alerts")
+
+
 async def check_and_dispatch_spts_milestones(
     bot_token: str | None = None,
     spts_snap: dict | None = None,
@@ -4105,19 +4173,22 @@ async def check_and_dispatch_spts_milestones(
     if not alerts:
         return []
 
-    roblox_alerts_cid = _get_channel_id(state, "roblox_alerts")
     roles = state.get("roles", {}) if isinstance(state.get("roles"), dict) else {}
     ping_role = str(roles.get("ping_roblox") or "").strip()
     dispatched: list[str] = []
+    any_target = any(_resolve_spts_alert_channel_id(state, k) for k, _sev, _e in alerts)
 
-    if token and roblox_alerts_cid:
+    if token and any_target:
         for alert_key, severity, embed in alerts:
+            target_cid = _resolve_spts_alert_channel_id(state, alert_key)
+            if not target_cid:
+                continue
             payload: dict = {"embeds": [embed]}
             if ping_role and should_ping_role(alert_key, severity, state):
                 payload["content"] = f"<@&{ping_role}>"
                 payload["allowed_mentions"] = {"roles": [ping_role]}
             st_post, _, _ = await _discord_api(
-                "POST", f"/channels/{roblox_alerts_cid}/messages", token, payload=payload
+                "POST", f"/channels/{target_cid}/messages", token, payload=payload
             )
             if 200 <= st_post < 300:
                 dispatched.append(alert_key)
@@ -4933,14 +5004,14 @@ class DiscordBotService:
                     today_str = now.strftime("%Y-%m-%d")
                     state = load_station_state()
                     token = self._get_bot_token()
-                    roblox_alerts_cid = _get_channel_id(state, "roblox_alerts")
-                    if token and roblox_alerts_cid and state.get("last_midnight_recap_date") != today_str:
+                    target_cid = _get_channel_id(state, "spts_milestones") or _get_channel_id(state, "roblox_alerts")
+                    if token and target_cid and state.get("last_midnight_recap_date") != today_str:
                         lang = get_current_lang()
                         payload, files = await _build_boss_report_response(lang, date_label=today_str)
                         raw_body, ctype = encode_multipart_form_data(payload, files)
                         st, _, _ = await _discord_api(
                             "POST",
-                            f"/channels/{roblox_alerts_cid}/messages",
+                            f"/channels/{target_cid}/messages",
                             token,
                             raw_body=raw_body,
                             content_type=ctype,

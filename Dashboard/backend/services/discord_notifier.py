@@ -53,7 +53,7 @@ EVENT_TOGGLE_MAP: dict[str, str] = {
 
 EVENT_CHANNEL_ROUTE_MAP: dict[str, str] = {
     "delta_key_alert": "delta_key",
-    "script_dead": "roblox_alerts",
+    "script_dead": "spts_alerts",
     "mumu_crash": "roblox_alerts",
     "watchdog_recovery": "roblox_alerts",
     "startup": "pc_alerts",
@@ -67,10 +67,31 @@ EVENT_CHANNEL_ROUTE_MAP: dict[str, str] = {
 }
 
 ROUTE_CRITICAL_ROLE_KEY: dict[str, str] = {
+    "spts_alerts": "ping_roblox",
+    "spts_milestones": "ping_roblox",
     "roblox_alerts": "ping_roblox",
     "delta_key": "ping_roblox",
     "pc_alerts": "ping_pc",
 }
+
+_ROUTE_FALLBACK_MAP: dict[str, str] = {
+    "spts_alerts": "roblox_alerts",
+    "spts_milestones": "roblox_alerts",
+}
+
+
+def _resolve_route_channel_id(ch_map: dict, route: str) -> str:
+    if not isinstance(ch_map, dict) or not route:
+        return ""
+    target_cid = str(ch_map.get(route, "") or "").strip()
+    if target_cid and target_cid.isdigit():
+        return target_cid
+    fallback_route = _ROUTE_FALLBACK_MAP.get(route, "")
+    if fallback_route:
+        fb_cid = str(ch_map.get(fallback_route, "") or "").strip()
+        if fb_cid and fb_cid.isdigit():
+            return fb_cid
+    return ""
 
 CRITICAL_PING_EVENTS: frozenset[str] = frozenset(
     {"script_dead", "mumu_crash", "ram_critical", "update_guard", "vm_disk_critical", "death_forensics"}
@@ -476,8 +497,8 @@ class DiscordNotifier:
             except Exception:
                 station = {}
             ch_map = station.get("channel_ids", {}) if isinstance(station, dict) else {}
-            target_cid = str(ch_map.get(route, "") or "").strip() if isinstance(ch_map, dict) else ""
-            if target_cid and target_cid.isdigit():
+            target_cid = _resolve_route_channel_id(ch_map, route)
+            if target_cid:
                 return ("bot", target_cid, bot_token, route)
 
         if webhook_url:

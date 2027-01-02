@@ -35,16 +35,20 @@ _FAKE_PNG = b"\x89PNG\r\n\x1a\n" + (b"\x00" * 64)
 # --- Formatters, v5.1 Emoji Theme & Comment Hygiene Tests ---
 class TestDiscordV51TemplatesAndHygiene(unittest.TestCase):
     def test_v51_topology_icons_and_native_component_emojis(self) -> None:
-        self.assertEqual(discord_templates.TOPOLOGY_VERSION, 7)
-        self.assertEqual(len(discord_templates.ALL_CATEGORIES), 6)
+        self.assertEqual(discord_templates.TOPOLOGY_VERSION, 8)
+        self.assertEqual(len(discord_templates.ALL_CATEGORIES), 7)
         self.assertEqual(discord_templates.CATEGORY_STATS, "\U0001F4CA LIVE STATUS")
         self.assertEqual(discord_templates.CATEGORY_START, "\u2728 START HERE")
-        self.assertEqual(discord_templates.CATEGORY_ROBLOX, "\U0001F3AE ROBLOX ARCADE")
+        self.assertEqual(discord_templates.CATEGORY_SPTS, "\u2694\uFE0F SPTS COMMAND")
+        self.assertEqual(discord_templates.CATEGORY_ROBLOX, "\U0001F3AE ROBLOX & MUMU")
         self.assertEqual(discord_templates.CATEGORY_PC, "\U0001F5A5\uFE0F PC CONTROL")
         self.assertEqual(discord_templates.CATEGORY_FEEDS, "\U0001F4F0 NEWS & DROPS")
         self.assertEqual(discord_templates.CATEGORY_CHILL, "\U0001F6CB\uFE0F CHILL & VOICE")
 
         self.assertIn("spts-live", discord_templates.CHANNEL_NAMES["spts_live"])
+        self.assertIn("spts-milestones", discord_templates.CHANNEL_NAMES["spts_milestones"])
+        self.assertIn("spts-alerts", discord_templates.CHANNEL_NAMES["spts_alerts"])
+        self.assertIn("mumu-recovery", discord_templates.CHANNEL_NAMES["roblox_alerts"])
         self.assertIn("\u30fb", discord_templates.CHANNEL_NAMES["pc_console"])
         self.assertEqual(discord_templates.CHANNEL_NAMES["voice_lobby"], "\U0001F3A7 Lobby")
 
@@ -105,6 +109,8 @@ class TestDiscordV51TemplatesAndHygiene(unittest.TestCase):
             discord_templates.build_spts_board_payload(spts_snap, "dual"),
             discord_templates.build_warnetopia_board_payload(warn_snap, "dual"),
             discord_templates.build_delta_key_hub_payload(spts_snap["delta_key"], "dual"),
+            discord_templates.build_spts_milestones_header_payload("dual"),
+            discord_templates.build_spts_alerts_header_payload("dual"),
             discord_templates.build_roblox_alerts_header_payload("dual"),
             discord_templates.build_pc_console_payload(lang="dual"),
             discord_templates.build_pc_alerts_header_payload("dual"),
@@ -502,7 +508,7 @@ class TestDiscordV51FeaturesAndMigration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bp_payload["attachments"][0]["filename"], "genesis_gamer_hub_blueprint.md")
         self.assertIsNotNone(bp_files)
         md_content = bp_files[0][2].decode("utf-8")
-        self.assertIn("Six-Section Topology", md_content)
+        self.assertIn("Seven-Section Topology", md_content)
         self.assertIn("Role Hierarchy", md_content)
         self.assertIn("Smart Multi-Channel Alert Routing Matrix", md_content)
         self.assertIn("2-Way SPTS Remote Control Matrix", md_content)
@@ -661,11 +667,19 @@ class TestDiscordV51FeaturesAndMigration(unittest.IsolatedAsyncioTestCase):
             res = await discord_bot.provision_guild_station("FAKE_TOKEN", "c_pc_alerts")
 
         self.assertTrue(res["ok"])
-        self.assertEqual(res["topology_version"], 7)
+        self.assertEqual(res["topology_version"], 8)
         self.assertEqual(saved_state["channel_ids"]["welcome_hub"], "c_welcome")
         self.assertEqual(saved_state["channel_ids"]["spts_live"], "c_spts")
         self.assertEqual(saved_state["channel_ids"]["pc_console"], "c_pc")
+        self.assertIn("spts_milestones", saved_state["channel_ids"])
+        self.assertIn("spts_alerts", saved_state["channel_ids"])
         by_id = {c["id"]: c["name"] for c in channels}
+        by_id_obj = {c["id"]: c for c in channels}
+        spts_cat_id = by_id_obj[saved_state["channel_ids"]["spts_milestones"]]["parent_id"]
+        self.assertEqual(by_id[spts_cat_id], discord_templates.CATEGORY_SPTS)
+        self.assertEqual(by_id_obj["c_spts"]["parent_id"], spts_cat_id)
+        self.assertEqual(by_id_obj[saved_state["channel_ids"]["spts_alerts"]]["parent_id"], spts_cat_id)
+        self.assertEqual(by_id["cat_2"], discord_templates.CATEGORY_ROBLOX)
         self.assertEqual(by_id["c_welcome"], discord_templates.CHANNEL_NAMES["welcome_hub"])
         self.assertEqual(by_id["c_spts"], discord_templates.CHANNEL_NAMES["spts_live"])
         self.assertEqual(by_id["c_pc"], discord_templates.CHANNEL_NAMES["pc_console"])
@@ -775,12 +789,12 @@ class TestDiscordV52PortfolioEdition(unittest.IsolatedAsyncioTestCase):
             res = await discord_bot.provision_guild_station("FAKE_TOKEN", "c_pc_alerts", theme="esports_clan")
 
         self.assertTrue(res["ok"])
-        self.assertEqual(res["topology_version"], 7)
+        self.assertEqual(res["topology_version"], 8)
         self.assertEqual(res["theme"], "esports_clan")
         self.assertEqual(res["guild_name"], "Genesis Esports HQ")
         self.assertTrue(any("clips_media" in w for w in res["warnings"]))
         self.assertGreaterEqual(len(saved_snapshots), 2)
-        self.assertEqual(state["topology_version"], 7)
+        self.assertEqual(state["topology_version"], 8)
         self.assertEqual(state["theme"], "esports_clan")
         self.assertIn("spts_live", state["channel_ids"])
         self.assertIn("pc_console", state["channel_ids"])
@@ -894,11 +908,12 @@ class TestDiscordV52PortfolioEdition(unittest.IsolatedAsyncioTestCase):
         state: dict = {
             "guild_id": "g1",
             "app_id": "a1",
-            "topology_version": 7,
+            "topology_version": 8,
             "theme": "casual_gamer",
             "roles": {"member": "r_mem", "owner": "r_own", "ping_roblox": "r_rblx"},
             "channel_ids": {
-                "welcome_hub": "c1", "command_guide": "c2", "spts_live": "c3", "warnetopia_live": "c4",
+                "welcome_hub": "c1", "command_guide": "c2", "spts_live": "c3",
+                "spts_milestones": "c3m", "spts_alerts": "c3a", "warnetopia_live": "c4",
                 "delta_key": "c5", "roblox_alerts": "c6", "pc_console": "c7", "pc_alerts": "c8",
                 "free_games": "c9", "google_ai_radar": "c10", "tech_and_ai": "c11", "world_pulse": "c12",
                 "chill_chat": "c13", "clips_media": "c14", "my_vault": "c15",
@@ -920,7 +935,7 @@ class TestDiscordV52PortfolioEdition(unittest.IsolatedAsyncioTestCase):
             if method == "GET" and path == "/guilds/g1":
                 return 200, {"id": "g1"}, ""
             if method == "GET" and path == "/guilds/g1/channels":
-                chs = [{"id": f"cat_{i}", "type": 4} for i in range(6)]
+                chs = [{"id": f"cat_{i}", "type": 4} for i in range(7)]
                 chs += [{"id": cid, "type": 0} for cid in state["channel_ids"].values()]
                 chs += [{"id": hid, "type": 2} for hid in state["hud_channel_ids"]]
                 return 200, chs, ""
@@ -1798,7 +1813,7 @@ class TestDiscordV55ProactiveOps(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("ON (22:00-06:00)", bp_md)
         self.assertIn("v5.5", bp_md)
-        self.assertEqual(discord_templates.TOPOLOGY_VERSION, 7)
+        self.assertEqual(discord_templates.TOPOLOGY_VERSION, 8)
 
     async def test_sync_slash_commands_if_changed_put_and_skip(self) -> None:
         state: dict = {"guild_id": "g_sync"}
@@ -2807,6 +2822,141 @@ class TestDeltaKeyHashAndFastPathWatchdog(unittest.TestCase):
             offline_no_diag = discord_roblox.get_live_spts_snapshot()
         self.assertEqual(offline_no_diag["hero_grind"], {})
         self.assertEqual(offline_no_diag["partial_multi"], {})
+
+
+class TestDiscordV8TopologyAndRouting(unittest.IsolatedAsyncioTestCase):
+    async def test_spts_milestones_and_alerts_split_routing_and_fallback(self) -> None:
+        posted_by_ch: list[tuple[str, dict]] = []
+        state: dict = {
+            "channel_ids": {
+                "spts_milestones": "ch_ms",
+                "spts_alerts": "ch_sa",
+                "roblox_alerts": "ch_mumu",
+            },
+            "roles": {"ping_roblox": "r_rblx"},
+        }
+
+        async def fake_api(method: str, path: str, _token=None, payload=None, **_kw):
+            if method == "POST" and path.endswith("/messages"):
+                cid = path.split("/")[2]
+                posted_by_ch.append((cid, payload or {}))
+                return 200, {"id": "m1"}, ""
+            return 200, {}, ""
+
+        base_snap = {
+            "online": True,
+            "rank": "Titan",
+            "rep_tier": 1,
+            "rep_title": "Rookie Hero",
+            "time_coins_num": 500,
+            "x2_owned": False,
+            "power_sense": "Locked",
+            "update_guard_paused": False,
+            "place_version": 1590,
+            "watchdog_status": "OK",
+            "deaths": 0,
+            "mode": "Train FS",
+            "zone": "Zone 1",
+            "doing": "Farming",
+        }
+        upgraded_snap = dict(
+            base_snap,
+            rank="Overlord",
+            rep_tier=3,
+            rep_title="Rising Hero",
+            time_coins_num=805,
+            power_sense="UNLOCKED",
+            update_guard_paused=True,
+            place_version=1591,
+            watchdog_status="STALLED",
+            deaths=1,
+            last_death_report={"killer": "TestBoss", "lostMin": 12},
+        )
+
+        with patch.object(discord_bot, "load_station_state", side_effect=lambda: state), patch.object(
+            discord_bot, "save_station_state", side_effect=lambda s: state.update(s)
+        ), patch.object(discord_bot, "_discord_api", side_effect=fake_api):
+            self.assertEqual(await discord_bot.check_and_dispatch_spts_milestones("FAKE_TOK", base_snap), [])
+            fired = await discord_bot.check_and_dispatch_spts_milestones("FAKE_TOK", upgraded_snap)
+
+        self.assertIn("rank_up", fired)
+        self.assertIn("hero_rep_tier", fired)
+        self.assertIn("death_forensics", fired)
+        self.assertIn("update_guard", fired)
+        self.assertIn("watchdog_stalled", fired)
+
+        routed = {
+            title: cid
+            for cid, p in posted_by_ch
+            for title in [p["embeds"][0]["title"]]
+        }
+        for title, cid in routed.items():
+            if any(k in title for k in ("RANK UP", "Hero Rep Tier-Up", "x2 Skill Speed", "PowerSense")):
+                self.assertEqual(cid, "ch_ms", f"Expected milestone route for {title}")
+            elif any(k in title for k in ("Death Forensics", "Update Guard", "Watchdog Stalled")):
+                self.assertEqual(cid, "ch_sa", f"Expected alert route for {title}")
+
+        fallback_state = {"channel_ids": {"roblox_alerts": "ch_mumu"}}
+        self.assertEqual(discord_bot._resolve_spts_alert_channel_id(fallback_state, "rank_up"), "ch_mumu")
+        self.assertEqual(discord_bot._resolve_spts_alert_channel_id(fallback_state, "hero_rep_tier"), "ch_mumu")
+        self.assertEqual(discord_bot._resolve_spts_alert_channel_id(fallback_state, "zone_unlock"), "ch_mumu")
+        self.assertEqual(discord_bot._resolve_spts_alert_channel_id(fallback_state, "death_forensics"), "ch_mumu")
+        self.assertEqual(discord_bot._resolve_spts_alert_channel_id(fallback_state, "update_guard"), "ch_mumu")
+        self.assertEqual(discord_bot._resolve_spts_alert_channel_id(fallback_state, "watchdog_stalled"), "ch_mumu")
+
+    async def test_notifier_script_dead_routes_to_spts_alerts_and_mumu_to_recovery(self) -> None:
+        self.assertEqual(discord_notifier.EVENT_CHANNEL_ROUTE_MAP["script_dead"], "spts_alerts")
+        self.assertEqual(discord_notifier.EVENT_CHANNEL_ROUTE_MAP["mumu_crash"], "roblox_alerts")
+        self.assertEqual(discord_notifier.EVENT_CHANNEL_ROUTE_MAP["watchdog_recovery"], "roblox_alerts")
+        self.assertEqual(discord_notifier.EVENT_CHANNEL_ROUTE_MAP["delta_key_alert"], "delta_key")
+        self.assertEqual(discord_notifier.ROUTE_CRITICAL_ROLE_KEY["spts_alerts"], "ping_roblox")
+        self.assertEqual(discord_notifier.ROUTE_CRITICAL_ROLE_KEY["spts_milestones"], "ping_roblox")
+
+        bot_calls: list[tuple[str, str, dict]] = []
+
+        def fake_bot_http(method: str, url: str, _token: str, payload: dict | None):
+            bot_calls.append((method, url, payload or {}))
+            return 200, {}, '{"id": "m1"}'
+
+        cfg = {
+            "alerts": {
+                **copy.deepcopy(DEFAULT_ALERTS_CONFIG),
+                "discord_bot_token": "FAKE_TOKEN",
+                "min_alert_interval_seconds": 5,
+            }
+        }
+        station = {
+            "channel_ids": {
+                "delta_key": "2001",
+                "spts_alerts": "2002",
+                "spts_milestones": "2003",
+                "roblox_alerts": "2004",
+                "pc_alerts": "2005",
+            },
+            "roles": {"ping_roblox": "9001"},
+        }
+        n = DiscordNotifier(
+            config_provider=lambda: cfg,
+            bot_http_fn=fake_bot_http,
+            station_state_provider=lambda: station,
+            event_logger=lambda *_args: None,
+            broadcaster=None,
+        )
+        n.start(asyncio.get_running_loop())
+        try:
+            n.enqueue(NotificationEvent("script_dead", "critical", "Script Dead", "240s", "sd1"))
+            n.enqueue(NotificationEvent("mumu_crash", "critical", "MuMu Crash", "slot 1", "mc1"))
+            n.enqueue(NotificationEvent("watchdog_recovery", "recovery", "Watchdog Resolved", "slot 1", "wr1"))
+            await asyncio.wait_for(n._queue.join(), timeout=2.0)
+        finally:
+            await n.stop()
+
+        sd_call = next(u for _, u, p in bot_calls if "Script Dead" in p["embeds"][0]["title"])
+        mc_call = next(u for _, u, p in bot_calls if "MuMu Crash" in p["embeds"][0]["title"])
+        wr_call = next(u for _, u, p in bot_calls if "Watchdog Resolved" in p["embeds"][0]["title"])
+        self.assertIn("/channels/2002/messages", sd_call)
+        self.assertIn("/channels/2004/messages", mc_call)
+        self.assertIn("/channels/2004/messages", wr_call)
 
 
 if __name__ == "__main__":
