@@ -49,9 +49,128 @@ local privateServerState = {
 }
 local isHopping = false
 local hopShieldUntil = 0
+local highPopPoolState = {
+    path = "GenesisHub/cache/high_pop_pool.json",
+    ttlSec = 90,
+    maxSave = 40,
+}
 
 ServerHopService.badServerState = badServerState
 ServerHopService.privateServerState = privateServerState
+
+function highPopPoolState.ensureDir()
+    if type(makefolder) == "function" then
+        if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+            makefolder("GenesisHub")
+        end
+        if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
+            makefolder("GenesisHub/cache")
+        end
+    end
+end
+
+function highPopPoolState.save(servers, expiresAtOverride)
+    if type(writefile) ~= "function" then
+        return false
+    end
+    local clean = {}
+    local limit = math.min(#servers, highPopPoolState.maxSave)
+    for i = 1, limit do
+        local srv = servers[i]
+        if type(srv) == "table" and type(srv.id) == "string" and #srv.id > 0 and (tonumber(srv.playing) or 0) >= 6 then
+            table.insert(clean, {
+                id = srv.id,
+                playing = tonumber(srv.playing) or 0,
+                maxPlayers = tonumber(srv.maxPlayers) or 20,
+                ping = tonumber(srv.ping) or 9999,
+            })
+        end
+    end
+    local payload = {
+        expiresAt = tonumber(expiresAtOverride) or (os.time() + highPopPoolState.ttlSec),
+        servers = clean,
+    }
+    return pcall(function()
+        highPopPoolState.ensureDir()
+        writefile(highPopPoolState.path, HttpService:JSONEncode(payload))
+    end)
+end
+
+function highPopPoolState.loadRaw()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return nil, 0
+    end
+    local servers = nil
+    local expiresAt = 0
+    pcall(function()
+        local okEx, exists = pcall(isfile, highPopPoolState.path)
+        if not okEx or not exists then
+            return
+        end
+        local okRd, raw = pcall(readfile, highPopPoolState.path)
+        if not okRd or type(raw) ~= "string" or #raw == 0 then
+            return
+        end
+        local okDec, decoded = pcall(function()
+            return HttpService:JSONDecode(raw)
+        end)
+        if okDec and type(decoded) == "table" and type(decoded.servers) == "table" then
+            expiresAt = tonumber(decoded.expiresAt) or 0
+            if os.time() < expiresAt then
+                servers = decoded.servers
+            end
+        end
+    end)
+    return servers, expiresAt
+end
+
+function highPopPoolState.loadFiltered(visitedTtl, badMap)
+    local raw, expiresAt = highPopPoolState.loadRaw()
+    if type(raw) ~= "table" then
+        return {}, 0
+    end
+    local out = {}
+    for _, srv in ipairs(raw) do
+        local sid = type(srv) == "table" and srv.id or nil
+        local playing = type(srv) == "table" and (tonumber(srv.playing) or 0) or 0
+        if type(sid) == "string"
+            and #sid > 0
+            and sid ~= game.JobId
+            and playing >= 6
+            and not State.isServerVisited(sid, visitedTtl)
+            and (type(badMap) ~= "table" or not badMap[sid])
+        then
+            table.insert(out, {
+                id = sid,
+                playing = playing,
+                maxPlayers = tonumber(srv.maxPlayers) or 20,
+                ping = tonumber(srv.ping) or 9999,
+                badExpiresAt = 0,
+            })
+        end
+    end
+    return out, expiresAt
+end
+
+function ServerHopService.getHighPopPoolSize()
+    local raw = highPopPoolState.loadRaw()
+    if type(raw) ~= "table" then
+        return 0
+    end
+    local count = 0
+    for _, srv in ipairs(raw) do
+        local sid = type(srv) == "table" and srv.id or nil
+        local playing = type(srv) == "table" and (tonumber(srv.playing) or 0) or 0
+        if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and playing >= 6 and not State.isServerVisited(sid, 300) then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+function ServerHopService.clearHighPopPoolCache()
+    return highPopPoolState.save({}, 0)
+end
 
 function ServerHopService.bind(newCtx)
     ctx = newCtx
@@ -846,126 +965,162 @@ function ServerHopService.triggerServerHop(reason, opts)
             local badMap = getBadServerExpiryMap()
             local excludedBad = {}
             local candidates = {}
-            local highPopStrongCount = 0
-            local cursor = nil
-            for _ = 1, maxScanPages do
-                local decoded = fetchPublicServersPage(cursor, preferHighPop and "Desc" or "Asc")
-                if not decoded or type(decoded.data) ~= "table" then
-                    break
-                end
-                local foundUnderCap = false
-                for _, srv in ipairs(decoded.data) do
-                    local sid = srv.id
-                    local playing = tonumber(srv.playing) or 0
-                    local maxP = tonumber(srv.maxPlayers) or 20
-                    if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid, visitedTtl) and playing > 0 and playing < maxP then
-                        local item = {
-                            id = sid,
-                            playing = playing,
-                            maxPlayers = maxP,
-                            ping = tonumber(srv.ping) or 9999,
-                            badExpiresAt = badMap[sid] or 0,
-                        }
-                        if item.badExpiresAt > 0 then
-                            table.insert(excludedBad, item)
-                        else
-                            table.insert(candidates, item)
-                            if playing >= 12 then
-                                highPopStrongCount = highPopStrongCount + 1
-                            end
-                            if playing <= maxPlayersCap then
-                                foundUnderCap = true
-                            end
-                        end
-                    end
-                end
-                cursor = decoded.nextPageCursor
-                if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) or (preferHighPop and highPopStrongCount >= 8) then
-                    break
-                end
-            end
-
-            if #candidates == 0 and #excludedBad > 0 then
-                table.sort(excludedBad, function(a, b)
-                    return a.badExpiresAt < b.badExpiresAt
-                end)
-                candidates = excludedBad
-            end
-
-            if preferHighPop then
-                table.sort(candidates, function(a, b)
-                    local sa = ServerHopService.computeHighPopServerScore(a)
-                    local sb = ServerHopService.computeHighPopServerScore(b)
-                    if sa ~= sb then
-                        return sa > sb
-                    end
-                    return (tonumber(a.ping) or 9999) < (tonumber(b.ping) or 9999)
-                end)
-            else
-                local yieldMemMap = badServerState.ensureYieldMemLoaded()
-                local nowHopSec = os.time()
-                table.sort(candidates, function(a, b)
-                    local sa = ServerHopService.computeServerCandidateScore(a, yieldMemMap, nowHopSec)
-                    local sb = ServerHopService.computeServerCandidateScore(b, yieldMemMap, nowHopSec)
-                    if sa ~= sb then
-                        return sa < sb
-                    end
-                    return a.playing < b.playing
-                end)
-            end
-
             local selectedList = {}
-            if preferHighPop then
-                for _, minPlrs in ipairs({ 12, 8, 6 }) do
-                    for _, srv in ipairs(candidates) do
-                        if srv.playing >= minPlrs then
-                            table.insert(selectedList, srv)
+            local usedPoolCache = false
+            local cachedPoolExpiresAt = 0
+
+            if preferHighPop and opts.forceRefreshPool ~= true then
+                local cachedList, cExp = highPopPoolState.loadFiltered(visitedTtl, badMap)
+                if #cachedList >= 1 then
+                    table.sort(cachedList, function(a, b)
+                        local sa = ServerHopService.computeHighPopServerScore(a)
+                        local sb = ServerHopService.computeHighPopServerScore(b)
+                        if sa ~= sb then
+                            return sa > sb
+                        end
+                        return (tonumber(a.ping) or 9999) < (tonumber(b.ping) or 9999)
+                    end)
+                    selectedList = cachedList
+                    candidates = cachedList
+                    usedPoolCache = true
+                    cachedPoolExpiresAt = cExp
+                end
+            end
+
+            if not usedPoolCache then
+                local highPopStrongCount = 0
+                local cursor = nil
+                for _ = 1, maxScanPages do
+                    local decoded = fetchPublicServersPage(cursor, preferHighPop and "Desc" or "Asc")
+                    if not decoded or type(decoded.data) ~= "table" then
+                        break
+                    end
+                    local foundUnderCap = false
+                    for _, srv in ipairs(decoded.data) do
+                        local sid = srv.id
+                        local playing = tonumber(srv.playing) or 0
+                        local maxP = tonumber(srv.maxPlayers) or 20
+                        if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid, visitedTtl) and playing > 0 and playing < maxP then
+                            local item = {
+                                id = sid,
+                                playing = playing,
+                                maxPlayers = maxP,
+                                ping = tonumber(srv.ping) or 9999,
+                                badExpiresAt = badMap[sid] or 0,
+                            }
+                            if item.badExpiresAt > 0 then
+                                table.insert(excludedBad, item)
+                            else
+                                table.insert(candidates, item)
+                                if playing >= 12 then
+                                    highPopStrongCount = highPopStrongCount + 1
+                                end
+                                if playing <= maxPlayersCap then
+                                    foundUnderCap = true
+                                end
+                            end
                         end
                     end
-                    if #selectedList > 0 then
+                    cursor = decoded.nextPageCursor
+                    if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) or (preferHighPop and highPopStrongCount >= 24) then
                         break
                     end
                 end
-                if #selectedList == 0 then
-                    tsState.hopScanCooldownUntil = os.clock() + 30
-                    Watcher.recordAction("HOP", "Stay: no high-pop server (>=6 plrs) available")
-                    ctx.notify("Server Hop", "No high-pop server (>=6 plrs); staying (30s retry)", 3, "shield")
-                    return
+
+                if #candidates == 0 and #excludedBad > 0 then
+                    table.sort(excludedBad, function(a, b)
+                        return a.badExpiresAt < b.badExpiresAt
+                    end)
+                    candidates = excludedBad
                 end
-            elseif preferLowPop then
-                for _, srv in ipairs(candidates) do
-                    if srv.playing <= maxPlayersCap then
-                        table.insert(selectedList, srv)
-                    end
+
+                if preferHighPop then
+                    table.sort(candidates, function(a, b)
+                        local sa = ServerHopService.computeHighPopServerScore(a)
+                        local sb = ServerHopService.computeHighPopServerScore(b)
+                        if sa ~= sb then
+                            return sa > sb
+                        end
+                        return (tonumber(a.ping) or 9999) < (tonumber(b.ping) or 9999)
+                    end)
+                else
+                    local yieldMemMap = badServerState.ensureYieldMemLoaded()
+                    local nowHopSec = os.time()
+                    table.sort(candidates, function(a, b)
+                        local sa = ServerHopService.computeServerCandidateScore(a, yieldMemMap, nowHopSec)
+                        local sb = ServerHopService.computeServerCandidateScore(b, yieldMemMap, nowHopSec)
+                        if sa ~= sb then
+                            return sa < sb
+                        end
+                        return a.playing < b.playing
+                    end)
                 end
-                if #selectedList == 0 then
-                    if fallbackMode == "Strict (<= Cap Only)" then
-                        tsState.hopScanCooldownUntil = os.clock() + 60
-                        Watcher.recordAction("HOP", "Stay: no server <= " .. maxPlayersCap .. " plrs (Strict)")
-                        ctx.notify("Server Hop", "No server <= " .. maxPlayersCap .. " plrs; staying (60s cooldown)", 3, "shield")
-                        return
-                    elseif fallbackMode == "Smart (Lower Only)" then
+
+                if preferHighPop then
+                    for _, minPlrs in ipairs({ 12, 8, 6 }) do
                         for _, srv in ipairs(candidates) do
-                            if srv.playing < currentPlayerCount then
+                            if srv.playing >= minPlrs then
                                 table.insert(selectedList, srv)
                             end
                         end
-                        if #selectedList == 0 then
-                            tsState.hopScanCooldownUntil = os.clock() + 60
-                            Watcher.recordAction("HOP", "Stay: server (" .. currentPlayerCount .. " plrs) already lowest")
-                            ctx.notify("Server Hop", "Current server (" .. currentPlayerCount .. " plrs) is already lowest", 3, "shield")
-                            return
+                        if #selectedList > 0 then
+                            break
                         end
-                    else
-                        selectedList = candidates
                     end
+                    if #selectedList == 0 then
+                        tsState.hopScanCooldownUntil = os.clock() + 30
+                        Watcher.recordAction("HOP", "Stay: no high-pop server (>=6 plrs) available")
+                        ctx.notify("Server Hop", "No high-pop server (>=6 plrs); staying (30s retry)", 3, "shield")
+                        return
+                    end
+                elseif preferLowPop then
+                    for _, srv in ipairs(candidates) do
+                        if srv.playing <= maxPlayersCap then
+                            table.insert(selectedList, srv)
+                        end
+                    end
+                    if #selectedList == 0 then
+                        if fallbackMode == "Strict (<= Cap Only)" then
+                            tsState.hopScanCooldownUntil = os.clock() + 60
+                            Watcher.recordAction("HOP", "Stay: no server <= " .. maxPlayersCap .. " plrs (Strict)")
+                            ctx.notify("Server Hop", "No server <= " .. maxPlayersCap .. " plrs; staying (60s cooldown)", 3, "shield")
+                            return
+                        elseif fallbackMode == "Smart (Lower Only)" then
+                            for _, srv in ipairs(candidates) do
+                                if srv.playing < currentPlayerCount then
+                                    table.insert(selectedList, srv)
+                                end
+                            end
+                            if #selectedList == 0 then
+                                tsState.hopScanCooldownUntil = os.clock() + 60
+                                Watcher.recordAction("HOP", "Stay: server (" .. currentPlayerCount .. " plrs) already lowest")
+                                ctx.notify("Server Hop", "Current server (" .. currentPlayerCount .. " plrs) is already lowest", 3, "shield")
+                                return
+                            end
+                        else
+                            selectedList = candidates
+                        end
+                    end
+                else
+                    selectedList = candidates
                 end
-            else
-                selectedList = candidates
             end
 
             if #selectedList > 0 then
                 local best = selectedList[1]
+                if preferHighPop then
+                    local remaining = {}
+                    local sourceList = usedPoolCache and selectedList or candidates
+                    for _, srv in ipairs(sourceList) do
+                        if srv.id ~= best.id and (tonumber(srv.playing) or 0) >= 6 then
+                            table.insert(remaining, srv)
+                            if #remaining >= highPopPoolState.maxSave then
+                                break
+                            end
+                        end
+                    end
+                    highPopPoolState.save(remaining, usedPoolCache and cachedPoolExpiresAt or nil)
+                end
                 State.markServerVisited(best.id)
                 appendHopHistory({
                     source = "SPTS_HOP",

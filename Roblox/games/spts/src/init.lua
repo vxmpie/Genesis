@@ -91,6 +91,16 @@ if type(DodgeService.setRepThreatEvadedHandler) == "function" then
         return RepService.notifyThreatEvaded(attackerPlr, reason)
     end)
 end
+if type(RepService.setAutoPivotHandler) == "function" then
+    RepService.setAutoPivotHandler(function(curTier, targetTier)
+        local res = AutoBest.apply(UI.hub, UI.ctx, "best_afk")
+        Watcher.recordAction(
+            "REP_PIVOT",
+            string.format("Auto-Pivot Tier %s/%s -> best_afk (%s)", tostring(curTier), tostring(targetTier), tostring(type(res) == "table" and res.ok == true))
+        )
+        Config.flushIfDirty(true)
+    end)
+end
 TrainService.ensureWarnWatcher()
 TrainService.setFarmZoneSidestepHandler(CombatService.sidestepCurrentZone)
 TrainService.setZonePushProvider(CombatService.getNextLockedZoneInfo)
@@ -394,6 +404,12 @@ end)
 -- --- Action & World Loop (0.12s combat / 0.35s idle) ---
 task.spawn(function()
     local wasHandlingRep = false
+    local heroStallState = {
+        jobId = tostring(game.JobId or ""),
+        joinAt = os.clock(),
+        joinRepKills = tonumber(State.repKills) or 0,
+        lastCheckAt = 0,
+    }
     while State.running and _G.GenesisSessionToken == sessionToken do
         local okBoot, handledBoot = profileCall("boot_notices", TrainService.stepBootAndNotices)
         if not (okBoot and handledBoot == true) and not State.paused then
@@ -432,6 +448,9 @@ task.spawn(function()
                             wasHandlingRep = handledRep
                             if handledRep then
                                 State.isDumbbellMobSync = false
+                                if State.isCombatEngaged ~= true then
+                                    profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                                end
                             else
                                 local handledXmas = false
                                 if Config.get("event_xmas_auto_enabled") == true then
@@ -482,6 +501,33 @@ task.spawn(function()
                 end
             end
         end
+        local nowLoop = os.clock()
+        local curJobId = tostring(game.JobId or "")
+        if curJobId ~= heroStallState.jobId then
+            heroStallState.jobId = curJobId
+            heroStallState.joinAt = nowLoop
+            heroStallState.joinRepKills = tonumber(State.repKills) or 0
+        elseif (nowLoop - heroStallState.lastCheckAt) >= 5.0 then
+            heroStallState.lastCheckAt = nowLoop
+            if not State.paused
+                and Config.get("rep_enabled") == true
+                and Config.get("rep_hop_when_empty") == true
+                and State.isCombatEngaged ~= true
+                and (not (type(State.isDeltaKeyLocked) == "function" and State.isDeltaKeyLocked() == true))
+                and (nowLoop - heroStallState.joinAt) >= 180.0
+                and (tonumber(State.repKills) or 0) == heroStallState.joinRepKills
+            then
+                heroStallState.joinAt = nowLoop
+                if type(TrainService.clearHighPopPoolCache) == "function" then
+                    pcall(TrainService.clearHighPopPoolCache)
+                end
+                TrainService.triggerServerHop("Hero Hop-Stall Recovery (3m)", {
+                    preferHighPop = true,
+                    fallbackMode = "High-Pop",
+                    forceRefreshPool = true,
+                })
+            end
+        end
         local engaged = State.isCombatEngaged == true or State.isCounterAttacking == true
         local tickDelay = 0.35
         if (State.isCombatEngaged == true and CombatService.hasLiveTarget())
@@ -491,6 +537,8 @@ task.spawn(function()
             tickDelay = 0.05
         elseif State.activeMode == "Combat" or engaged then
             tickDelay = State.hasFastSkillSpeed() and 0.06 or 0.08
+        elseif State.isRepAmbushing == true then
+            tickDelay = 0.12
         elseif State.isBtDamaging == true then
             tickDelay = 0.08
         end

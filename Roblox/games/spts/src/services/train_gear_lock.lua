@@ -623,6 +623,14 @@ function TrainGearLock.unequipDumbbellIfNeeded(force)
     return true
 end
 
+function TrainGearLock.unequipDumbbellSoft()
+    local alive, char, _, hum = isCharAlive()
+    if alive and char and hum and char:FindFirstChild("Fist Training2") ~= nil then
+        pcall(hum.UnequipTools, hum)
+    end
+    return true
+end
+
 function TrainGearLock.applyBodyChainNow(idx, force)
     local target = tonumber(idx) or 0
     local alive, char, _, hum = isCharAlive()
@@ -1135,6 +1143,10 @@ function TrainGearLock.stepPrecisionDumbbellHeartbeat()
     local wantDumbbell = TrainGearLock.shouldCombatDumbbellFallback() == true
         or (Config.get("tr_enabled") == true
             and State.activeTrainStat == "FS"
+            and TrainGearLock.hasUnlockedDumbbell() == true)
+        or (Config.get("rep_enabled") == true
+            and Config.get("rep_idle_dumbbell") ~= false
+            and State.isCombatEngaged ~= true
             and TrainGearLock.hasUnlockedDumbbell() == true)
     if not wantDumbbell then
         return false

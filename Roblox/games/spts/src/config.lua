@@ -189,6 +189,11 @@ local DEFAULTS = {
     rep_train_when_empty = true,
     rep_hop_when_empty = false,
     rep_hop_cooldown = 45,
+    rep_idle_dumbbell = true,
+    rep_early_hop_sec = 4,
+    rep_safezone_ambush_sec = 10,
+    rep_auto_pivot_on_target = true,
+    rep_oneshot_only = false,
     rep_hero_opportunist = false,
     rep_hero_target_tier = 10,
     rep_hero_opp_wait_alive_rank = true,
@@ -277,7 +282,7 @@ local DEFAULTS = {
     _v811_instant_tp_restored = true,
     _v861_clean_travel_migrated = true,
     _v862_restore_xp_popups_migrated = true,
-    config_schema_version = 1001,
+    config_schema_version = 1002,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -559,6 +564,26 @@ function Config.load()
         decoded.tr_ms_jf_smart_pacing = false
         values.tr_ms_jf_smart_pacing = false
         values.config_schema_version = 1001
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if loadedSchemaVer < 1002 then
+        if decoded.rep_idle_dumbbell == nil then
+            values.rep_idle_dumbbell = true
+        end
+        if decoded.rep_early_hop_sec == nil then
+            values.rep_early_hop_sec = 4
+        end
+        if decoded.rep_safezone_ambush_sec == nil then
+            values.rep_safezone_ambush_sec = 10
+        end
+        if decoded.rep_auto_pivot_on_target == nil then
+            values.rep_auto_pivot_on_target = true
+        end
+        if decoded.rep_oneshot_only == nil then
+            values.rep_oneshot_only = false
+        end
+        values.config_schema_version = 1002
         dirty = true
         lastChangeAt = os.clock()
     end

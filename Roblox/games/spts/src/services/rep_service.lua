@@ -69,6 +69,7 @@ local heroOppState = {
     nemesisHasCandidate = false,
     strikeSentAt = 0,
     strikeStartHp = 0,
+    startRep = 0,
     attackMode = "FS_FAST",
 }
 local assassinState = {
@@ -83,6 +84,13 @@ local assassinState = {
     pendingEscape = false,
     escapeReason = nil,
     wasRepEnabled = false,
+    autoPivotHandler = nil,
+    pivotedTier = nil,
+    lastSwitchResyncAt = 0,
+    engagedStartRep = 0,
+    lastAmbushCount = 0,
+    idleDumbbellActive = false,
+    hopState = "IDLE",
     stats = {
         oneShotKills = 0,
         burstKills = 0,
@@ -437,6 +445,19 @@ function RepService.restoreSafeDamageSwitches()
     applyDamageSwitches(false, true, false)
 end
 
+function RepService.setAutoPivotHandler(fn)
+    assassinState.autoPivotHandler = (type(fn) == "function") and fn or nil
+end
+
+local function areHeroDamageSwitchesConfirmed()
+    local data = State.getClientData()
+    local settings = type(data) == "table" and data.Settings or nil
+    return type(settings) == "table"
+        and settings.DmgHeroes == false
+        and settings.DmgInnocents == false
+        and settings.DmgVillains == true
+end
+
 local function syncDamageFilterSettings()
     local side = tostring(Config.get("rep_side") or "Villain Farm")
     local includeInnocent = Config.get("rep_include_innocent") ~= false
@@ -472,11 +493,14 @@ local function clearEngagement()
     endSoulAttack()
     endKillingIntent()
     State.isCombatEngaged = false
+    State.isRepAmbushing = false
     activeTarget = nil
     engagedUserId = nil
     engagedStartAt = 0
     engagedLastHp = nil
     engagedLastDmgAt = 0
+    assassinState.engagedStartRep = 0
+    assassinState.idleDumbbellActive = false
     assassinState.activeTier = "IDLE"
     assassinState.activeAttackMode = "NONE"
     assassinState.strikeCount = 0
@@ -662,10 +686,12 @@ end
 
 local function selectBestTarget(unlocked)
     local myHrp = State.getHRP()
+    local safePart = Registry.getSafeZonePart()
     local now = os.clock()
     local skipFriends = Config.get("rep_skip_friends") ~= false
     local skipAllies = Config.get("rep_skip_allies") ~= false
     local prioritizeRevenge = Config.get("rep_prioritize_revenge") == true
+    local oneShotOnly = Config.get("rep_oneshot_only") == true
     local isRampage = (tostring(Config.get("rep_side") or "") == "All Players (Rampage)")
     local bestPlr = nil
     local bestCls = nil
@@ -685,11 +711,12 @@ local function selectBestTarget(unlocked)
                     local hrp = char and char:FindFirstChild("HumanoidRootPart")
                     if hum and hrp then
                         local cls = RepService.classifyPvpTarget(plr, unlocked)
-                        if cls.tier ~= "HARD_SKIP" then
+                        if cls.tier ~= "HARD_SKIP" and (not oneShotOnly or cls.tier == "ONE_SHOT") then
                             local tierRank = (cls.tier == "ONE_SHOT") and 1 or 2
                             local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
                             local realMax = State.getPlayerRealMaxHp(hum)
-                            local score = (realMax > 0 and realMax or 100) + (dist * 0.25)
+                            local safePenalty = (safePart and (hrp.Position - safePart.Position).Magnitude <= 60) and 250 or 0
+                            local score = (realMax > 0 and realMax or 100) + (dist * 0.25) + safePenalty
                             local isRev = prioritizeRevenge and (KillLogService.isRevengeTarget(plr) or (type(KillLogService.isNemesis) == "function" and select(1, KillLogService.isNemesis(plr)) == true))
                             if (isRev and not bestIsRevenge)
                                 or (isRev == bestIsRevenge and tierRank < bestTierRank)
@@ -708,6 +735,39 @@ local function selectBestTarget(unlocked)
         end
     end
     return bestPlr, bestCls
+end
+
+local function countSafeZoneAmbushTargets(unlocked)
+    local now = os.clock()
+    local skipFriends = Config.get("rep_skip_friends") ~= false
+    local skipAllies = Config.get("rep_skip_allies") ~= false
+    local oneShotOnly = Config.get("rep_oneshot_only") == true
+    local isRampage = (tostring(Config.get("rep_side") or "") == "All Players (Rampage)")
+    local count = 0
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local blUntil = blacklistUntil[plr.UserId]
+            local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
+            if (not blUntil or now >= blUntil)
+                and (isRampage or not RepIntel.isOnRepKillCooldown(plr.UserId))
+                and (not RepIntel.isOnTankCache(plr.UserId))
+                and (not skipFriends or not State.isFriendCached(plr, true))
+                and (not isAlly)
+            then
+                local rep = RepService.getPlayerReputation(plr)
+                if matchesSide(rep) and RepIntel.isProtectedTarget(plr) then
+                    local cls = RepService.classifyPvpTarget(plr, unlocked, {
+                        ignoreProtected = true,
+                        skipBystanderCheck = true,
+                    })
+                    if cls.tier == "ONE_SHOT" or (not oneShotOnly and cls.tier == "FULL_BURST") then
+                        count = count + 1
+                    end
+                end
+            end
+        end
+    end
+    return count
 end
 
 -- --- PvP Positioning & Attack ---
@@ -1038,6 +1098,39 @@ function RepService.getPvpHunterStats()
     }
 end
 
+function RepService.getHeroGrindStats()
+    local rollup = RepIntel.getHeroSessionRollup()
+    local bonus = State.getReputationBonusInfo() or {}
+    local curTier = tonumber(bonus.tier) or 0
+    local targetTier = math.clamp(math.floor(tonumber(Config.get("rep_hero_target_tier")) or 10), 1, 22)
+    local curRep = math.max(0, tonumber(State.getStat("Reputation")) or tonumber(State.getStat("Rep")) or 0)
+    local targetEntry = (type(State.HERO_REP_TIERS) == "table") and State.HERO_REP_TIERS[targetTier] or nil
+    local targetReq = targetEntry and (tonumber(targetEntry.req) or 0) or 0
+    local repNeeded = math.max(0, targetReq - curRep)
+    local repPerHr = tonumber(rollup and rollup.repPerHr) or 0
+    local etaSec = (repNeeded > 0 and repPerHr > 0) and math.floor((repNeeded / repPerHr) * 3600 + 0.5) or 0
+    local etaText = "--"
+    if repNeeded <= 0 then
+        etaText = "REACHED"
+    elseif etaSec > 0 then
+        etaText = State.formatDuration(etaSec)
+    end
+    local poolSize = (type(TrainService.getHighPopPoolSize) == "function") and (tonumber(TrainService.getHighPopPoolSize()) or 0) or 0
+    return {
+        kills1h = tonumber(rollup and rollup.kills1h) or 0,
+        repPerHr = repPerHr,
+        curTier = curTier,
+        targetTier = targetTier,
+        repNeeded = repNeeded,
+        etaSec = etaSec,
+        etaText = etaText,
+        ambushCount = tonumber(assassinState.lastAmbushCount) or 0,
+        idleDumbbellActive = assassinState.idleDumbbellActive == true,
+        hopState = tostring(assassinState.hopState or "IDLE"),
+        poolSize = poolSize,
+    }
+end
+
 function RepService.getServerSummary()
     local unlocked = Registry.getUnlockedSkills()
     local now = os.clock()
@@ -1205,6 +1298,7 @@ function RepService.step()
                 heroOppState.startedAt = now
                 heroOppState.strikeSentAt = 0
                 heroOppState.strikeStartHp = 0
+                heroOppState.startRep = tonumber(State.getStat("Reputation")) or 0
                 heroOppState.attackMode = (type(oppCls) == "table" and oppCls.attackMode) or "FS_FAST"
                 heroOppState.active = true
                 lastSettingKey = "HeroOpp"
@@ -1224,6 +1318,8 @@ function RepService.step()
                 return false
             elseif (not tPlr) or (not tPlr.Parent) or (not tChar) or (not tHum) or tHum.Health <= 0 then
                 if tPlr and tHum and tHum.Health <= 0 then
+                    local heroRepDelta = math.max(1, (tonumber(State.getStat("Reputation")) or 0) - (tonumber(heroOppState.startRep) or 0))
+                    RepIntel.recordHeroSessionEvent(heroRepDelta, true)
                     assassinState.stats.oneShotKills = (tonumber(assassinState.stats.oneShotKills) or 0) + 1
                     State.recordRepKill()
                     RepIntel.recordRepKillCooldown(tPlr.UserId)
@@ -1252,7 +1348,7 @@ function RepService.step()
             State.isCombatEngaged = true
             TrainService.unequipTrainingLocks()
             TrainService.unequipChainIfNeeded()
-            TrainService.unequipDumbbellIfNeeded(true)
+            TrainService.unequipDumbbellSoft()
             positionForPvP(tHrp)
             State.setCombatTarget(string.format("[HERO-OPP] %s (%s)", tPlr.Name, formatTargetHp(tHum)))
             State.setDoing("Hero Rep Snipe: " .. tPlr.Name, "Rep")
@@ -1276,8 +1372,34 @@ function RepService.step()
         if activeTarget or soulAttacking or counter.killingIntentActive then
             clearEngagement()
         end
+        State.isRepAmbushing = false
+        assassinState.idleDumbbellActive = false
+        assassinState.lastAmbushCount = 0
+        assassinState.hopState = "IDLE"
         emptySinceAt = 0
         return false
+    end
+
+    if tostring(Config.get("rep_side") or "") == "Hero Farm" and Config.get("rep_auto_pivot_on_target") == true then
+        local targetTier = math.clamp(math.floor(tonumber(Config.get("rep_hero_target_tier")) or 10), 1, 22)
+        if isHeroOppTierEligible() then
+            assassinState.pivotedTier = nil
+        elseif assassinState.pivotedTier ~= targetTier then
+            local bonus = State.getReputationBonusInfo() or {}
+            local curTier = tonumber(bonus.tier) or targetTier
+            assassinState.pivotedTier = targetTier
+            Config.set("rep_enabled", false)
+            clearEngagement()
+            RepService.restoreSafeDamageSwitches()
+            assassinState.wasRepEnabled = false
+            assassinState.lastAmbushCount = 0
+            assassinState.hopState = "PIVOTED"
+            Watcher.recordAction("REP_PIVOT", string.format("Reached Hero Tier %d/%d; auto-pivoting to Best AFK", curTier, targetTier))
+            if type(assassinState.autoPivotHandler) == "function" then
+                pcall(assassinState.autoPivotHandler, curTier, targetTier)
+            end
+            return true
+        end
     end
 
     assassinState.wasRepEnabled = true
@@ -1302,6 +1424,10 @@ function RepService.step()
             if hum and hum.Health <= 0 then
                 State.recordRepKill()
                 RepIntel.recordRepKillCooldown(activeTarget.UserId)
+                if tostring(Config.get("rep_side") or "") == "Hero Farm" then
+                    local repDelta = math.max(1, (tonumber(State.getStat("Reputation")) or 0) - (tonumber(assassinState.engagedStartRep) or 0))
+                    RepIntel.recordHeroSessionEvent(repDelta, true)
+                end
                 if wasOneShot then
                     assassinState.stats.oneShotKills = (tonumber(assassinState.stats.oneShotKills) or 0) + 1
                 else
@@ -1388,6 +1514,11 @@ function RepService.step()
             local hum = nextPlr.Character and nextPlr.Character:FindFirstChildOfClass("Humanoid")
             engagedLastHp = hum and hum.Health or nil
             emptySinceAt = 0
+            State.isRepAmbushing = false
+            assassinState.idleDumbbellActive = false
+            assassinState.lastAmbushCount = 0
+            assassinState.hopState = "ENGAGED"
+            assassinState.engagedStartRep = tonumber(State.getStat("Reputation")) or 0
             assassinState.activeTier = (type(nextCls) == "table" and nextCls.tier) or "FULL_BURST"
             assassinState.activeAttackMode = (type(nextCls) == "table" and nextCls.attackMode) or "FULL_MIXED"
             assassinState.lastTargetName = nextPlr.Name
@@ -1406,16 +1537,46 @@ function RepService.step()
                 end
             end
             local hopCd = math.max(3, tonumber(Config.get("rep_hop_cooldown")) or 12)
-            if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= hopCd then
+            if Config.get("rep_train_when_empty") == true then
+                State.isRepAmbushing = false
+                assassinState.idleDumbbellActive = false
+                assassinState.lastAmbushCount = 0
+                assassinState.hopState = "TRAIN_EMPTY"
+                if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= hopCd then
+                    emptySinceAt = now
+                    assassinState.stats.emptyHops = (tonumber(assassinState.stats.emptyHops) or 0) + 1
+                    TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "High-Pop" })
+                    return true
+                end
+                return false
+            end
+            State.isCombatEngaged = false
+            local useIdleDb = (Config.get("rep_idle_dumbbell") ~= false) and TrainService.hasUnlockedDumbbell() == true
+            if useIdleDb then
+                TrainService.pulseDumbbellLift()
+                assassinState.idleDumbbellActive = true
+            else
+                assassinState.idleDumbbellActive = false
+            end
+            local ambushCount = countSafeZoneAmbushTargets(unlocked)
+            assassinState.lastAmbushCount = ambushCount
+            State.isRepAmbushing = (ambushCount > 0)
+            local rawEarly = tonumber(Config.get("rep_early_hop_sec"))
+            local earlyCd = (rawEarly ~= nil) and math.clamp(rawEarly, 2, 20) or hopCd
+            local ambushCd = math.clamp(tonumber(Config.get("rep_safezone_ambush_sec")) or 10, 4, 30)
+            local effectiveHopCd = (ambushCount > 0) and ambushCd or earlyCd
+            assassinState.hopState = (ambushCount > 0) and "AMBUSH" or "EARLY_HOP"
+            if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= effectiveHopCd then
                 emptySinceAt = now
                 assassinState.stats.emptyHops = (tonumber(assassinState.stats.emptyHops) or 0) + 1
                 TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "High-Pop" })
                 return true
             end
-            if Config.get("rep_train_when_empty") == true then
-                return false
+            if ambushCount > 0 then
+                State.setDoing(string.format("Rep Ambush (Dumbbell): %d in SafeZone (%ds)", ambushCount, math.floor(ambushCd)), "Rep")
+            else
+                State.setDoing(string.format("Rep Scan (Dumbbell): Early Hop (%ds)", math.floor(earlyCd)), "Rep")
             end
-            State.setDoing("Rep Hunter: Waiting for targets", "Rep")
             return true
         end
     end
@@ -1428,15 +1589,27 @@ function RepService.step()
         return false
     end
 
+    if tostring(Config.get("rep_side") or "") == "Hero Farm" and not areHeroDamageSwitchesConfirmed() then
+        if (now - (assassinState.lastSwitchResyncAt or 0)) >= 0.8 then
+            assassinState.lastSwitchResyncAt = now
+            lastSettingKey = nil
+            syncDamageFilterSettings()
+        end
+        State.setDoing("Rep Hunter: Locking Hero switches...", "Rep")
+        return true
+    end
+
     if not switchSyncReady then
         State.setDoing("Rep Hunter: Syncing PvP switches...", "Rep")
         return true
     end
 
     State.isCombatEngaged = true
+    State.isRepAmbushing = false
+    assassinState.idleDumbbellActive = false
     TrainService.unequipTrainingLocks()
     TrainService.unequipChainIfNeeded()
-    TrainService.unequipDumbbellIfNeeded(true)
+    TrainService.unequipDumbbellSoft()
     positionForPvP(targetHrp)
     State.setCombatTarget(string.format("[%s] %s (%s)", tostring(assassinState.activeTier), activeTarget.Name, formatTargetHp(targetHum)))
     State.setDoing(string.format("Rep [%s]: %s", tostring(assassinState.activeTier), activeTarget.Name), "Rep")
@@ -1506,6 +1679,13 @@ function RepService.destroy()
     assassinState.pendingEscape = false
     assassinState.escapeReason = nil
     assassinState.wasRepEnabled = false
+    assassinState.pivotedTier = nil
+    assassinState.lastSwitchResyncAt = 0
+    assassinState.engagedStartRep = 0
+    assassinState.lastAmbushCount = 0
+    assassinState.idleDumbbellActive = false
+    assassinState.hopState = "IDLE"
+    State.isRepAmbushing = false
     assassinState.stats.oneShotKills = 0
     assassinState.stats.burstKills = 0
     assassinState.stats.abortedTanks = 0

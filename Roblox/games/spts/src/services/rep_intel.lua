@@ -34,6 +34,13 @@ local tankState = {
     map = {},
 }
 
+local heroSessionState = {
+    path = "GenesisHub/cache/rep_session_stats.json",
+    windowSec = 3600,
+    loaded = false,
+    events = {},
+}
+
 -- --- Context ---
 function RepIntel.bind(subCtx)
     if type(subCtx) == "table" and type(subCtx.blacklistUntil) == "table" then
@@ -166,6 +173,91 @@ function RepIntel.getTankCacheCount()
     return countExpiryMap(tankState)
 end
 
+-- --- Cross-Session Hero Rep/hr Stats ---
+local function loadHeroSessionStats()
+    if heroSessionState.loaded == true then
+        return
+    end
+    heroSessionState.loaded = true
+    heroSessionState.events = {}
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return
+    end
+    pcall(function()
+        local okEx, exists = pcall(isfile, heroSessionState.path)
+        if not okEx or not exists then
+            return
+        end
+        local okRd, raw = pcall(readfile, heroSessionState.path)
+        if not okRd or type(raw) ~= "string" or #raw == 0 then
+            return
+        end
+        local decoded = HttpService:JSONDecode(raw)
+        if type(decoded) == "table" then
+            local cutoff = os.time() - heroSessionState.windowSec
+            for _, row in ipairs(decoded) do
+                local ts = type(row) == "table" and tonumber(row.ts) or 0
+                if ts >= cutoff then
+                    table.insert(heroSessionState.events, {
+                        ts = ts,
+                        repDelta = math.max(0, tonumber(row.repDelta) or 0),
+                        kills = math.max(0, tonumber(row.kills) or 0),
+                    })
+                end
+            end
+        end
+    end)
+end
+
+function RepIntel.recordHeroSessionEvent(repDelta, isKill)
+    loadHeroSessionStats()
+    local nowSec = os.time()
+    local cutoff = nowSec - heroSessionState.windowSec
+    local kept = {}
+    for _, row in ipairs(heroSessionState.events) do
+        if (tonumber(row.ts) or 0) >= cutoff then
+            table.insert(kept, row)
+        end
+    end
+    table.insert(kept, {
+        ts = nowSec,
+        repDelta = math.max(0, tonumber(repDelta) or 0),
+        kills = (isKill == true) and 1 or 0,
+    })
+    heroSessionState.events = kept
+    writeJsonAsync(heroSessionState.path, kept)
+end
+
+function RepIntel.getHeroSessionRollup()
+    loadHeroSessionStats()
+    local nowSec = os.time()
+    local cutoff = nowSec - heroSessionState.windowSec
+    local kept = {}
+    local kills1h = 0
+    local repGain1h = 0
+    local oldestTs = nowSec
+    for _, row in ipairs(heroSessionState.events) do
+        local ts = tonumber(row.ts) or 0
+        if ts >= cutoff then
+            table.insert(kept, row)
+            kills1h = kills1h + (tonumber(row.kills) or 0)
+            repGain1h = repGain1h + (tonumber(row.repDelta) or 0)
+            if ts < oldestTs then
+                oldestTs = ts
+            end
+        end
+    end
+    heroSessionState.events = kept
+    local spanSec = math.max(60, math.min(heroSessionState.windowSec, nowSec - oldestTs))
+    local repPerHr = (repGain1h > 0) and math.floor((repGain1h / spanSec) * 3600 + 0.5) or 0
+    return {
+        kills1h = kills1h,
+        repGain1h = repGain1h,
+        repPerHr = repPerHr,
+        windowMin = math.floor((spanSec / 60) + 0.5),
+    }
+end
+
 -- --- Target Safety & Classification ---
 function RepIntel.isProtectedTarget(plr)
     local char = plr and plr.Character
@@ -266,7 +358,7 @@ function RepIntel.classifyPvpTarget(plr, unlocked, opts)
     if (not plr) or plr == LocalPlayer or (not plr.Parent) then
         return { tier = "HARD_SKIP", reason = "invalid", canOneShot = false, attackMode = "NONE", maxHp = 0 }
     end
-    if RepIntel.isProtectedTarget(plr) then
+    if (o.ignoreProtected ~= true) and RepIntel.isProtectedTarget(plr) then
         return { tier = "HARD_SKIP", reason = "protected", canOneShot = false, attackMode = "NONE", maxHp = 0 }
     end
     if RepIntel.isGuardianTrap(plr) then

@@ -769,6 +769,7 @@ TrainService.applyLegWeightNow = TrainGearLock.applyLegWeightNow
 TrainService.getChainDumbbellStatus = TrainGearLock.getChainDumbbellStatus
 TrainService.applyDumbbellNow = TrainGearLock.applyDumbbellNow
 TrainService.unequipDumbbellIfNeeded = TrainGearLock.unequipDumbbellIfNeeded
+TrainService.unequipDumbbellSoft = TrainGearLock.unequipDumbbellSoft
 TrainService.applyBodyChainNow = TrainGearLock.applyBodyChainNow
 TrainService.unequipChainIfNeeded = TrainGearLock.unequipChainIfNeeded
 TrainService.ensureCombatDumbbellNonBlocking = TrainGearLock.ensureCombatDumbbellNonBlocking
@@ -784,6 +785,8 @@ TrainService.computeHighPopServerScore = ServerHopService.computeHighPopServerSc
 TrainService.getServerYieldMemorySummary = ServerHopService.getServerYieldMemorySummary
 TrainService.getPrivateServerInfo = ServerHopService.getPrivateServerInfo
 TrainService.activatePrivateFortress = ServerHopService.activatePrivateFortress
+TrainService.getHighPopPoolSize = ServerHopService.getHighPopPoolSize
+TrainService.clearHighPopPoolCache = ServerHopService.clearHighPopPoolCache
 TrainService.triggerServerHop = ServerHopService.triggerServerHop
 
 TrainService.requestImmediateRecloak = SurvivalService.requestImmediateRecloak
