@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v10.0.0",
-    commit = "713b91f",
-    builtAt = "2027-01-02 16:58",
+    commit = "9dd9c05",
+    builtAt = "2027-01-02 17:40",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "9dd9c05", date = "2027-01-02", message = "fix(spts): prevent infinite RepService engagement freeze on 0-fire or unreachable targets" },
+        { hash = "a9d5bee", date = "2027-01-02", message = "refactor(dashboard): split Discord topology v8 into dedicated SPTS and MuMu/Roblox categories" },
+        { hash = "17d9c71", date = "2027-01-02", message = "feat(dashboard): display v10.2 Hero Grind and v1.41 Partial-Pay telemetry on Discord SPTS board" },
+        { hash = "fa4e4e4", date = "2027-01-02", message = "build(spts): rebuild main.lua bundle for v10.2 Phase 9A (713b91f)" },
         { hash = "713b91f", date = "2027-01-02", message = "feat(spts): v10.2 Phase 9A export Hero/Partial-Pay telemetry and add safe public M2 Guardian unlocker" },
         { hash = "fe72f00", date = "2027-01-02", message = "chore(spts): rebuild main.lua bundle for v10.2 Phase 8C (3d91d81)" },
         { hash = "3d91d81", date = "2027-01-02", message = "feat(spts): v10.2 Phase 8C quick pause pill, 0ms hop-hold, Hero Rep command card & release" },
         { hash = "5e6750e", date = "2027-01-02", message = "feat(spts): v10.2 Phase 8B predator shield, natural sniper PvP, anti-277 hop & periodic quest yield" },
-        { hash = "60b70db", date = "2027-01-02", message = "fix(dashboard): use license content-hash for Delta key timer and fast-path Error 277 recovery" },
-        { hash = "f36cdb9", date = "2027-01-02", message = "build(spts): rebuild main.lua at aa81ab6" },
-        { hash = "aa81ab6", date = "2027-01-02", message = "fix(spts): align lazy boot logo button to Obsidian native top-left (6, 6) placement" },
-        { hash = "c5b1740", date = "2027-01-02", message = "fix(dashboard): update Discord SPTS Hero reputation titles to all 22 tiers" },
     },
 }
 end
@@ -37267,6 +37267,7 @@ local assassinState = {
     idleDumbbellActive = false,
     hopState = "IDLE",
     approachReadyAt = 0,
+    lastRepositionAt = 0,
     sniperOffset = nil,
     sniperOffsetTarget = nil,
     playerAddedConn = nil,
@@ -37757,6 +37758,7 @@ local function clearEngagement()
     assassinState.pendingEscape = false
     assassinState.escapeReason = nil
     assassinState.approachReadyAt = 0
+    assassinState.lastRepositionAt = 0
     assassinState.sniperOffset = nil
     assassinState.sniperOffsetTarget = nil
     State.setCombatTarget("None")
@@ -38023,7 +38025,13 @@ end
 -- --- PvP Positioning & Attack ---
 local function positionForPvP(targetHrp)
     local mode = tostring(Config.get("rep_position_mode") or "Natural Sniper")
+    local now = os.clock()
     if mode == "Natural Sniper" then
+        local myHrp = State.getHRP()
+        local curDist = myHrp and (targetHrp.Position - myHrp.Position).Magnitude or 9999
+        if curDist >= 30 and curDist <= 105 and (now - (assassinState.lastRepositionAt or 0)) < 0.45 then
+            return
+        end
         local targetKey = activeTarget or targetHrp
         if assassinState.sniperOffset == nil or assassinState.sniperOffsetTarget ~= targetKey then
             local safePart = Registry.getSafeZonePart()
@@ -38068,19 +38076,25 @@ local function positionForPvP(targetHrp)
         local clampedCf = (type(Movement.clampToWorldBounds) == "function")
             and Movement.clampToWorldBounds(CFrame.new(perchPos))
             or CFrame.new(perchPos)
+        local tpOpts = (curDist > 550 and engagedStartAt > 0 and (now - engagedStartAt) >= 1.2)
+            and { skyPlatform = true }
+            or { skyPlatform = true, forceGhostStep = true }
         Movement.setNoclip(false)
-        Movement.tpTo(CFrame.new(clampedCf.Position, targetHrp.Position), { skyPlatform = true, forceGhostStep = true })
+        Movement.tpTo(CFrame.new(clampedCf.Position, targetHrp.Position), tpOpts)
+        assassinState.lastRepositionAt = now
         return
     end
     if mode == "Hover Above" then
         local height = tonumber(Config.get("cb_hover_height")) or 26
         Movement.setNoclip(false)
         Movement.tpTo(CFrame.new(targetHrp.Position + Vector3.new(0, height, 0)), { skyPlatform = true, forceGhostStep = true })
+        assassinState.lastRepositionAt = now
         return
     end
     local behindCf = targetHrp.CFrame * CFrame.new(0, 0, 3.2)
     Movement.setNoclip(false)
     Movement.tpTo(CFrame.new(behindCf.Position, targetHrp.Position), { skyPlatform = true, forceGhostStep = true })
+    assassinState.lastRepositionAt = now
 end
 
 local function getPvPAimPos(targetHrp)
@@ -38141,7 +38155,9 @@ local function attackPlayer(targetPlr, targetHrp, unlocked, tierOpts)
                     skillsFired = skillsFired + 1
                 end
             end
-            return skillsFired
+            if skillsFired > 0 then
+                return skillsFired
+            end
         end
 
         if skillsFired < 2 and dist <= 600 and unlocked.QuickSlash and isSkillReady("QuickSlash") then
@@ -38804,6 +38820,19 @@ function RepService.step()
             clearEngagement()
             assassinState.performGhostEscape(escapeFrom, "low_hp_abort")
             return true
+        elseif assassinState.strikeSentAt == 0 and engagedStartAt > 0 and (now - engagedStartAt) >= 3.0 then
+            blacklistUntil[activeTarget.UserId] = now + 45
+            Watcher.recordAction("REP_ABORT", "Unreachable/0-fire target " .. activeTarget.Name .. " (3s timeout)")
+            clearEngagement()
+            return false
+        elseif engagedStartAt > 0 and (now - engagedStartAt) >= 8.0 then
+            local escapeFrom = hrp and hrp.Position or nil
+            RepService.recordTankPlayer(activeTarget, "engagement_timeout")
+            blacklistUntil[activeTarget.UserId] = now + 60
+            assassinState.stats.abortedTanks = (tonumber(assassinState.stats.abortedTanks) or 0) + 1
+            clearEngagement()
+            assassinState.performGhostEscape(escapeFrom, "engagement_timeout")
+            return true
         elseif assassinState.strikeSentAt > 0 then
             local elapsedStrike = now - assassinState.strikeSentAt
             local startHp = math.max(1, tonumber(assassinState.strikeStartHp) or hum.MaxHealth or 1)
@@ -39076,6 +39105,7 @@ function RepService.destroy()
     assassinState.engagedStartRep = 0
     assassinState.lastAmbushCount = 0
     assassinState.idleDumbbellActive = false
+    assassinState.lastRepositionAt = 0
     assassinState.hopState = "IDLE"
     State.isRepAmbushing = false
     assassinState.stats.oneShotKills = 0
