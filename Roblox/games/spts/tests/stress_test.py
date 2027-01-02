@@ -17240,9 +17240,11 @@ def test_v10_1_apex_hero_engine() -> None:
 
     check(
         "v10.1.ObsidianLazyLogoParity",
-        'Color3.fromHex("141821")' in ui_src
+        'Color3.fromHex("090b0f")' in ui_src
         and 'Color3.fromHex("eab308")' in ui_src
-        and "UDim2.fromOffset(40, 40)" in ui_src
+        and "UDim2.fromOffset(46, 46)" in ui_src
+        and "UDim2.fromOffset(6, 6)" in ui_src
+        and "gui.IgnoreGuiInset = false" in ui_src
         and "UDim2.fromOffset(34, 34)" in ui_src
         and "genesis_logo.png?v=2" in ui_src
         and "btn.Parent ~= nil" in ui_src

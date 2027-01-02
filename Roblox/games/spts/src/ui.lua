@@ -45,7 +45,7 @@ local SLEEP_FLOAT_SEC = 1.5
 local SLEEP_HIDDEN_SEC = 2.5
 local LAZY = {
     FAB_NAME = "GenesisLazyObsidianFab",
-    SURFACE = Color3.fromHex("141821"),
+    SURFACE = Color3.fromHex("090b0f"),
     GOLD = Color3.fromHex("eab308"),
     LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png?v=2",
     LOGO_DIR = "GenesisHub/assets",
@@ -217,6 +217,7 @@ function LAZY.destroyLauncher()
         end)
         UI._lazyFab = nil
     end
+    UI._lazyMoved = false
 end
 
 function LAZY.buildLauncher()
@@ -233,14 +234,15 @@ function LAZY.buildLauncher()
     local gui = Instance.new("ScreenGui")
     gui.Name = LAZY.FAB_NAME
     gui.DisplayOrder = 52
-    gui.IgnoreGuiInset = true
+    gui.IgnoreGuiInset = false
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     gui.ResetOnSpawn = false
     gui.Parent = root
 
     local btn = Instance.new("TextButton")
     btn.Name = "LauncherButton"
-    btn.Size = UDim2.fromOffset(40, 40)
-    btn.Position = UDim2.new(0, 14, 0.5, -20)
+    btn.Size = UDim2.fromOffset(46, 46)
+    btn.Position = UDim2.fromOffset(6, 6)
     btn.BackgroundColor3 = LAZY.SURFACE
     btn.AutoButtonColor = false
     btn.BorderSizePixel = 0
@@ -307,8 +309,8 @@ function LAZY.buildLauncher()
     local function clampPos(x, y)
         local cam = Workspace.CurrentCamera
         local vp = (cam and cam.ViewportSize) or Vector2.new(1280, 720)
-        local maxX = math.max(6, vp.X - 46)
-        local maxY = math.max(6, vp.Y - 46)
+        local maxX = math.max(6, vp.X - 52)
+        local maxY = math.max(6, vp.Y - 88)
         return math.clamp(math.floor(x + 0.5), 6, maxX), math.clamp(math.floor(y + 0.5), 6, maxY)
     end
 
@@ -316,8 +318,8 @@ function LAZY.buildLauncher()
     local dragInput = nil
     local dragMoved = false
     local dragStart = nil
-    local startAbsX = 0
-    local startAbsY = 0
+    local startOffX = 0
+    local startOffY = 0
 
     table.insert(conns, btn.InputBegan:Connect(function(input)
         if dragInput ~= nil then
@@ -327,8 +329,8 @@ function LAZY.buildLauncher()
             dragInput = input
             dragMoved = false
             dragStart = input.Position
-            startAbsX = btn.AbsolutePosition.X
-            startAbsY = btn.AbsolutePosition.Y
+            startOffX = btn.Position.X.Offset
+            startOffY = btn.Position.Y.Offset
         end
     end))
     table.insert(conns, UserInputService.InputChanged:Connect(function(input)
@@ -342,9 +344,10 @@ function LAZY.buildLauncher()
             local dy = input.Position.Y - dragStart.Y
             if math.abs(dx) >= 6 or math.abs(dy) >= 6 then
                 dragMoved = true
+                UI._lazyMoved = true
             end
             if dragMoved then
-                local nx, ny = clampPos(startAbsX + dx, startAbsY + dy)
+                local nx, ny = clampPos(startOffX + dx, startOffY + dy)
                 btn.Position = UDim2.fromOffset(nx, ny)
             end
         end
@@ -1549,11 +1552,11 @@ function UI.mountNow()
     end
     UI._mounting = true
     local lastX, lastY = nil, nil
-    if UI._lazyFab and typeof(UI._lazyFab) == "Instance" then
+    if UI._lazyMoved == true and UI._lazyFab and typeof(UI._lazyFab) == "Instance" then
         local fabBtn = UI._lazyFab:FindFirstChild("LauncherButton")
         if fabBtn and fabBtn:IsA("GuiObject") then
-            lastX = math.floor(fabBtn.AbsolutePosition.X + 0.5)
-            lastY = math.floor(fabBtn.AbsolutePosition.Y + 0.5)
+            lastX = math.floor(fabBtn.Position.X.Offset + 0.5)
+            lastY = math.floor(fabBtn.Position.Y.Offset + 0.5)
         end
     end
     LAZY.destroyLauncher()
