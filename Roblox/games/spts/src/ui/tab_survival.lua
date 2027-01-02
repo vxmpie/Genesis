@@ -116,6 +116,7 @@ local function buildEvadeCounterSubTab(ctx, box)
     })
 
     local lowHpTog = Theme.addToggle(box, "surv_low_hp_evade", "Low-HP Evade", "Evade to Sky Perch when HP drops below threshold")
+    Theme.addToggle(box, "surv_alive_insurance", "AliveTime Insurance", "Escalate defense posture when high AliveTime streak is at risk")
     local lowHpDep = hub:addDependencyBox(box)
     Theme.addSlider(lowHpDep, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
     Theme.bindDependency(hub, lowHpDep, { { lowHpTog or "surv_low_hp_evade", true } })
@@ -146,6 +147,7 @@ end
 
 local function buildProximitySubTab(ctx, box)
     local hub = ctx.hub
+    Theme.addToggle(box, "surv_threat_tiered_prox", "Tiered Threat Proximity", "Scale proximity response based on attacker power tier and threat level")
     for _, proxProf in ipairs({
         { title = "WHILE TRAINING", prefix = "surv_prox_train_", enableTip = "React when a player enters radius while training outside SafeZone" },
         { title = "WHILE FARMING MOBS (RING 2: ANTI-PK)", prefix = "surv_prox_farm_", enableTip = "React when a player enters radius while farming monsters" },

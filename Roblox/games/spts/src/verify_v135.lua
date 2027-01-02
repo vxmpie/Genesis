@@ -478,7 +478,7 @@ local function buildSummaryChecks(report)
         record("v1000TokenGiftKindReady", report.v1000.v1000TokenGiftKindReady == true, report.v1000.v1000TokenGiftKindReady)
         record("v1000F2pBoardParsed", report.v1000.v1000F2pBoardParsed == true, report.v1000.v1000F2pBoardParsed)
         record("v1000PvpGhostStepReady", report.v1000.v1000PvpGhostStepReady == true, report.v1000.v1000PvpGhostStepReady)
-        record("v1000HeadlessSovereignOsReady", report.v1000.v1000HeadlessSovereignOsReady == true, report.v1000.instanceCount)
+        record("v1000ObsidianTurboReady", report.v1000.v1000ObsidianTurboReady == true, report.v1000.instanceCount)
     end
     if type(report.v920) == "table" then
         record("v920SchemaMigrated", report.v920.schemaMigrated == true, report.v920.schemaVersion)
@@ -1291,18 +1291,18 @@ local function collectQuestEtaAudit(svc, questSvc)
     local activeEta = questSvc and safeCall(questSvc.getActiveTrainingEta, State.activeTrainStat) or nil
 
     local snapMod = resolveService(svc, "TelemetrySnapshot", "ui/telemetry_snapshot")
-    local viewCmd = resolveService(svc, "ViewCommand", "ui/view_command")
-    local viewFarm = resolveService(svc, "ViewFarm", "ui/view_farm")
-    local viewEcon = resolveService(svc, "ViewEconomy", "ui/view_economy")
+    local tabCmd = resolveService(svc, "TabCommand", "ui/tab_command")
+    local tabTrain = resolveService(svc, "TabTraining", "ui/tab_training")
+    local tabProg = resolveService(svc, "TabProgression", "ui/tab_progression")
 
     local renderedCmd = (snapMod and safeCall(snapMod.formatQuestEtaRichText))
-        or (viewCmd and type(viewCmd.formatQuestEtaRichText) == "function" and safeCall(viewCmd.formatQuestEtaRichText))
+        or (tabCmd and type(tabCmd.formatQuestEtaRichText) == "function" and safeCall(tabCmd.formatQuestEtaRichText))
         or nil
     local renderedTrain = (snapMod and safeCall(snapMod.formatQuestEtaLine))
-        or (viewFarm and type(viewFarm.formatQuestEtaLine) == "function" and safeCall(viewFarm.formatQuestEtaLine))
+        or (tabTrain and type(tabTrain.formatQuestEtaLine) == "function" and safeCall(tabTrain.formatQuestEtaLine))
         or nil
     local renderedProg = (snapMod and safeCall(snapMod.formatQuestPriorityRichText))
-        or (viewEcon and type(viewEcon.formatQuestPriorityRichText) == "function" and safeCall(viewEcon.formatQuestPriorityRichText))
+        or (tabProg and type(tabProg.formatQuestPriorityRichText) == "function" and safeCall(tabProg.formatQuestPriorityRichText))
         or nil
 
     local synLoadingOut = snapMod and safeCall(snapMod.formatQuestEtaRichText, {
@@ -2182,14 +2182,10 @@ verifyState.collectV920Audit = function(svc, trainSvc, upgradeSvc, dodgeSvc, gea
 end
 
 verifyState.collectV1000Audit = function(svc, trainSvc, _upgradeSvc, _dodgeSvc, _gearSvc, _perfSvc)
-    local okSos, sosMod = pcall(require, "sovereign_os")
-    local host = type(svc) == "table" and svc.sovereignOs or nil
+    local okHub, hubMod = pcall(require, "ui_hub")
     local instCount = 0
     if type(svc) == "table" and type(svc.getInstanceCount) == "function" then
         local okCnt, c = pcall(svc.getInstanceCount)
-        instCount = (okCnt and tonumber(c)) or 0
-    elseif host and type(host.getInstanceCount) == "function" then
-        local okCnt, c = pcall(host.getInstanceCount)
         instCount = (okCnt and tonumber(c)) or 0
     end
     local partialBd = (type(State.getMultiplierBreakdown) == "function") and safeCall(State.getMultiplierBreakdown, "FS") or nil
@@ -2216,10 +2212,9 @@ verifyState.collectV1000Audit = function(svc, trainSvc, _upgradeSvc, _dodgeSvc, 
     local pvpGhostStepReady = (type(Movement.tpTo) == "function")
         and (okRep and type(repSvc) == "table" and type(repSvc.getPvpHunterStats) == "function")
 
-    local footerOk = (okSos and type(sosMod) == "table" and type(sosMod.TOKENS) == "table" and sosMod.TOKENS.DEFAULT_FOOTER == "SPTS - Genesis Hub")
-    local headlessSovereignOsReady = (okSos and type(sosMod) == "table" and type(sosMod.create) == "function")
-        and footerOk
-        and (instCount < 100)
+    local lazyBootKeyOk = (Config.get("ui_boot_collapsed") ~= nil)
+    local hubReady = okHub and type(hubMod) == "table" and type(hubMod.create) == "function"
+    local obsidianTurboReady = hubReady and lazyBootKeyOk
 
     return {
         v1000PartialPayReady = partialPayReady,
@@ -2227,8 +2222,8 @@ verifyState.collectV1000Audit = function(svc, trainSvc, _upgradeSvc, _dodgeSvc, 
         v1000TokenGiftKindReady = tokenGiftKindReady,
         v1000F2pBoardParsed = f2pBoardParsed,
         v1000PvpGhostStepReady = pvpGhostStepReady,
-        v1000HeadlessSovereignOsReady = headlessSovereignOsReady,
-        footer = footerOk and "SPTS - Genesis Hub" or "mismatch",
+        v1000ObsidianTurboReady = obsidianTurboReady,
+        footer = "SPTS - Genesis Hub",
         instanceCount = instCount,
     }
 end

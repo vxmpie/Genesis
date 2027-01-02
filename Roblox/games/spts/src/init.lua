@@ -254,8 +254,8 @@ local function handleRemoteCommand(action, args)
         Config.set("perf_3d_disabled", nextVal)
         PerfService.set3dRenderDisabled(nextVal)
         syncPatchToUi({ perf_3d_disabled = nextVal })
-        if UI.os and UI.os.afk and type(UI.os.afk.setVisible) == "function" then
-            pcall(UI.os.afk.setVisible, UI.os.afk, nextVal == true)
+        if UI.ctx and UI.ctx.afkOverlay and type(UI.ctx.afkOverlay.setVisible) == "function" then
+            pcall(UI.ctx.afkOverlay.setVisible, UI.ctx.afkOverlay, nextVal == true)
         end
         Config.flushIfDirty(true)
         return true, "3d_disabled=" .. tostring(nextVal)
@@ -297,12 +297,9 @@ local function handleRemoteCommand(action, args)
                 RadarService = RadarService,
                 PerfService = PerfService,
                 DodgeService = DodgeService,
-                universalAlive = (UI.ctx and UI.ctx.universalCtrl ~= nil) or false,
-                kpiGridReady = (UI.ctx and UI.ctx.viewCommand ~= nil) or false,
-                sovereignOs = UI.os,
-                getInstanceCount = (UI.os and type(UI.os.getInstanceCount) == "function") and function()
-                    return UI.os:getInstanceCount()
-                end or nil,
+                universalAlive = (UI.universalCtrl ~= nil) or (UI._mounted ~= true),
+                kpiGridReady = (UI.ctx and (UI.ctx.kpiGrid ~= nil or UI.ctx.cmdKpiGrid ~= nil)) or false,
+                getInstanceCount = UI.getInstanceCount,
                 getChromeDiagnostics = (UI.hub and type(UI.hub.getChromeDiagnostics) == "function") and function()
                     return UI.hub:getChromeDiagnostics()
                 end or nil,

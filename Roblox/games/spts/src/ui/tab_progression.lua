@@ -531,15 +531,70 @@ local function buildRankSquadSubTab(ctx, box)
     }))
 end
 
+function TabProgression.formatUpgradeSummaryText()
+    local baseTxt = tostring(UpgradeService.getAutoStatusText() or "")
+    if type(State.getMultiplierBreakdown) ~= "function" then
+        return baseTxt
+    end
+    local activeStat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+    local okBd, bd = pcall(State.getMultiplierBreakdown, activeStat)
+    if okBd and type(bd) == "table" and bd.isPartial == true then
+        local pct = math.clamp((tonumber(bd.paidRatio) or 0) * 100, 0, 100)
+        return string.format("%s | Partial-Pay %s: %.1f%%", baseTxt, activeStat, pct)
+    end
+    return baseTxt
+end
+
 local function buildMultipliersSubTab(ctx, box)
     local hub = ctx.hub
     Theme.addToggle(box, "up_auto_multi", "Auto Buy Multipliers", "Automatically upgrade stat multipliers using Tokens")
     ctx.upgradeStatusLabel = box:AddLabel({
-        Text = UpgradeService.getAutoStatusText(),
+        Text = TabProgression.formatUpgradeSummaryText(),
         DoesWrap = true,
     })
     Theme.addToggle(box, "up_strict_priority", "Strict Priority Saving", "Save tokens for highest-priority enabled stat first")
     Theme.addToggle(box, "up_smart_detour_enabled", "Smart ROI Detours & Quest Loans", "Allow Smart ROI mode to detour-buy cheap high-ROI multipliers or Weekly Quest Loans even when Strict Priority Saving is ON")
+    Theme.addToggle(box, "up_partial_pay_enabled", "Enable Partial-Pay Upgrades (v1.41)", "Spend available Tokens toward active multiplier upgrades immediately")
+    box:AddInput("up_partial_min_tokens", {
+        Default = tostring(Config.get("up_partial_min_tokens") or 50000),
+        Text = "Partial-Pay Min Tokens",
+        Numeric = true,
+        Finished = true,
+        Callback = function(val)
+            Config.set("up_partial_min_tokens", math.max(0, tonumber(val) or 0))
+        end,
+    })
+    hub:addPairedButtons(box, {
+        Text = "Partial-Pay",
+        Tooltip = "Partial-Pay Active Stat: Spend Tokens on active training stat multiplier using v1.41 partial-pay",
+        Func = function()
+            local st = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+            local ok, kind = UpgradeService.upgradeStat(st, { allowPartial = true })
+            if ctx.upgradeStatusLabel then
+                ctx.setLabelIfChanged("upgradeStatus", ctx.upgradeStatusLabel, TabProgression.formatUpgradeSummaryText())
+            end
+            hub:notify(
+                "Partial-Pay Active Stat",
+                ok and (st .. " " .. tostring(kind or "upgraded")) or ("Skipped: " .. tostring(kind or "insufficient tokens")),
+                2.5,
+                ok and "check" or "alert-triangle"
+            )
+        end,
+    }, {
+        Text = "Claim Top-Up",
+        Tooltip = "Claim pending v1.41 Token Top-Up reward gift",
+        Func = function()
+            local giftKind = nil
+            if type(State.getPendingTokenGiftInfo) == "function" then
+                local okG, gi = pcall(State.getPendingTokenGiftInfo)
+                if okG and type(gi) == "table" and type(gi.kind) == "string" and #gi.kind > 0 then
+                    giftKind = gi.kind
+                end
+            end
+            local okFire = State.fireRemote(giftKind and { "TokenGift_Request", "Claim", giftKind } or { "TokenGift_Request", "Claim" })
+            hub:notify("Token Top-Up", okFire and ("Claim sent (" .. tostring(giftKind or "default") .. ")") or "Claim failed", 2.5, okFire and "check" or "alert-triangle")
+        end,
+    })
     local buyModeDd = box:AddDropdown("up_buy_mode", {
         Values = { "Match Active Training", "Smart ROI (Min ETA)", "Priority Order", "Cheapest First" },
         Default = Config.get("up_buy_mode"),
@@ -892,6 +947,7 @@ local function buildPacksShopSubTab(ctx, box)
     Theme.addToggle(box, "pack_stop_when_owned", "Stop When Pack 100% Owned", "Pause auto-roll once every non-Shard item in the selected pack is owned")
     Theme.addToggle(box, "pack_auto_advance", "Auto Advance Next Pack", "Automatically switch to the next unowned pack when current pack is complete")
     Theme.addToggle(box, "pack_smart_collection", "Smart Cheapest-Incomplete Pack", "Auto-roll cheapest incomplete Shard Pack first with adaptive x9/x3/x1 sizing to maximize Collection Damage Bonus")
+    Theme.addToggle(box, "pack_require_top_wing", "Require Top Wing Before Packs", "Hold Shard Pack auto-roll until top wing tier is acquired")
     box:AddInput("pack_shard_reserve", {
         Default = tostring(Config.get("pack_shard_reserve") or 0),
         Text = "Shard Reserve Floor",
@@ -1250,7 +1306,7 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
             end
         end
         if ctx.upgradeStatusLabel and Theme.isLabelVisible(ctx.upgradeStatusLabel) then
-            local ok, txt = pcall(UpgradeService.getAutoStatusText)
+            local ok, txt = pcall(TabProgression.formatUpgradeSummaryText)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("upgradeStatus", ctx.upgradeStatusLabel, txt)
             end

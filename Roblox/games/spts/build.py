@@ -99,8 +99,9 @@ def collect_modules(base_dir: Path, src_dir: Path) -> list[tuple[str, str]]:
     modules.append(("build_info", render_build_info_lua(collect_build_info(repo_root))))
     utils_dir = base_dir.parent.parent / "utils"
     for mod_name, filename in (
-        ("sovereign_os", "sovereign_os.lua"),
+        ("ui_hub", "ui_hub.lua"),
         ("universal_dumper", "universal_dumper.lua"),
+        ("universal_tab", "universal_tab.lua"),
         ("reconnect", "reconnect.lua"),
     ):
         util_path = utils_dir / filename
@@ -110,7 +111,7 @@ def collect_modules(base_dir: Path, src_dir: Path) -> list[tuple[str, str]]:
 
     for path in sorted(src_dir.rglob("*.lua")):
         rel = path.relative_to(src_dir).as_posix()
-        if rel.startswith("ui/tab_"):
+        if rel.startswith("ui/view_"):
             continue
         mod_name = rel[:-4]
         source = path.read_text(encoding="utf-8")

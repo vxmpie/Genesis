@@ -1354,28 +1354,29 @@ def test_bundle_builds() -> None:
     check("Bundle Build: SPTS build.py exits 0", spts_res.returncode == 0, spts_res.stderr.strip() or spts_res.stdout.strip())
     main_lua = (SPTS_DIR / "main.lua").read_text(encoding="utf-8") if (SPTS_DIR / "main.lua").is_file() else ""
     expected_mods = [
-        '__modules["sovereign_os"]',
+        '__modules["ui_hub"]',
+        '__modules["universal_tab"]',
         '__modules["reconnect"]',
         '__modules["services/dodge_service"]',
         '__modules["services/killlog_service"]',
         '__modules["services/rep_service"]',
         '__modules["universal_dumper"]',
-        '__modules["ui/view_command"]',
-        '__modules["ui/view_farm"]',
-        '__modules["ui/view_defense"]',
-        '__modules["ui/view_economy"]',
-        '__modules["ui/view_system"]',
+        '__modules["ui/tab_command"]',
+        '__modules["ui/tab_training"]',
+        '__modules["ui/tab_combat"]',
+        '__modules["ui/tab_survival"]',
+        '__modules["ui/tab_progression"]',
+        '__modules["ui/tab_system"]',
         '__modules["build_info"]',
     ]
     missing_mods = [m for m in expected_mods if m not in main_lua]
-    check("Bundle Content: SPTS main.lua contains all key Sovereign OS modules", len(missing_mods) == 0, ", ".join(missing_mods))
+    check("Bundle Content: SPTS main.lua contains all key Obsidian Turbo modules", len(missing_mods) == 0, ", ".join(missing_mods))
     forbidden_mods = [
-        '__modules["ui_hub"]',
-        '__modules["universal_tab"]',
-        '__modules["ui/tab_',
+        '__modules["sovereign_os"]',
+        '__modules["ui/view_',
     ]
     leaked_mods = [m for m in forbidden_mods if m in main_lua]
-    check("Bundle Content: SPTS main.lua excludes legacy Obsidian modules", len(leaked_mods) == 0, ", ".join(leaked_mods))
+    check("Bundle Content: SPTS main.lua excludes dead Sovereign OS modules", len(leaked_mods) == 0, ", ".join(leaked_mods))
 
     warn_build = ROBLOX_DIR / "games" / "warnetopia" / "build.py"
     warn_res = subprocess.run(
@@ -2001,7 +2002,7 @@ def test_phase3_sovereign_command_layer() -> None:
     ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
     ui_lua_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
     cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
-    sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     surv_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
     radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
 
@@ -4385,7 +4386,7 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
     combat_src = read_combat_service_group()
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
 
     mark_block = combat_src.split("local function markZoneSwitched(newZoneId)", 1)[1].split("-- --- Event-Driven Respawn Tracker ---", 1)[0]
@@ -4768,7 +4769,7 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
     cb_ui_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
     sv_ui_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
     pg_ui_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
-    sy_ui_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
     utab_src = (UTILS_DIR / "universal_tab.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
@@ -4867,7 +4868,7 @@ def test_v7_0_1_audit_hotfixes() -> None:
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    sy_ui_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
 
     inv_hook_block = gear_src.split("local function ensureInvRemoteHook()", 1)[1].split("local FULL_STAT_NAMES", 1)[0]
     col_block = quest_src.split("function QuestService.claimCollectionsNow()", 1)[1].split("function QuestService.claimIndexSetsNow()", 1)[0]
@@ -4938,7 +4939,7 @@ def test_v7_0_2_anti_explosion_defense() -> None:
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    sy_ui_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
 
     prox_fn = train_src.split("local function checkProximityThreat()", 1)[1].split("function TrainService.stepBootAndNotices()", 1)[0]
     endure_fn = dodge_src.split("local function canEndurePlayerAttack(", 1)[1].split("local function resolveProjectileAttacker(", 1)[0]
@@ -5022,7 +5023,7 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    sy_ui_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
 
     sky_fn = move_src.split("function Movement.tpToSkyPerch(opts)", 1)[1].split("function Movement.isAtSkyPerch(", 1)[0]
     safe_fn = move_src.split("function Movement.tpToSafeZone(opts)", 1)[1].split("function Movement.tpToOutsideSafeZone()", 1)[0]
@@ -5100,7 +5101,7 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
     kl_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
-    sy_ui_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
 
     refresh_fn = ui_src.split("local function startLiveRefreshLoop(ctx)", 1)[1].split("local function schedulePostBootDynamicRefresh(", 1)[0] if "local function startLiveRefreshLoop(ctx)" in ui_src else ui_src
@@ -5210,7 +5211,7 @@ def test_v7_0_5_parallel_blitz_and_bbgui_fix() -> None:
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    sy_ui_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
 
     prune_fn = combat_src.split("local function pruneBlitzSafeZones(", 1)[1].split("function CombatService.selectTargetZone(", 1)[0]
     yield_summary_fn = combat_src.split("function CombatService.getBlitzYieldSummary()", 1)[1].split("function CombatService.resetBlitzYield()", 1)[0]
@@ -5561,7 +5562,7 @@ def test_phase5_v1_35_predictive_and_sniper() -> None:
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
-    sy_ui_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
 
     check(
         "Phase 5 Config: cb_predictive_combat (true) and cb_glass_cannon_sniper (false) defined",
@@ -5640,7 +5641,7 @@ def test_verify_v135_harness() -> None:
         return
     verify_src = verify_path.read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    sy_ui_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     pull_src = (ROBLOX_DIR / "tools" / "pull_and_audit.py").read_text(encoding="utf-8")
     main_src = (SPTS_DIR / "main.lua").read_text(encoding="utf-8") if (SPTS_DIR / "main.lua").is_file() else ""
 
@@ -5696,7 +5697,7 @@ def test_v7_1_1_hotfix_regressions() -> None:
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    sy_ui_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
 
     check(
         "v7.1.1: train_service avoids synchronous Dumbbell/Chain overwrite and verifies after 0.75s",
@@ -5854,7 +5855,7 @@ def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
     train_src = read_train_service_group()
     upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
@@ -5979,7 +5980,7 @@ def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
     train_src = read_train_service_group()
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
 
@@ -7241,7 +7242,7 @@ def test_v7_9_5_special_npc_truthy_zero_fix() -> None:
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     # 1. Zero truthy-0 fireSignalConnections boolean checks
@@ -7298,7 +7299,7 @@ def test_v7_9_6_zero_safezone_traps_and_instant_hop() -> None:
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     # 1. Zero automated Movement.tpToSafeZone() traps across services & recoverFromFling
@@ -7382,7 +7383,7 @@ def test_v7_9_7_update_137_and_xmas_event() -> None:
     tab_prog_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
     tab_cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
     tab_cb_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
@@ -7492,7 +7493,7 @@ def test_v7_9_8_delta_key_lock_fortress() -> None:
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     tab_surv_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
     tab_cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
@@ -7586,7 +7587,7 @@ def test_v7_9_9_safe_dual_perch_and_upgrade_anchor() -> None:
     upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
     registry_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
@@ -8258,7 +8259,7 @@ def test_v8_0_1_update_138_adaptation() -> None:
     train_src = read_train_service_group()
     rep_src = read_rep_service_group()
     prog_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
-    sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
@@ -8347,7 +8348,7 @@ def test_v8_0_2_wave2_audit_fixes() -> None:
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
-    sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
@@ -8521,7 +8522,7 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
     cb_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
     surv_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
     prog_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
-    sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
@@ -8717,7 +8718,7 @@ def test_v8_1_1_sovereign_combat_overhaul() -> None:
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
     tab_cb_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
@@ -8837,7 +8838,7 @@ def test_v8_1_2_final_polish() -> None:
     movement_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
 
@@ -8906,7 +8907,7 @@ def test_v8_1_3_upgrade_shortq_and_z9_hazard_guard() -> None:
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     train_top_locals = dict(analyze_luau_function_locals(SPTS_SRC / "services" / "train_service.lua")).get("<chunk>", -1)
@@ -8992,7 +8993,7 @@ def test_v8_1_4_quest_eta_rank_and_dumper_guard() -> None:
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
 
     bad_tonumber_select = []
     for lua_file in SPTS_SRC.rglob("*.lua"):
@@ -9102,7 +9103,7 @@ def test_v8_1_5_update_139_native_armor() -> None:
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
 
     dodge_locals = sum(1 for ln in (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8").splitlines() if re.match(r"^local\s+", ln))
     perf_locals = sum(1 for ln in perf_src.splitlines() if re.match(r"^local\s+", ln))
@@ -9199,7 +9200,7 @@ def test_v8_2_0_peak_efficiency_overdrive() -> None:
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
 
     tr_locals = max_group_top_locals(TRAIN_SERVICE_GROUP)
     dodge_locals = sum(1 for ln in (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8").splitlines() if re.match(r"^local\s+", ln))
@@ -9332,7 +9333,7 @@ def test_v8_2_1_phase1_quest_eta_and_audit_probe() -> None:
     prog_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
 
@@ -9530,7 +9531,7 @@ def test_v8_2_2_phase2_regressions() -> None:
     cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     f2p_fn = train_src.split("function TrainService.syncF2pGiftGuard()", 1)[1].split("function tsState.stepAutoGuardSquad()", 1)[0]
@@ -9671,7 +9672,7 @@ def test_v8_2_3_phase3_regressions() -> None:
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     # 1. QuestService Daily-vs-Weekly ETA inversion guard + simulation
@@ -9862,7 +9863,7 @@ def test_v8_2_4_oscillation_dumbbell_and_self_tp() -> None:
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     # 1. Registry.estimateStatRatePerSec(statCode, opts) cold estimate + QuestService deterministic call
@@ -9972,7 +9973,7 @@ def test_v8_2_5_phase4_hardening_locks_and_telemetry() -> None:
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     # 1. GearService rollPack action lock & stepAuto guard
@@ -10101,7 +10102,7 @@ def test_v8_3_0_phase5a_executive_ui() -> None:
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     # 1. UIHub 4 pooled interactive widgets + Mini-HUD Drawer + fallback parity
@@ -10291,7 +10292,7 @@ def test_v8_3_1_phase5b_tabs_overhaul() -> None:
     cb_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
     sv_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
     pr_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
-    sy_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
@@ -10452,7 +10453,7 @@ def test_v8_4_0_phase6_obsidian_sovereign_3() -> None:
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    sy_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     check(
@@ -10581,7 +10582,7 @@ def test_v8_4_1_phase7_contracts() -> None:
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    sy_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     check(
@@ -10676,7 +10677,7 @@ def test_v8_5_0_phase8_contracts() -> None:
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
-    sy_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     check(
@@ -10777,7 +10778,7 @@ def test_v8_6_0_phase10_contracts() -> None:
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
-    sy_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     check(
@@ -10910,7 +10911,7 @@ def test_v8_6_1_contracts() -> None:
     cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
-    sy_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     check(
@@ -11014,7 +11015,7 @@ def test_v8_6_2_contracts() -> None:
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     train_src = read_train_service_group()
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
-    sy_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sy_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     xp_fn = perf_src.split("local function shouldHideXpPopups()", 1)[1].split("end", 1)[0]
@@ -11263,7 +11264,7 @@ def test_v8_7_phase2_contracts() -> None:
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
-    sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
 
     resolve_fn = train_src.split("function TrainService.resolveTargetStat()", 1)[1].split("if Config.get(\"tr_auto_push_next_zone\")", 1)[0]
     zp_fn = train_src.split("function TrainService.getActiveZonePushEta()", 1)[1].split("function TrainService.resolveTargetStat()", 1)[0]
@@ -11369,7 +11370,7 @@ def test_v8_7_1_hotfix_contracts() -> None:
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
-    sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     bad_tonumber_hits = []
@@ -11411,7 +11412,7 @@ def test_v8_7_2_hardening_contracts() -> None:
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     check(
@@ -11459,7 +11460,7 @@ def test_v8_7_3_remote_audit_contracts() -> None:
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
     poll_fn = watcher_src.split("function Watcher.pollRemoteCommand(", 1)[1].split("function Watcher.stepAutoDump()", 1)[0]
@@ -11503,7 +11504,7 @@ def test_v8_8_0_contracts() -> None:
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
-    sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
 
     # 1. Dynamic Multi-Buy Cliff Simulator (static + behavioral simulation)
     def sim_cliff(active_price: float, active_saved: float, candidates: list[tuple[str, float, float]], tokens: float, reserve: float, rate: float) -> tuple[str, str | None]:
@@ -11640,7 +11641,7 @@ def test_v8_9_0_contracts() -> None:
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
-    sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     main_lua = (SPTS_DIR / "main.lua").read_text(encoding="utf-8") if (SPTS_DIR / "main.lua").is_file() else ""
 
     # 1. Luau 200-local budget on train_service.lua
@@ -12778,7 +12779,7 @@ def test_v9_0_phase6_contracts() -> None:
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_path = SPTS_SRC / "verify_v135.lua"
     verify_src = verify_path.read_text(encoding="utf-8")
 
@@ -13427,7 +13428,7 @@ def test_v9_1_phase5_contracts() -> None:
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     verify_path = SPTS_SRC / "verify_v135.lua"
     verify_src = verify_path.read_text(encoding="utf-8")
     main_lua = (SPTS_DIR / "main.lua").read_text(encoding="utf-8") if (SPTS_DIR / "main.lua").is_file() else ""
@@ -15124,7 +15125,7 @@ def test_v9_2_phase5_contracts() -> None:
             budget_ok = False
 
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "view_system.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
     check(
         "v9.2.P5.ZeroNewTopLevelLocalsAndVersionUnchanged",
@@ -16896,132 +16897,97 @@ def test_v10_0_phase_3c_polish() -> None:
     )
 
 
-def test_v10_0_phase_4a_sovereign_os_kernel() -> None:
-    """v10.0 Phase 4A: standalone headless Sovereign OS native Luau UI kernel contracts."""
-    sos_path = UTILS_DIR / "sovereign_os.lua"
-    check("v10.0.P4A.SovereignOsExists", sos_path.is_file(), str(sos_path))
-    if not sos_path.is_file():
-        return
+def test_v10_0_obsidian_turbo_contracts() -> None:
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+    main_path = SPTS_DIR / "main.lua"
+    main_src = main_path.read_text(encoding="utf-8") if main_path.is_file() else ""
+    ui_path = SPTS_SRC / "ui.lua"
+    ui_src = ui_path.read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
 
-    raw_bytes = sos_path.read_bytes()
-    src = raw_bytes.decode("utf-8")
-    has_crlf = b"\r\n" in raw_bytes
-    has_emoji = EMOJI_RE.search(src) is not None
-    has_dash = ("\u2014" in src) or ("\u2013" in src)
     check(
-        "v10.0.P4A.HygieneAndLineEndings",
-        (not has_crlf) and (not has_emoji) and (not has_dash),
-        f"crlf={has_crlf}, emoji={has_emoji}, em_en_dash={has_dash}",
+        "v10.0.ObsidianTurbo.BuildAndBundle",
+        '"version": "v10.0.0"' in build_src
+        and '("ui_hub", "ui_hub.lua")' in build_src
+        and '("universal_tab", "universal_tab.lua")' in build_src
+        and '("universal_dumper", "universal_dumper.lua")' in build_src
+        and '("reconnect", "reconnect.lua")' in build_src
+        and "ui/view_" in build_src
+        and '__modules["ui_hub"]' in main_src
+        and '__modules["universal_tab"]' in main_src
+        and '__modules["reconnect"]' in main_src
+        and '__modules["universal_dumper"]' in main_src
+        and '__modules["ui/tab_command"]' in main_src
+        and '__modules["sovereign_os"]' not in main_src
+        and '__modules["ui/view_' not in main_src,
+        "build.py or main.lua Obsidian Turbo bundle contract mismatch",
     )
 
-    syntax_errs = _check_luau_file_syntax_and_varargs(sos_path, "utils/sovereign_os.lua")
-    undef_hits = find_luau_undefined_globals(src)
-    func_locals = analyze_luau_function_locals(sos_path)
-    chunk_locals = dict(func_locals).get("<chunk>", 999)
-    top_locals = sum(1 for ln in src.splitlines() if ln.startswith("local "))
-    max_fn_name, max_fn_locals = max(func_locals, key=lambda item: item[1])
     check(
-        "v10.0.P4A.LuauStaticAndLocalBudget",
-        len(syntax_errs) == 0
-        and len(undef_hits) == 0
-        and top_locals <= 90
-        and chunk_locals <= 90
-        and max_fn_locals < 160,
-        f"syntax_errs={len(syntax_errs)}, undef={undef_hits[:4]}, top={top_locals}, chunk={chunk_locals}, max_fn={max_fn_name}:{max_fn_locals}",
+        "v10.0.ObsidianTurbo.LazyBootAndRefresh",
+        "GenesisLazyObsidianFab" in ui_src
+        and "function UI.mountNow()" in ui_src
+        and 'Config.get("ui_boot_collapsed") == true' in ui_src
+        and "SLEEP_OPEN_SEC = 0.75" in ui_src
+        and "SLEEP_FLOAT_SEC = 1.5" in ui_src
+        and "SLEEP_HIDDEN_SEC = 2.5" in ui_src
+        and "function UI.syncConfigToUi(patch)" in ui_src
+        and "function UI.getInstanceCount()" in ui_src
+        and 'FOOTER_TEXT = "SPTS - Genesis Hub"' in ui_src
+        and "Partial-Pay Active Stat" in ui_src
+        and "Toggle Pure Grind" in ui_src
+        and "v1000ObsidianTurboReady" in verify_src
+        and "UI.ctx.afkOverlay" in init_src,
+        "ui.lua / init.lua / verify_v135.lua missing Obsidian Turbo contracts",
     )
 
-    forbidden_tokens = [
-        "deividcomsono",
-        "Obsidian/main",
-        "Library.lua",
-        "SaveManager",
-        "ThemeManager",
-        "HttpGet",
-        "TweenService",
-        "Enum.Font.Code",
-        "GetDescendants",
-    ]
-    found_forbidden = [tok for tok in forbidden_tokens if tok in src]
+    tab_names = ("command", "training", "combat", "survival", "progression", "system")
+    tabs_src = "\n".join((SPTS_SRC / "ui" / f"tab_{n}.lua").read_text(encoding="utf-8") for n in tab_names)
+    required_keys = (
+        "ui_boot_collapsed",
+        "tr_pure_grind_boost",
+        "tr_bt_thermal_governor",
+        "brain_super_domino_enabled",
+        "tr_ms_jf_smart_pacing",
+        "cb_ki_passive_blitz",
+        "up_partial_pay_enabled",
+        "up_partial_min_tokens",
+        "pack_require_top_wing",
+        "surv_alive_insurance",
+        "surv_threat_tiered_prox",
+        "perf_adaptive_fps",
+    )
+    missing_keys = [k for k in required_keys if f'"{k}"' not in tabs_src]
+    combat_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
+    prog_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
     check(
-        "v10.0.P4A.ZeroObsidianExternalTweenCodeFont",
-        len(found_forbidden) == 0,
-        f"forbidden_found={found_forbidden}",
+        "v10.0.ObsidianTurbo.TabControlsCoverage",
+        len(missing_keys) == 0
+        and '"Hero Opp Target Tier (1-22)", 1, 22, 0, ""' in combat_src
+        and "Partial-Pay Active Stat" in prog_src
+        and "Claim Top-Up" in prog_src
+        and "allowPartial = true" in prog_src
+        and "State.getMultiplierBreakdown" in prog_src
+        and "Verify v10.0.0" in sys_src,
+        f"missing_keys={missing_keys}",
     )
 
-    required_exports = [
-        "function SovereignOS.create(",
-        "function kernel:registerWorkspace(",
-        "function kernel:openDeck(",
-        "function kernel:closeDeck(",
-        "function kernel:toggleDeck(",
-        "function kernel:isDeckVisible(",
-        "function kernel:getActiveWorkspaceId(",
-        "function kernel:getInstanceCount(",
-        "function kernel:setPanicHidden(",
-        "function kernel:openCommandPalette(",
-        "function kernel:confirmAction(",
-        "function kernel:registerSearchItem(",
-        "function kernel:getAccentColor(",
-        "function kernel:onThemeAccentChanged(",
-        "function kernel:destroy(",
-    ]
-    missing_exports = [tok for tok in required_exports if tok not in src]
+    budget_violations = []
+    check_files = [ui_path] + [SPTS_SRC / "ui" / f"tab_{n}.lua" for n in tab_names]
+    for fpath in check_files:
+        fsrc = fpath.read_text(encoding="utf-8")
+        top_locals = sum(1 for ln in fsrc.splitlines() if ln.startswith("local "))
+        if top_locals > 70:
+            budget_violations.append(f"{fpath.name}:top={top_locals}>70")
+        for fname, count in analyze_luau_function_locals(fpath):
+            if count > 80:
+                budget_violations.append(f"{fpath.name}:{fname}={count}>80")
     check(
-        "v10.0.P4A.KernelExports",
-        len(missing_exports) == 0,
-        f"missing={missing_exports}",
-    )
-
-    required_widgets = [
-        "function api:addToggle(",
-        "function api:addSlider(",
-        "function api:addDropdown(",
-        "function api:addMultiDropdown(",
-        "function api:addInput(",
-        "function api:addButton(",
-        "function api:addPairedButtons(",
-        "function api:addAccordion(",
-        "function api:addSectionHeader(",
-        "function api:addParagraph(",
-        "function api:addHeroCard(",
-        "function api:addKpiGrid(",
-        "function api:addProgressBar(",
-        "function api:addSparkChart(",
-        "function api:addStatusChips(",
-        "function api:addMetricTable(",
-        "function api:addPipelineBar(",
-        "function api:addPresetGrid(",
-        "function api:addSegmentedTabs(",
-        "function api:addThreatList(",
-        "function api:addSkillCdStrip(",
-        "function api:addAlertBanner(",
-    ]
-    missing_widgets = [tok for tok in required_widgets if tok not in src]
-    check(
-        "v10.0.P4A.WidgetConstructors",
-        len(missing_widgets) == 0,
-        f"missing={missing_widgets} ({len(required_widgets)} verified)",
-    )
-
-    boot_tail = src.split("kernel.miniHud = MiniHud.build(kernel, opts)", 1)[1] if "kernel.miniHud = MiniHud.build(kernel, opts)" in src else ""
-    check(
-        "v10.0.P4A.HeadlessBootAndContractDetails",
-        'DEFAULT_FOOTER = "SPTS - Genesis Hub"' in src
-        and "if cur and cur >= 8 then" in src
-        and "gethui" in src
-        and "CoreGui" in src
-        and "PlayerGui" in src
-        and '"GenesisSovereignMiniHud"' in src
-        and '"GenesisSovereignAfk"' in src
-        and '"GenesisSovereignDeck"' in src
-        and "function ctrl:setPartialFill(" in src
-        and "function ctrl:setThreshold(" in src
-        and "visibleWhen" in src
-        and "Deck.build(" not in boot_tail
-        and "Overlays.buildCommandPalette(" not in boot_tail
-        and "Overlays.buildConfirmModal(" not in boot_tail
-        and "UserInputService.TouchEnabled ~= true" in src,
-        "headless boot, footer, identity, partial-pay bar, and touch guards verified",
+        "v10.0.ObsidianTurbo.LocalBudgets",
+        len(budget_violations) == 0,
+        ", ".join(budget_violations),
     )
 
 
@@ -17088,351 +17054,27 @@ def test_v10_0_phase_4b_contracts() -> None:
     )
 
 
-def test_v10_0_phase_5a_views_part1() -> None:
-    view_files = {
-        "command": SPTS_SRC / "ui" / "view_command.lua",
-        "farm": SPTS_SRC / "ui" / "view_farm.lua",
-        "defense": SPTS_SRC / "ui" / "view_defense.lua",
-    }
-    missing = [name for name, path in view_files.items() if not path.is_file()]
-    check("v10.0.P5A.ViewsExist", len(missing) == 0, f"Missing views: {missing}")
-    if missing:
-        return
-
-    obsidian_markers = (
-        "AddLeftGroupbox",
-        "AddRightGroupbox",
-        "AddLeftTabbox",
-        "AddRightTabbox",
-        "AddToggle(",
-        "AddSlider(",
-        "AddDropdown(",
-        "AddLabel(",
-        "addDependencyBox",
-        "bindDependency",
-        "hub.Toggles",
-        "hub.Options",
-        "Obsidian",
-    )
-
-    local_violations = []
-    obsidian_violations = []
-    sources = {}
-    for name, path in view_files.items():
-        src = path.read_text(encoding="utf-8")
-        sources[name] = src
-        for fname, count in analyze_luau_function_locals(path):
-            if count > 80:
-                local_violations.append(f"view_{name}.lua:{fname}={count}")
-        for marker in obsidian_markers:
-            if marker in src:
-                obsidian_violations.append(f"view_{name}.lua:{marker}")
-
-    check(
-        "v10.0.P5A.LocalBudget80",
-        len(local_violations) == 0,
-        ", ".join(local_violations),
-    )
-    check(
-        "v10.0.P5A.ZeroObsidianDependency",
-        len(obsidian_violations) == 0,
-        ", ".join(obsidian_violations),
-    )
-
-    cmd_src = sources["command"]
-    check(
-        "v10.0.P5A.CommandContracts",
-        "function ViewCommand.mount(ws, ctx)" in cmd_src
-        and "function ViewCommand.refresh(snap, ctx)" in cmd_src
-        and "stages[#stages].value =" in cmd_src
-        and "stages[#stages].text" not in cmd_src
-        and "addPipelineBar" in cmd_src
-        and "addKpiGrid" in cmd_src
-        and "addPresetGrid" in cmd_src
-        and "addAccordion" in cmd_src
-        and "addStatusChips" in cmd_src
-        and "addSegmentedTabs" in cmd_src
-        and "addSparkChart" in cmd_src
-        and "Oracle.getRecommendations" in cmd_src
-        and "Reset Key" in cmd_src
-        and "Sync Key" in cmd_src,
-        "view_command.lua missing required Flight Deck components or PipelineBar .value fix",
-    )
-
-    farm_src = sources["farm"]
-    required_farm_keys = (
-        "brain_domino_enabled",
-        "brain_super_domino_enabled",
-        "tr_bt_thermal_governor",
-        "tr_pure_grind_boost",
-        "tr_ms_jf_smart_pacing",
-        "tr_concurrent_ms_jf_allow_stationary",
-        "tr_auto_push_next_zone",
-        "tr_bt_same_chain_oscillator",
-        "cb_auto_finish_max_missing",
-        "cb_ki_passive_blitz",
-        "cb_blitz_sniper_weave",
-        "cb_glass_cannon_sniper",
-        "surv_nemesis_auto_bounty",
-        "rep_ghost_escape",
-        "rep_apex_bystander_veto",
-    )
-    missing_farm_keys = [k for k in required_farm_keys if f'"{k}"' not in farm_src]
-    check(
-        "v10.0.P5A.FarmHiddenKeysAndPvpBadge",
-        len(missing_farm_keys) == 0
-        and "function ViewFarm.mount(ws, ctx)" in farm_src
-        and "function ViewFarm.refresh(snap, ctx)" in farm_src
-        and "PvP Ghost-Step: ACTIVE (JK = 0)" in farm_src
-        and "addSkillCdStrip" in farm_src
-        and "RepService.getTelemetryText" in farm_src,
-        f"view_farm.lua missing keys/contracts: {missing_farm_keys}",
-    )
-
-    def_src = sources["defense"]
-    required_def_keys = (
-        "surv_alive_insurance",
-        "surv_threat_tiered_prox",
-        "surv_hop_yield_memory",
-        "surv_nemesis_guard",
-        "surv_private_auto_fortress",
-        "surv_auto_guard_squad",
-        "surv_auto_power_sense",
-        "surv_f2p_guard",
-        "surv_travel_mode",
-    )
-    missing_def_keys = [k for k in required_def_keys if f'"{k}"' not in def_src]
-    check(
-        "v10.0.P5A.DefenseContractsAndBugfixes",
-        len(missing_def_keys) == 0
-        and "function ViewDefense.mount(ws, ctx)" in def_src
-        and "function ViewDefense.refresh(snap, ctx)" in def_src
-        and "pcall(Registry.canUseTrainingArea, area, statKey)" in def_src
-        and 'elseif activeSubView == "radar" then' in def_src
-        and "data.Settings.AcceptGifts == false" in def_src
-        and '"[F2P]"' in def_src
-        and '"[PG]"' in def_src
-        and "addThreatList" in def_src
-        and "addPresetGrid" in def_src,
-        f"view_defense.lua missing keys, 2-arg canUseTrainingArea, or radar gating: {missing_def_keys}",
-    )
-
-
-def test_v10_0_phase_5b_sovereign_release() -> None:
-    ui_path = SPTS_SRC / "ui.lua"
-    econ_path = SPTS_SRC / "ui" / "view_economy.lua"
-    sys_path = SPTS_SRC / "ui" / "view_system.lua"
-    verify_path = SPTS_SRC / "verify_v135.lua"
-    build_path = SPTS_DIR / "build.py"
-    init_path = SPTS_SRC / "init.lua"
-    watcher_path = SPTS_SRC / "watcher.lua"
-    main_path = SPTS_DIR / "main.lua"
-
-    check(
-        "v10.0.P5B.FilesExist",
-        econ_path.is_file() and sys_path.is_file() and ui_path.is_file(),
-        "Missing view_economy.lua, view_system.lua, or ui.lua",
-    )
-    if not (econ_path.is_file() and sys_path.is_file()):
-        return
-
-    ui_src = ui_path.read_text(encoding="utf-8")
-    econ_src = econ_path.read_text(encoding="utf-8")
-    sys_src = sys_path.read_text(encoding="utf-8")
-    verify_src = verify_path.read_text(encoding="utf-8")
-    build_src = build_path.read_text(encoding="utf-8")
-    init_src = init_path.read_text(encoding="utf-8")
-    watcher_src = watcher_path.read_text(encoding="utf-8")
-    main_src = main_path.read_text(encoding="utf-8") if main_path.is_file() else ""
-
-    local_violations = []
-    for label, fpath in (("ui.lua", ui_path), ("view_economy.lua", econ_path), ("view_system.lua", sys_path)):
-        for fname, count in analyze_luau_function_locals(fpath):
-            if count > 80:
-                local_violations.append(f"{label}:{fname}={count}")
-    check("v10.0.P5B.LocalBudget80", len(local_violations) == 0, ", ".join(local_violations))
-
-    obsidian_markers = (
-        "ui_hub",
-        "universal_tab",
-        "SaveManager",
-        "AddLeftGroupbox",
-        "AddRightGroupbox",
-        "AddLeftTabbox",
-        "AddRightTabbox",
-        "GenesisAfkBlackscreen",
-    )
-    leaked_ui = [m for m in obsidian_markers if m in ui_src or m in econ_src or m in sys_src]
-    check("v10.0.P5B.ZeroObsidianInSptsUi", len(leaked_ui) == 0, ", ".join(leaked_ui))
-
-    bundle_forbidden = (
-        '__modules["ui_hub"]',
-        '__modules["universal_tab"]',
-        '__modules["ui/tab_',
-        "SaveManager",
-    )
-    leaked_bundle = [m for m in bundle_forbidden if m in main_src]
-    check(
-        "v10.0.P5B.ZeroObsidianInMainBundle",
-        len(main_src) > 0
-        and len(leaked_bundle) == 0
-        and '__modules["sovereign_os"]' in main_src
-        and '__modules["reconnect"]' in main_src
-        and '__modules["universal_dumper"]' in main_src,
-        f"leaked={leaked_bundle}",
-    )
-
-    check(
-        "v10.0.P5B.EconomyContracts",
-        "function ViewEconomy.mount(ws, ctx)" in econ_src
-        and "function ViewEconomy.refresh(snap, ctx)" in econ_src
-        and "allowPartial = true" in econ_src
-        and '"orange"' in econ_src
-        and "ownedPackGroups" in econ_src
-        and "pendingGift" in econ_src
-        and "Claim Top-Up" in econ_src
-        and "[Promoted]" in econ_src
-        and "[Sprint]" in econ_src
-        and "upgradeBtns" not in econ_src
-        and all(f'"{k}"' in econ_src for k in (
-            "q_pre_reset_sprint",
-            "q_periodic_reset_gate",
-            "q_periodic_ev_routing",
-            "q_periodic_eta_filter",
-            "q_auto_periodic_mob",
-            "up_auto_multi",
-            "up_partial_pay_enabled",
-            "up_partial_min_tokens",
-            "up_smart_detour_enabled",
-            "up_buy_mode",
-            "up_token_reserve",
-            "pack_auto_roll",
-            "pack_smart_collection",
-            "pack_auto_advance",
-            "pack_require_top_wing",
-        )),
-        "view_economy.lua missing v1.41 partial-pay, Top-Up banner, or required keys",
-    )
-
-    check(
-        "v10.0.P5B.SystemContracts",
-        "function ViewSystem.mount(ws, ctx)" in sys_src
-        and "function ViewSystem.refresh(snap, ctx)" in sys_src
-        and "perf_adaptive_fps" in sys_src
-        and "TrainService.triggerServerHop(" in sys_src
-        and "TeleportService:Teleport" not in sys_src
-        and "u_update_guard_autopause" in sys_src
-        and "remote_cmd_bridge_enabled" in sys_src
-        and "wh_auto_recover" in sys_src
-        and "spts.json" in sys_src
-        and "RunService.Stepped:Connect" in sys_src
-        and "Obsidian Gold" in sys_src
-        and "Emerald Tactical" in sys_src
-        and "Crimson Apex" in sys_src
-        and "Cyber Cyan" in sys_src,
-        "view_system.lua missing adaptive FPS, safe server hop, or native tools/theme contracts",
-    )
-
-    check(
-        "v10.0.P5B.HeadlessUiCutover",
-        'require("sovereign_os")' in ui_src
-        and 'FOOTER_TEXT = "SPTS - Genesis Hub"' in ui_src
-        and "SovereignOS.create(" in ui_src
-        and "TelemetrySnapshot.get({ compact = true })" in ui_src
-        and "TelemetrySnapshot.get({ compact = false })" in ui_src
-        and "function UI.getRefreshHealth()" in ui_src
-        and "function UI.getInstanceCount()" in ui_src
-        and "Partial-Pay Active Stat" in ui_src
-        and "Toggle Pure Grind" in ui_src
-        and all(f'registerWorkspace("{w}"' in ui_src for w in ("command", "farm", "defense", "economy", "system")),
-        "src/ui.lua missing Sovereign OS headless cutover contracts",
-    )
-
-    check(
-        "v10.0.P5B.VersionParityV1000",
-        '"version": "v10.0.0"' in build_src
-        and 'or "v10.0.0"' in init_src
-        and 'or "v10.0.0"' in watcher_src
-        and 'FALLBACK_VERSION = "v10.0.0"' in sys_src
-        and 'or "v10.0.0"' in verify_src
-        and 'version = "v10.0.0"' in main_src
-        and "verifyState.collectV1000Audit" in verify_src
-        and "v1000PartialPayReady" in verify_src
-        and "v1000Guardian3ArgFixed" in verify_src
-        and "v1000TokenGiftKindReady" in verify_src
-        and "v1000F2pBoardParsed" in verify_src
-        and "v1000PvpGhostStepReady" in verify_src
-        and "v1000HeadlessSovereignOsReady" in verify_src,
-        "v10.0.0 parity or collectV1000Audit checks missing",
-    )
-
-    all_views_src = "\n".join(
-        (SPTS_SRC / "ui" / f"view_{n}.lua").read_text(encoding="utf-8")
-        for n in ("command", "farm", "defense", "economy", "system")
-    )
-    required_15_keys = (
-        "brain_domino_enabled",
-        "brain_super_domino_enabled",
-        "tr_bt_thermal_governor",
-        "tr_pure_grind_boost",
-        "tr_ms_jf_smart_pacing",
-        "tr_concurrent_ms_jf_allow_stationary",
-        "tr_auto_push_next_zone",
-        "tr_bt_same_chain_oscillator",
-        "cb_auto_finish_max_missing",
-        "cb_ki_passive_blitz",
-        "cb_blitz_sniper_weave",
-        "cb_glass_cannon_sniper",
-        "surv_nemesis_auto_bounty",
-        "rep_ghost_escape",
-        "rep_apex_bystander_veto",
-    )
-    missing_15 = [k for k in required_15_keys if f'"{k}"' not in all_views_src]
-    check("v10.0.P5B.All15KeysExposedInViews", len(missing_15) == 0, f"missing={missing_15}")
-
-    warn_build_src = (ROBLOX_DIR / "games" / "warnetopia" / "build.py").read_text(encoding="utf-8")
-    check(
-        "v10.0.P5B.WarnetopiaKeepsUiHub",
-        '("ui_hub", "ui_hub.lua")' in warn_build_src
-        and '("universal_tab", "universal_tab.lua")' in warn_build_src
-        and (UTILS_DIR / "ui_hub.lua").is_file(),
-        "Warnetopia build.py must continue bundling ui_hub.lua + universal_tab.lua",
-    )
-
-
 def test_v10_0_phase_5c_final_lock() -> None:
     verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
-    sos_src = (UTILS_DIR / "sovereign_os.lua").read_text(encoding="utf-8")
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
-    farm_src = (SPTS_SRC / "ui" / "view_farm.lua").read_text(encoding="utf-8")
+    combat_tab_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
     hop_src = (SPTS_SRC / "services" / "server_hop_service.lua").read_text(encoding="utf-8")
     surv_src = (SPTS_SRC / "services" / "survival_service.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     auto_best_src = (SPTS_SRC / "services" / "auto_best.lua").read_text(encoding="utf-8")
 
     check(
-        "v10.0.P5C.VerifyZeroTabRequires",
-        "ui/tab_" not in verify_src
+        "v10.0.P5C.VerifyObsidianTabRequires",
+        "ui/view_" not in verify_src
+        and "sovereign_os" not in verify_src
         and '"ui/telemetry_snapshot"' in verify_src
-        and '"ui/view_command"' in verify_src
-        and '"ui/view_farm"' in verify_src
-        and '"ui/view_economy"' in verify_src,
-        "verify_v135.lua still references removed ui/tab_* modules",
-    )
-
-    check(
-        "v10.0.P5C.SovereignOsPolishAndSync",
-        "function kernel:getChromeDiagnostics()" in sos_src
-        and "function kernel:setToggleKeybind(keyCode)" in sos_src
-        and "function kernel:setControlValue(id, val, silent)" in sos_src
-        and "drawer.Active = true" in sos_src
-        and "local lastVisCount = -1" in sos_src
-        and "function ctrl:setOptions(nextList, nextSelected)" in sos_src
-        and "kernel._toggleKey" in sos_src,
-        "sovereign_os.lua missing Wave 4 polish or control sync helpers",
+        and '"ui/tab_command"' in verify_src
+        and '"ui/tab_training"' in verify_src
+        and '"ui/tab_progression"' in verify_src,
+        "verify_v135.lua still references dead Sovereign OS or view_* modules",
     )
 
     check(
@@ -17454,7 +17096,7 @@ def test_v10_0_phase_5c_final_lock() -> None:
         and '{ tier = 10, title = "Liberator", req = 800 }' in state_src
         and '{ tier = 22, title = "Savior of Worlds", req = 100000 }' in state_src
         and "rep_hero_target_tier = 10" in cfg_src
-        and "max = 22" in farm_src
+        and '"rep_hero_target_tier", "Hero Opp Target Tier (1-22)", 1, 22' in combat_tab_src
         and "math.clamp(math.floor(tonumber(Config.get(\"rep_hero_target_tier\")) or 10), 1, 22)" in rep_src,
         "22-tier Hero reputation table or target tier max=22 missing",
     )
@@ -17495,52 +17137,6 @@ def test_v10_0_phase_5c_final_lock() -> None:
         and 'preferHighPop = repActive' in init_src,
         f"High-Pop server hop overhaul checks failed (scores: 18={s18}, 19={s19}, 8={s8}, 4={s4})",
     )
-
-
-def test_v10_0_phase_5d_headless_launcher() -> None:
-    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
-    sos_path = UTILS_DIR / "sovereign_os.lua"
-    sos_src = sos_path.read_text(encoding="utf-8")
-    ui_path = SPTS_SRC / "ui.lua"
-    ui_src = ui_path.read_text(encoding="utf-8")
-    sys_path = SPTS_SRC / "ui" / "view_system.lua"
-    sys_src = sys_path.read_text(encoding="utf-8")
-
-    check(
-        "v10.0.P5D.ConfigHeadlessBootDefault",
-        "ui_boot_collapsed = true" in cfg_src,
-        "config.lua missing ui_boot_collapsed = true in DEFAULTS",
-    )
-    check(
-        "v10.0.P5D.SovereignOsLauncherContracts",
-        "GenesisSovereignFab" in sos_src
-        and "function Launcher.build(kernel, opts)" in sos_src
-        and "function pill:isVisible()" in sos_src
-        and "function kernel:_syncLauncherVisibility()" in sos_src
-        and "self.launcher:destroy()" in sos_src
-        and "launcher = self.launcher and self.launcher.screenGui or nil" in sos_src
-        and "H.countTree(self.launcher.screenGui)" in sos_src,
-        "sovereign_os.lua missing Floating Launcher Icon contracts",
-    )
-    check(
-        "v10.0.P5D.UiAndSystemToggleContracts",
-        'Config.get("ui_boot_collapsed") == false' in ui_src
-        and "host:_syncLauncherVisibility()" in ui_src
-        and 'id = "act_toggle_deck"' in ui_src
-        and '"ui_boot_collapsed"' in sys_src,
-        "ui.lua or view_system.lua missing headless boot / launcher toggle contracts",
-    )
-
-    budget_violations = []
-    for label, fpath, cap in (
-        ("sovereign_os.lua", sos_path, 160),
-        ("ui.lua", ui_path, 80),
-        ("view_system.lua", sys_path, 80),
-    ):
-        for fname, count in analyze_luau_function_locals(fpath):
-            if count > cap:
-                budget_violations.append(f"{label}:{fname}={count}>{cap}")
-    check("v10.0.P5D.LocalBudgets", len(budget_violations) == 0, ", ".join(budget_violations))
 
 
 def main() -> int:
@@ -17697,12 +17293,9 @@ def main() -> int:
     test_v10_0_phase_3a_modular_split()
     test_v10_0_phase_3b_contracts()
     test_v10_0_phase_3c_polish()
-    test_v10_0_phase_4a_sovereign_os_kernel()
     test_v10_0_phase_4b_contracts()
-    test_v10_0_phase_5a_views_part1()
-    test_v10_0_phase_5b_sovereign_release()
+    test_v10_0_obsidian_turbo_contracts()
     test_v10_0_phase_5c_final_lock()
-    test_v10_0_phase_5d_headless_launcher()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
