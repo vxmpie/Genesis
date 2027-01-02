@@ -29,27 +29,31 @@ if type(_G.GenesisUnload) == "function" then
 end
 
 local function unload()
-    Config.flushIfDirty(true)
-    State.destroy()
-    TrainService.destroy()
-    CombatService.destroy()
-    DodgeService.destroy()
-    RepService.destroy()
-    QuestService.destroy()
-    UpgradeService.destroy()
-    GearService.destroy()
-    KillLogService.destroy()
-    RadarService.destroy()
-    PerfService.destroy()
+    State.running = false
+    pcall(Config.flushIfDirty, true)
+    if type(Registry.saveEmpiricalCadence) == "function" then
+        pcall(Registry.saveEmpiricalCadence, true)
+    end
+    pcall(TrainService.destroy)
+    pcall(CombatService.destroy)
+    pcall(DodgeService.destroy)
+    pcall(RepService.destroy)
+    pcall(QuestService.destroy)
+    pcall(UpgradeService.destroy)
+    pcall(GearService.destroy)
+    pcall(KillLogService.destroy)
+    pcall(RadarService.destroy)
+    pcall(PerfService.destroy)
     pcall(function()
         local bs = require("services/brain_service")
         if type(bs) == "table" and type(bs.destroy) == "function" then
             bs.destroy()
         end
     end)
-    Watcher.destroy()
-    Movement.cleanup()
-    UI.destroy()
+    pcall(Watcher.destroy)
+    pcall(Movement.cleanup)
+    pcall(UI.destroy)
+    pcall(State.destroy)
     if type(_G.GenesisReconnectStop) == "function" then
         pcall(_G.GenesisReconnectStop)
     end
@@ -71,6 +75,30 @@ CombatService.init()
 DodgeService.init()
 DodgeService.setCounterHandler(function(attackerPlr, reason)
     if not attackerPlr then
+        return false
+    end
+    local aliveStatus = type(TrainService.getAliveInsuranceStatus) == "function"
+        and TrainService.getAliveInsuranceStatus() or nil
+    local aliveDefcon = (type(aliveStatus) == "table" and tonumber(aliveStatus.defcon)) or 0
+    if aliveDefcon == 1 then
+        return false
+    end
+    local myMaxHp = 0
+    if type(State.getPlayerRealMaxHp) == "function" then
+        local lp = game:GetService("Players").LocalPlayer
+        myMaxHp = tonumber(State.getPlayerRealMaxHp(lp)) or 0
+    end
+    if myMaxHp <= 0 then
+        myMaxHp = (tonumber(State.getStat("BT")) or 0) * 10
+    end
+    local observedDmg = type(State.getObservedPlayerDamage) == "function"
+        and (tonumber(State.getObservedPlayerDamage(attackerPlr)) or 0) or 0
+    if myMaxHp > 0 and observedDmg >= myMaxHp * 0.20 then
+        return false
+    end
+    local intel = type(State.getPlayerPowerIntel) == "function"
+        and State.getPlayerPowerIntel(attackerPlr) or nil
+    if type(intel) == "table" and intel.isGlassCannon == true then
         return false
     end
     local info = RadarService.inspectPlayer(attackerPlr)
@@ -107,6 +135,12 @@ TrainService.setZonePushProvider(CombatService.getNextLockedZoneInfo)
 QuestService.setMobFarmableChecker(CombatService.hasAnySafeMobZone)
 Watcher.setRecoveryHandlers({
     onSoftHeal = function()
+        if State.isCombatEngaged == true
+            or State.isRepAmbushing == true
+            or State.isUltraInstinctDodging == true
+        then
+            return
+        end
         if not State.acquireActionLock("soft_heal", 4.0) then
             return
         end
@@ -126,11 +160,13 @@ Watcher.setRecoveryHandlers({
     end,
     onServerHop = function(reason)
         local repActive = Config.get("rep_enabled") == true
-        TrainService.triggerServerHop(reason, {
-            isCrowdHop = false,
-            preferHighPop = repActive,
-            fallbackMode = repActive and "High-Pop" or "Any Low-Pop",
-        })
+        pcall(function()
+            TrainService.triggerServerHop(reason, {
+                isCrowdHop = false,
+                preferHighPop = repActive,
+                fallbackMode = repActive and "High-Pop" or "Any Low-Pop",
+            })
+        end)
     end,
 })
 
@@ -220,10 +256,10 @@ end
 
 local REMOTE_SET_MODE_PATCHES = {
     blitz = { tr_enabled = false, cb_enabled = true, cb_zone_mode = "Shard Blitz (All Safe)", cb_prioritize_mob_over_train = true, rep_enabled = false, cb_hunt_index_enabled = false, event_xmas_auto_enabled = false },
-    train_fs = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "FS" },
-    train_bt = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "BT" },
-    train_pp = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "PP" },
-    quest_auto = { tr_enabled = true, cb_enabled = false, tr_mode = "Quest Priority Auto" },
+    train_fs = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "FS", rep_enabled = false, cb_hunt_index_enabled = false, event_xmas_auto_enabled = false },
+    train_bt = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "BT", rep_enabled = false, cb_hunt_index_enabled = false, event_xmas_auto_enabled = false },
+    train_pp = { tr_enabled = true, cb_enabled = false, tr_mode = "Single Stat", tr_stat = "PP", rep_enabled = false, cb_hunt_index_enabled = false, event_xmas_auto_enabled = false },
+    quest_auto = { tr_enabled = true, cb_enabled = false, tr_mode = "Quest Priority Auto", rep_enabled = false, cb_hunt_index_enabled = false, event_xmas_auto_enabled = false },
 }
 
 local function handleRemoteCommand(action, args)
@@ -351,11 +387,32 @@ local function profileCall(bucket, fn)
     return ok, res
 end
 
--- --- Fast Loop (0.50s) ---
+-- --- Control Plane & Telemetry Loop (0.35s, non-blocking) ---
 task.spawn(function()
     while State.running and _G.GenesisSessionToken == sessionToken do
+        profileCall("remote_cmd", function()
+            Watcher.pollRemoteCommand(handleRemoteCommand)
+        end)
+        profileCall("rolling_stats", function()
+            State.sampleRollingStats(false)
+        end)
+        profileCall("killlog_step", KillLogService.step)
+        profileCall("watcher_dump", Watcher.stepAutoDump)
+        profileCall("config_flush", function()
+            Config.flushIfDirty(false)
+        end)
+        if type(State.stepDeepLeaderboardScan) == "function" then
+            profileCall("deep_lb_scan", State.stepDeepLeaderboardScan)
+        end
+        task.wait(0.35)
+    end
+end)
+
+-- --- World Maintenance Loop (0.50s) ---
+task.spawn(function()
+    while State.running and _G.GenesisSessionToken == sessionToken do
+        profileCall("perf_fast", PerfService.stepFast)
         if not State.paused then
-            profileCall("perf_fast", PerfService.stepFast)
             if not State.isActionLockedByOther("quest_auto") then
                 profileCall("quest_auto", function()
                     if State.acquireActionLock("quest_auto", 3.0) then
@@ -369,35 +426,40 @@ task.spawn(function()
             end
             profileCall("upgrade_auto", UpgradeService.stepAuto)
             profileCall("gear_auto", GearService.stepAuto)
-            profileCall("killlog_step", KillLogService.step)
+            profileCall("rate_watchdog", Watcher.stepRateWatchdog)
         end
-        profileCall("rolling_stats", function()
-            State.sampleRollingStats(false)
-        end)
-        profileCall("rate_watchdog", Watcher.stepRateWatchdog)
-        profileCall("remote_cmd", function()
-            Watcher.pollRemoteCommand(handleRemoteCommand)
-        end)
-        profileCall("watcher_dump", Watcher.stepAutoDump)
-        profileCall("config_flush", function()
-            Config.flushIfDirty(false)
-        end)
         task.wait(0.50)
     end
 end)
 
--- --- Precision Dumbbell Heartbeat Loop (0.04s) ---
+-- --- Precision Dumbbell Heartbeat Loop (0.04s active / 0.25s idle) ---
 task.spawn(function()
     while State.running and _G.GenesisSessionToken == sessionToken do
-        if not State.paused
+        local dumbbellActive = (not State.paused)
             and State.isEvading ~= true
             and State.isUltraInstinctDodging ~= true
             and State.isCounterAttacking ~= true
             and State.isHopShieldActive ~= true
-        then
-            pcall(TrainService.stepPrecisionDumbbellHeartbeat)
+            and (not State.isProxDodgeActive)
+            and (not State.isRepAmbushing)
+            and (State.isDumbbellMobSync == true
+                or TrainService.shouldCombatDumbbellFallback() == true
+                or (Config.get("tr_enabled") == true
+                    and State.activeTrainStat == "FS"
+                    and TrainService.hasUnlockedDumbbell() == true)
+                or (Config.get("rep_enabled") == true
+                    and Config.get("rep_idle_dumbbell") ~= false
+                    and State.isCombatEngaged ~= true
+                    and TrainService.hasUnlockedDumbbell() == true))
+        if dumbbellActive then
+            local okHb, errHb = pcall(TrainService.stepPrecisionDumbbellHeartbeat)
+            if not okHb then
+                Watcher.recordRuntimeError("dumbbell_heartbeat", errHb)
+            end
+            task.wait(0.04)
+        else
+            task.wait(0.25)
         end
-        task.wait(0.04)
     end
 end)
 
@@ -406,164 +468,210 @@ task.spawn(function()
     local wasHandlingRep = false
     local heroStallState = {
         jobId = tostring(game.JobId or ""),
-        joinAt = os.clock(),
-        joinRepKills = tonumber(State.repKills) or 0,
+        lastRepKills = tonumber(State.repKills) or 0,
+        lastRepKillAt = os.clock(),
         lastCheckAt = 0,
     }
     while State.running and _G.GenesisSessionToken == sessionToken do
-        local okBoot, handledBoot = profileCall("boot_notices", TrainService.stepBootAndNotices)
-        if not (okBoot and handledBoot == true) and not State.paused then
-            local okSurv, handledSurv = profileCall("survival", TrainService.stepSurvival)
-            if okSurv and handledSurv == true then
-                wasHandlingRep = false
-                State.isDumbbellMobSync = false
-                CombatService.resetTransientState()
-            elseif State.isQuestTalking == true then
-                wasHandlingRep = false
-                State.isDumbbellMobSync = false
-                CombatService.resetTransientState()
-                State.setDoing("Quest: Talking to " .. tostring(State.questTalkTarget or "NPC"), "Quest")
-            elseif State.isRollingPack == true then
-                wasHandlingRep = false
-                State.isDumbbellMobSync = false
-                CombatService.resetTransientState()
-                State.setDoing("Gear: Rolling Pack", "Gear")
-            else
-                local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
-                if okDodge and handledDodge == true then
+        local tickDelay = 0.35
+        local okLoop, errLoop = xpcall(function()
+            local okBoot, handledBoot = profileCall("boot_notices", TrainService.stepBootAndNotices)
+            if not (okBoot and handledBoot == true) and not State.paused then
+                local okSurv, handledSurv = profileCall("survival", TrainService.stepSurvival)
+                if okSurv and handledSurv == true then
                     wasHandlingRep = false
                     State.isDumbbellMobSync = false
-                    CombatService.resetTransientState()
+                    State.isCombatEngaged = false
+                    State.isRepAmbushing = false
+                    pcall(function()
+                        CombatService.resetTransientState()
+                    end)
                 else
-                    if not State.isActionLockedByOther("action_loop") and State.acquireActionLock("action_loop", 2.0) then
-                        local okAct, errAct = pcall(function()
-                            local handledRep = false
-                            if RepService.needsStep() then
-                                local okRep, resRep = profileCall("rep_hunter", RepService.step)
-                                handledRep = okRep and resRep == true
-                                if handledRep and not wasHandlingRep then
-                                    CombatService.resetTransientState()
+                    local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
+                    if okDodge and handledDodge == true then
+                        wasHandlingRep = false
+                        State.isDumbbellMobSync = false
+                        State.isCombatEngaged = false
+                        State.isRepAmbushing = false
+                        pcall(function()
+                            CombatService.resetTransientState()
+                        end)
+                    elseif State.isQuestTalking == true then
+                        wasHandlingRep = false
+                        State.isDumbbellMobSync = false
+                        State.isCombatEngaged = false
+                        State.isRepAmbushing = false
+                        pcall(function()
+                            CombatService.resetTransientState()
+                        end)
+                        State.setDoing("Quest: Talking to " .. tostring(State.questTalkTarget or "NPC"), "Quest")
+                    elseif State.isRollingPack == true then
+                        wasHandlingRep = false
+                        State.isDumbbellMobSync = false
+                        State.isCombatEngaged = false
+                        State.isRepAmbushing = false
+                        pcall(function()
+                            CombatService.resetTransientState()
+                        end)
+                        State.setDoing("Gear: Rolling Pack", "Gear")
+                    else
+                        if not State.isActionLockedByOther("action_loop") and State.acquireActionLock("action_loop", 2.0) then
+                            local okAct, errAct = pcall(function()
+                                local handledRep = false
+                                if RepService.needsStep() then
+                                    local okRep, resRep = profileCall("rep_hunter", RepService.step)
+                                    handledRep = okRep and resRep == true
+                                    if handledRep and not wasHandlingRep then
+                                        pcall(function()
+                                            CombatService.resetTransientState()
+                                        end)
+                                    end
                                 end
-                            end
-                            wasHandlingRep = handledRep
-                            if handledRep then
-                                State.isDumbbellMobSync = false
-                                if State.isCombatEngaged ~= true then
-                                    profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
-                                end
-                            elseif State.isRepQuestDetour == true then
-                                local qHas, qKind, qLabel = QuestService.hasActionablePeriodicQuest()
-                                if qHas ~= true then
-                                    State.isRepQuestDetour = false
+                                wasHandlingRep = handledRep
+                                if handledRep then
                                     State.isDumbbellMobSync = false
-                                    CombatService.cleanupIfIdle()
-                                    TrainService.cleanupIfIdle()
-                                else
-                                    if qKind == "Mob" then
-                                        State.isDumbbellMobSync = true
-                                        local okCb, handledCb = profileCall("combat", CombatService.step)
-                                        if (not okCb) or (handledCb ~= true) then
-                                            State.setDoing("Quest Detour (Mob): " .. tostring(qLabel or ""), "Quest")
-                                        end
-                                    elseif qKind == "Stat" then
+                                    if State.isCombatEngaged ~= true then
+                                        profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                                    end
+                                elseif State.isRepQuestDetour == true then
+                                    local qHas, qKind, qLabel = QuestService.hasActionablePeriodicQuest()
+                                    if qHas ~= true then
+                                        State.isRepQuestDetour = false
                                         State.isDumbbellMobSync = false
                                         CombatService.cleanupIfIdle()
-                                        profileCall("train", TrainService.step)
-                                    end
-                                    profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
-                                end
-                            else
-                                local handledXmas = false
-                                if Config.get("event_xmas_auto_enabled") == true then
-                                    local okEv, evBusy = profileCall("combat", CombatService.stepChristmasEventPilot)
-                                    handledXmas = okEv and evBusy == true
-                                end
-                                if handledXmas then
-                                    State.isDumbbellMobSync = false
-                                else
-                                    State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
-                                    local trMode = Config.get("tr_mode")
-                                    local questOverrideActive = Config.get("tr_enabled") == true
-                                        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
-                                        and Config.get("cb_quest_override") == true
-                                        and CombatService.getQuestMobZoneId() ~= nil
-                                    local autoFinishSafeIndexActive = CombatService.isAutoFinishSafeIndexActive() == true
-                                    local mobTakesPriority = (Config.get("tr_enabled") ~= true)
-                                        or (Config.get("cb_prioritize_mob_over_train") == true)
-                                        or questOverrideActive
-                                        or autoFinishSafeIndexActive
-                                        or (State.isDumbbellMobSync == true)
-                                    local runningCombat = CombatService.hasActiveWork() and mobTakesPriority
-                                    if runningCombat then
-                                        local okCb, handledCb = profileCall("combat", CombatService.step)
-                                        if Config.get("tr_enabled") == true and ((not okCb) or (handledCb ~= true)) then
-                                            profileCall("train", TrainService.step)
-                                        end
+                                        TrainService.cleanupIfIdle()
                                     else
-                                        CombatService.cleanupIfIdle()
-                                        if Config.get("tr_enabled") == true then
+                                        if qKind == "Mob" then
+                                            if CombatService.hasAnySafeMobZone() == true then
+                                                State.isDumbbellMobSync = true
+                                                local okCb, handledCb = profileCall("combat", CombatService.step)
+                                                if (not okCb) or (handledCb ~= true) then
+                                                    State.setDoing("Quest Detour (Mob): " .. tostring(qLabel or ""), "Quest")
+                                                end
+                                            else
+                                                State.isDumbbellMobSync = false
+                                                State.isRepQuestDetour = false
+                                                CombatService.cleanupIfIdle()
+                                            end
+                                        elseif qKind == "Stat" then
+                                            State.isDumbbellMobSync = false
+                                            CombatService.cleanupIfIdle()
                                             profileCall("train", TrainService.step)
                                         else
-                                            if not TrainService.shouldCombatDumbbellFallback() then
-                                                TrainService.cleanupIfIdle()
-                                            end
-                                            State.setDoing("Idle", "Idle")
+                                            State.isRepQuestDetour = false
+                                            State.isDumbbellMobSync = false
+                                            CombatService.cleanupIfIdle()
                                         end
+                                        profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
                                     end
-                                    profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                                else
+                                    local handledXmas = false
+                                    if Config.get("event_xmas_auto_enabled") == true then
+                                        local okEv, evBusy = profileCall("combat", CombatService.stepChristmasEventPilot)
+                                        handledXmas = okEv and evBusy == true
+                                    end
+                                    if handledXmas then
+                                        State.isDumbbellMobSync = false
+                                    else
+                                        State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
+                                        local trMode = Config.get("tr_mode")
+                                        local questOverrideActive = Config.get("tr_enabled") == true
+                                            and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
+                                            and Config.get("cb_quest_override") == true
+                                            and CombatService.getQuestMobZoneId() ~= nil
+                                        local autoFinishSafeIndexActive = CombatService.isAutoFinishSafeIndexActive() == true
+                                        local mobTakesPriority = (Config.get("tr_enabled") ~= true)
+                                            or (Config.get("cb_prioritize_mob_over_train") == true)
+                                            or questOverrideActive
+                                            or autoFinishSafeIndexActive
+                                            or (State.isDumbbellMobSync == true)
+                                        local runningCombat = CombatService.hasActiveWork() and mobTakesPriority
+                                        if runningCombat then
+                                            local okCb, handledCb = profileCall("combat", CombatService.step)
+                                            if Config.get("tr_enabled") == true and ((not okCb) or (handledCb ~= true)) then
+                                                profileCall("train", TrainService.step)
+                                            end
+                                        else
+                                            CombatService.cleanupIfIdle()
+                                            if Config.get("tr_enabled") == true then
+                                                profileCall("train", TrainService.step)
+                                            else
+                                                if not TrainService.shouldCombatDumbbellFallback() then
+                                                    TrainService.cleanupIfIdle()
+                                                end
+                                                State.setDoing("Idle", "Idle")
+                                            end
+                                        end
+                                        profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                                    end
                                 end
+                            end)
+                            State.releaseActionLock("action_loop")
+                            if not okAct then
+                                Watcher.recordRuntimeError("action_loop", errAct)
                             end
-                        end)
-                        State.releaseActionLock("action_loop")
-                        if not okAct then
-                            Watcher.recordRuntimeError("action_loop", errAct)
                         end
                     end
                 end
             end
-        end
-        local nowLoop = os.clock()
-        local curJobId = tostring(game.JobId or "")
-        if curJobId ~= heroStallState.jobId then
-            heroStallState.jobId = curJobId
-            heroStallState.joinAt = nowLoop
-            heroStallState.joinRepKills = tonumber(State.repKills) or 0
-        elseif (nowLoop - heroStallState.lastCheckAt) >= 5.0 then
-            heroStallState.lastCheckAt = nowLoop
-            if not State.paused
-                and Config.get("rep_enabled") == true
-                and Config.get("rep_hop_when_empty") == true
-                and State.isCombatEngaged ~= true
-                and State.isRepQuestDetour ~= true
-                and (not (type(State.isUiHopHoldActive) == "function" and State.isUiHopHoldActive() == true))
-                and (not (type(State.isDeltaKeyLocked) == "function" and State.isDeltaKeyLocked() == true))
-                and (nowLoop - heroStallState.joinAt) >= 180.0
-                and (tonumber(State.repKills) or 0) == heroStallState.joinRepKills
-            then
-                heroStallState.joinAt = nowLoop
-                if type(TrainService.clearHighPopPoolCache) == "function" then
-                    pcall(TrainService.clearHighPopPoolCache)
+            local nowLoop = os.clock()
+            local curJobId = tostring(game.JobId or "")
+            local curRepKills = tonumber(State.repKills) or 0
+            if curJobId ~= heroStallState.jobId then
+                heroStallState.jobId = curJobId
+                heroStallState.lastRepKills = curRepKills
+                heroStallState.lastRepKillAt = nowLoop
+            else
+                if curRepKills > heroStallState.lastRepKills then
+                    heroStallState.lastRepKills = curRepKills
+                    heroStallState.lastRepKillAt = nowLoop
                 end
-                TrainService.triggerServerHop("Hero Hop-Stall Recovery (3m)", {
-                    preferHighPop = true,
-                    fallbackMode = "High-Pop",
-                    forceRefreshPool = true,
-                })
+                if (nowLoop - heroStallState.lastCheckAt) >= 5.0 then
+                    heroStallState.lastCheckAt = nowLoop
+                    if not State.paused
+                        and Config.get("rep_enabled") == true
+                        and Config.get("rep_hop_when_empty") == true
+                        and State.isCombatEngaged ~= true
+                        and State.isRepQuestDetour ~= true
+                        and (not (type(State.isUiHopHoldActive) == "function" and State.isUiHopHoldActive() == true))
+                        and (not (type(State.isDeltaKeyLocked) == "function" and State.isDeltaKeyLocked() == true))
+                        and (nowLoop - heroStallState.lastRepKillAt) >= 180.0
+                    then
+                        heroStallState.lastRepKillAt = nowLoop
+                        if type(TrainService.clearHighPopPoolCache) == "function" then
+                            pcall(TrainService.clearHighPopPoolCache)
+                        end
+                        pcall(function()
+                            TrainService.triggerServerHop("Hero Hop-Stall Recovery (3m)", {
+                                preferHighPop = true,
+                                fallbackMode = "High-Pop",
+                                forceRefreshPool = true,
+                            })
+                        end)
+                    end
+                end
             end
-        end
-        local engaged = State.isCombatEngaged == true or State.isCounterAttacking == true
-        local tickDelay = 0.35
-        if (State.isCombatEngaged == true and CombatService.hasLiveTarget())
-            or (State.activeMode == "Rep" and engaged)
-            or (State.isCounterAttacking == true)
-        then
-            tickDelay = 0.05
-        elseif State.activeMode == "Combat" or engaged then
-            tickDelay = State.hasFastSkillSpeed() and 0.06 or 0.08
-        elseif State.isRepAmbushing == true then
-            tickDelay = 0.12
-        elseif State.isBtDamaging == true then
-            tickDelay = 0.08
+            local engaged = State.isCombatEngaged == true or State.isCounterAttacking == true
+            local okLive, hasLiveTarget = pcall(function()
+                return CombatService.hasLiveTarget()
+            end)
+            if (State.isCombatEngaged == true and okLive and hasLiveTarget == true)
+                or (State.activeMode == "Rep" and engaged)
+                or (State.isCounterAttacking == true)
+            then
+                tickDelay = 0.05
+            elseif State.activeMode == "Combat" or engaged then
+                tickDelay = State.hasFastSkillSpeed() and 0.06 or 0.08
+            elseif State.isRepAmbushing == true then
+                tickDelay = 0.12
+            elseif State.isBtDamaging == true then
+                tickDelay = 0.08
+            end
+        end, function(err)
+            return tostring(err)
+        end)
+        if not okLoop then
+            pcall(Watcher.recordRuntimeError, "action_loop", errLoop)
         end
         task.wait(tickDelay)
     end

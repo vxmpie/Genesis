@@ -9,7 +9,7 @@ local Registry = require("registry")
 local State = require("state")
 
 -- --- Constants ---
-local SKY_PAD_NAME = "GenesisSkyPad"
+local SKY_PAD_NAME = "PlatformPart"
 local SKY_PAD_SIZE = Vector3.new(14, 1, 14)
 local BOUNDS_CACHE_TTL = 30.0
 local BASE_WORLD_BOUNDS = {
@@ -21,21 +21,31 @@ local BASE_WORLD_BOUNDS = {
     maxZ = 2300,
 }
 local FALLBACK_SKY_PERCH_POS = Vector3.new(-400, 4200, 200)
+local SKY_PERCH_JITTER = {
+    x = (math.random(0, 1) == 0 and -1 or 1) * math.random(45, 120),
+    z = (math.random(0, 1) == 0 and -1 or 1) * math.random(45, 120),
+}
 
 -- --- Module ---
 local Movement = {}
 local skyPad = nil
 local noclipEnabled = false
 local noclipConn = nil
+local noclipDescAddedConn = nil
+local noclipDescRemovingConn = nil
+local noclipBoundChar = nil
+local noclipParts = {}
 local noclipOriginalCollide = {}
 local cachedBounds = nil
 local cachedBoundsAt = 0
 local lastNativeSkillTpAt = 0
 local airborneFlySyncHandler = nil
-local lastAirborneFlyActive = false
+local lastAirborneFlyActive = nil
+local lastAirborneFlyChar = nil
 local tempWeightHandler = nil
 local glideActive = false
 local glideImmunityUntil = 0
+local tpGeneration = 0
 
 local function getSafeFloorY()
     local fpdh = tonumber(Workspace.FallenPartsDestroyHeight)
@@ -46,6 +56,11 @@ local function getSafeFloorY()
 end
 
 local function notifyAirborneFlySync(active)
+    local curChar = State.getCharacter()
+    if curChar ~= lastAirborneFlyChar then
+        lastAirborneFlyChar = curChar
+        lastAirborneFlyActive = nil
+    end
     local want = active == true
     if want == lastAirborneFlyActive then
         return
@@ -54,6 +69,11 @@ local function notifyAirborneFlySync(active)
     if type(airborneFlySyncHandler) == "function" then
         pcall(airborneFlySyncHandler, want)
     end
+end
+
+function Movement.onCharacterAdded()
+    lastAirborneFlyActive = nil
+    lastAirborneFlyChar = State.getCharacter()
 end
 
 local function computeMaxNativeSkillTpRange(ms, overrideWeight)
@@ -85,7 +105,8 @@ end
 
 function Movement.setAirborneFlySyncHandler(fn)
     airborneFlySyncHandler = type(fn) == "function" and fn or nil
-    lastAirborneFlyActive = false
+    lastAirborneFlyActive = nil
+    lastAirborneFlyChar = State.getCharacter()
 end
 
 function Movement.setTempWeightHandler(fn)
@@ -108,10 +129,13 @@ local function rawCframeSnap(hrp, safeCf)
     end)
 end
 
-local function pollArrival(targetPos, maxWaitSec, tol)
+local function pollArrival(targetPos, maxWaitSec, tol, myGen)
     local deadline = os.clock() + (tonumber(maxWaitSec) or 0.32)
     local arrivalTol = tonumber(tol) or 22
     while true do
+        if myGen ~= nil and myGen ~= tpGeneration then
+            return false, "gen_cancelled"
+        end
         if State.isDead == true or State.isEvading == true or State.isUltraInstinctDodging == true then
             return false, "emergency_abort"
         end
@@ -126,21 +150,47 @@ local function pollArrival(targetPos, maxWaitSec, tol)
     end
 end
 
-local function runFlyGlide(targetPos, restoreAirborne)
+local function runFlyGlide(targetPos, restoreAirborne, myGen, arrivalTol)
     local hrp = State.getHRP()
     local hum = State.getHumanoid()
     if not hrp or not hum or hum.Health <= 0 then
         return false
     end
+    if myGen ~= nil and myGen ~= tpGeneration then
+        return false
+    end
     local clientData = State.getClientData()
     local serverFlySpeed = (type(clientData) == "table" and tonumber(clientData.FlySpeed)) or 300
     local glideSpeed = math.min(690, math.max(120, serverFlySpeed * 0.96))
+    local stopDist = math.min(16, tonumber(arrivalTol) or 16)
+    local climbTargetY = nil
+    pcall(function()
+        local dir = targetPos - hrp.Position
+        local mag = dir.Magnitude
+        if mag > 1 then
+            local rayParams = RaycastParams.new()
+            rayParams.FilterType = Enum.RaycastFilterType.Exclude
+            local excl = {}
+            local char = State.getCharacter()
+            if char then
+                table.insert(excl, char)
+            end
+            if skyPad then
+                table.insert(excl, skyPad)
+            end
+            rayParams.FilterDescendantsInstances = excl
+            local hit = Workspace:Raycast(hrp.Position, dir.Unit * math.min(15, mag), rayParams)
+            if hit and hit.Instance and hit.Instance.CanCollide == true then
+                climbTargetY = hrp.Position.Y + 18
+            end
+        end
+    end)
     glideActive = true
     notifyAirborneFlySync(true)
     local bv = nil
     local okMake = pcall(function()
         bv = Instance.new("BodyVelocity")
-        bv.Name = "GenesisGhostGlide"
+        bv.Name = "FlyVel"
         bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
         bv.P = 5000
         bv.Velocity = Vector3.zero
@@ -153,30 +203,52 @@ local function runFlyGlide(targetPos, restoreAirborne)
         return false
     end
     local startAt = os.clock()
+    local lastLockRenewAt = startAt
     local arrived = false
     local abortedEarly = false
     pcall(function()
         while (os.clock() - startAt) < 1.85 do
-            if State.isDead or State.isEvading or State.isUltraInstinctDodging then
+            if (myGen ~= nil and myGen ~= tpGeneration)
+                or State.isDead
+                or State.isEvading
+                or State.isUltraInstinctDodging
+            then
                 abortedEarly = true
                 break
             end
             if State.paused or State.isCombatRetreating then
                 break
             end
+            local now = os.clock()
+            if (now - lastLockRenewAt) >= 0.40 then
+                lastLockRenewAt = now
+                if State.renewActionLock then
+                    State.renewActionLock(2.5)
+                end
+            end
             local curHrp = State.getHRP()
             local curHum = State.getHumanoid()
             if not curHrp or not curHum or curHum.Health <= 0 then
                 break
             end
-            local delta = targetPos - curHrp.Position
-            local rem = delta.Magnitude
-            if rem <= 16 then
-                arrived = true
-                break
+            if climbTargetY ~= nil then
+                if curHrp.Position.Y >= (climbTargetY - 1.5) or (now - startAt) >= 0.35 then
+                    climbTargetY = nil
+                else
+                    bv.Velocity = Vector3.new(0, glideSpeed, 0)
+                    task.wait(0.04)
+                end
             end
-            bv.Velocity = (delta / rem) * glideSpeed
-            task.wait(0.04)
+            if climbTargetY == nil then
+                local delta = targetPos - curHrp.Position
+                local rem = delta.Magnitude
+                if rem <= stopDist then
+                    arrived = true
+                    break
+                end
+                bv.Velocity = (delta / rem) * glideSpeed
+                task.wait(0.04)
+            end
         end
     end)
     pcall(function()
@@ -189,15 +261,74 @@ local function runFlyGlide(targetPos, restoreAirborne)
     else
         glideImmunityUntil = os.clock() + 0.80
     end
-    notifyAirborneFlySync(restoreAirborne)
+    if myGen == nil or myGen == tpGeneration then
+        notifyAirborneFlySync(restoreAirborne)
+    end
     local endHrp = State.getHRP()
-    if endHrp and (endHrp.Position - targetPos).Magnitude <= 22 then
+    local endTol = tonumber(arrivalTol) or 22
+    if endHrp and (endHrp.Position - targetPos).Magnitude <= endTol then
         arrived = true
     end
     return arrived
 end
 
 -- --- Noclip Management ---
+local function disconnectNoclipCharConns()
+    if noclipDescAddedConn then
+        pcall(function()
+            noclipDescAddedConn:Disconnect()
+        end)
+        noclipDescAddedConn = nil
+    end
+    if noclipDescRemovingConn then
+        pcall(function()
+            noclipDescRemovingConn:Disconnect()
+        end)
+        noclipDescRemovingConn = nil
+    end
+end
+
+local function bindNoclipCharacter(char)
+    disconnectNoclipCharConns()
+    noclipBoundChar = char
+    noclipParts = {}
+    for part in pairs(noclipOriginalCollide) do
+        if not part or not part.Parent or (char and not part:IsDescendantOf(char)) then
+            noclipOriginalCollide[part] = nil
+        end
+    end
+    if not char then
+        return
+    end
+    pcall(function()
+        for _, inst in ipairs(char:GetDescendants()) do
+            if inst:IsA("BasePart") then
+                if noclipOriginalCollide[inst] == nil then
+                    noclipOriginalCollide[inst] = inst.CanCollide
+                end
+                noclipParts[inst] = true
+            end
+        end
+        noclipDescAddedConn = char.DescendantAdded:Connect(function(inst)
+            if not noclipEnabled then
+                return
+            end
+            if inst and inst:IsA("BasePart") then
+                if noclipOriginalCollide[inst] == nil then
+                    noclipOriginalCollide[inst] = inst.CanCollide
+                end
+                noclipParts[inst] = true
+            end
+        end)
+        noclipDescRemovingConn = char.DescendantRemoving:Connect(function(inst)
+            if inst then
+                noclipParts[inst] = nil
+                noclipOriginalCollide[inst] = nil
+            end
+        end)
+    end)
+end
+
 function Movement.setNoclip(enabled)
     local want = enabled == true
     if want then
@@ -205,28 +336,27 @@ function Movement.setNoclip(enabled)
             return
         end
         noclipEnabled = true
+        bindNoclipCharacter(State.getCharacter())
         if not noclipConn then
             noclipConn = RunService.Stepped:Connect(function()
                 if not noclipEnabled then
                     return
                 end
                 local char = State.getCharacter()
+                if char ~= noclipBoundChar then
+                    bindNoclipCharacter(char)
+                end
                 if not char then
                     return
                 end
-                for part in pairs(noclipOriginalCollide) do
-                    if not part or not part.Parent or not part:IsDescendantOf(char) then
+                for part in pairs(noclipParts) do
+                    if part and part.Parent then
+                        if part.CanCollide then
+                            part.CanCollide = false
+                        end
+                    else
+                        noclipParts[part] = nil
                         noclipOriginalCollide[part] = nil
-                    end
-                end
-                for _, inst in ipairs(char:GetDescendants()) do
-                    if inst:IsA("BasePart") then
-                        if noclipOriginalCollide[inst] == nil then
-                            noclipOriginalCollide[inst] = inst.CanCollide
-                        end
-                        if inst.CanCollide then
-                            inst.CanCollide = false
-                        end
                     end
                 end
             end)
@@ -241,6 +371,9 @@ function Movement.setNoclip(enabled)
         end)
         noclipConn = nil
     end
+    disconnectNoclipCharConns()
+    noclipBoundChar = nil
+    noclipParts = {}
     for part, wasCollide in pairs(noclipOriginalCollide) do
         if part and part.Parent and part:IsA("BasePart") then
             pcall(function()
@@ -252,19 +385,36 @@ function Movement.setNoclip(enabled)
 end
 
 -- --- Sky Platform Management ---
+local function getSkyPadParent()
+    return Workspace.CurrentCamera or Workspace
+end
+
 local function ensureSkyPad()
+    local targetParent = getSkyPadParent()
     if skyPad then
-        skyPad.CanCollide = true
-        if skyPad.Parent ~= Workspace then
-            skyPad.Parent = Workspace
+        local okReuse = pcall(function()
+            skyPad.CanCollide = true
+            if skyPad.Parent ~= targetParent then
+                skyPad.Parent = targetParent
+            end
+        end)
+        if okReuse and skyPad.Parent == targetParent then
+            return skyPad
         end
-        return skyPad
+        pcall(function()
+            skyPad:Destroy()
+        end)
+        skyPad = nil
     end
-    local existing = Workspace:FindFirstChild(SKY_PAD_NAME)
+    local existing = targetParent and targetParent:FindFirstChild(SKY_PAD_NAME) or nil
     if existing and existing:IsA("BasePart") then
-        skyPad = existing
-        skyPad.CanCollide = true
-        return skyPad
+        local okExist = pcall(function()
+            existing.CanCollide = true
+        end)
+        if okExist then
+            skyPad = existing
+            return skyPad
+        end
     end
     local part = Instance.new("Part")
     part.Name = SKY_PAD_NAME
@@ -274,7 +424,14 @@ local function ensureSkyPad()
     part.Transparency = 1
     part.TopSurface = Enum.SurfaceType.Smooth
     part.BottomSurface = Enum.SurfaceType.Smooth
-    part.Parent = Workspace
+    local okParent = pcall(function()
+        part.Parent = targetParent
+    end)
+    if not okParent then
+        pcall(function()
+            part.Parent = Workspace
+        end)
+    end
     skyPad = part
     return skyPad
 end
@@ -366,9 +523,11 @@ function Movement.getSkyPerchPos()
     if sz and sz:IsA("BasePart") then
         local bounds = Movement.getWorldBounds()
         local y = math.min(bounds.maxY - 500, math.max(4200, sz.Position.Y + 3800))
-        return Vector3.new(sz.Position.X, y, sz.Position.Z)
+        local px = math.clamp(sz.Position.X + SKY_PERCH_JITTER.x, bounds.minX + 50, bounds.maxX - 50)
+        local pz = math.clamp(sz.Position.Z + SKY_PERCH_JITTER.z, bounds.minZ + 50, bounds.maxZ - 50)
+        return Vector3.new(px, y, pz)
     end
-    return FALLBACK_SKY_PERCH_POS
+    return FALLBACK_SKY_PERCH_POS + Vector3.new(SKY_PERCH_JITTER.x, 0, SKY_PERCH_JITTER.z)
 end
 
 function Movement.clampToWorldBounds(cf, allowLowY)
@@ -386,6 +545,16 @@ function Movement.clampToWorldBounds(cf, allowLowY)
 end
 
 -- --- Core Teleport & Hover ---
+local function applyPreserveFacing(hrp, targetCf)
+    if not hrp then
+        return
+    end
+    pcall(function()
+        local rotOnly = targetCf - targetCf.Position
+        hrp.CFrame = CFrame.new(hrp.Position) * rotOnly
+    end)
+end
+
 function Movement.tpTo(targetCFrame, opts)
     if typeof(targetCFrame) ~= "CFrame" then
         return false
@@ -394,12 +563,19 @@ function Movement.tpTo(targetCFrame, opts)
     if not hrp then
         return false
     end
+    tpGeneration = tpGeneration + 1
+    local myGen = tpGeneration
+
     local allowLowY = type(opts) == "table" and opts.allowLowY == true
     local safeCf = Movement.clampToWorldBounds(targetCFrame, allowLowY)
     local useSky = type(opts) == "table" and opts.skyPlatform == true
     local dist = (hrp.Position - safeCf.Position).Magnitude
     local isEmergency = Movement.isEmergencyCall(opts)
     local forceGhostStep = (type(opts) == "table" and opts.forceGhostStep == true) and (not isEmergency)
+    local exactGoal = type(opts) == "table" and opts.exactGoal == true
+    local preserveFacing = type(opts) == "table" and opts.preserveFacing == true
+    local customTol = type(opts) == "table" and tonumber(opts.tolerance) or nil
+    local arrivalTol = customTol or ((exactGoal or dist <= 18) and 6 or 22)
     local travelMode = tostring(Config.get("surv_travel_mode") or "Instant (Fast)")
     local useGhostStep = (forceGhostStep
         or ((travelMode == "Ghost-Step (Safe)") and Config.get("surv_native_skill_tp") == true))
@@ -409,14 +585,17 @@ function Movement.tpTo(targetCFrame, opts)
         local pad = ensureSkyPad()
         if isEmergency or (not useGhostStep) or dist < 80 then
             pad.CFrame = CFrame.new(safeCf.Position - Vector3.new(0, 3.4, 0))
+        elseif pad.Parent == nil then
+            pad.CFrame = CFrame.new(hrp.Position - Vector3.new(0, 3.4, 0))
         end
         notifyAirborneFlySync(true)
-    else
-        Movement.hideSkyPad()
     end
 
     if isEmergency then
         rawCframeSnap(hrp, safeCf)
+        if not useSky then
+            Movement.hideSkyPad()
+        end
         State.recordTravelMetric("emergency_cframe", dist)
         return true
     end
@@ -426,10 +605,13 @@ function Movement.tpTo(targetCFrame, opts)
 
     if useGhostStep then
         local emergencyAborted = false
+        local nativeTpAsyncFired = false
         local ms = State.getStat("MS")
         local nativeCd = State.hasFastSkillSpeed() and 0.50 or 1.00
-        local unlockedNativeTp = ms >= 100e3
-            and State.getStat("MainQuestNo") >= 9
+        local unlockedSkills = type(Registry.getUnlockedSkills) == "function" and Registry.getUnlockedSkills() or nil
+        local hasTpSkill = (type(unlockedSkills) == "table" and unlockedSkills.Teleport == true)
+            or (ms >= 100e3 and State.getStat("MainQuestNo") >= 9)
+        local unlockedNativeTp = hasTpSkill
             and not State.isSoulAttacking
             and not State.isKillingIntentActive
 
@@ -454,6 +636,9 @@ function Movement.tpTo(targetCFrame, opts)
                     local liveW = eqW
                     local polled = 0
                     while polled < 0.36 do
+                        if myGen ~= tpGeneration then
+                            break
+                        end
                         if State.isDead or State.isEvading or State.isUltraInstinctDodging then
                             emergencyAborted = true
                             break
@@ -475,11 +660,14 @@ function Movement.tpTo(targetCFrame, opts)
                 end
             end
 
-            if (not emergencyAborted) and maxNativeRange > 0 then
+            if (not emergencyAborted) and myGen == tpGeneration and maxNativeRange > 0 then
                 ghostAttempted = true
                 local maxHops = nonBlocking and 1 or math.clamp(math.ceil(dist / math.max(maxNativeRange, 250)) + 1, 2, 8)
                 pcall(function()
                     for hop = 1, maxHops do
+                        if myGen ~= tpGeneration then
+                            break
+                        end
                         if State.isDead or State.isEvading or State.isUltraInstinctDodging then
                             emergencyAborted = true
                             break
@@ -492,7 +680,7 @@ function Movement.tpTo(targetCFrame, opts)
                             break
                         end
                         local remDist = (curHrp.Position - safeCf.Position).Magnitude
-                        if remDist <= 22 then
+                        if remDist <= arrivalTol then
                             break
                         end
                         local cdRem = nativeCd - (os.clock() - lastNativeSkillTpAt)
@@ -509,6 +697,10 @@ function Movement.tpTo(targetCFrame, opts)
                             local waitLeft = cdRem
                             local aborted = false
                             while waitLeft > 0 do
+                                if myGen ~= tpGeneration then
+                                    aborted = true
+                                    break
+                                end
                                 if State.isDead or State.isEvading or State.isUltraInstinctDodging then
                                     emergencyAborted = true
                                     aborted = true
@@ -518,7 +710,9 @@ function Movement.tpTo(targetCFrame, opts)
                                     aborted = true
                                     break
                                 end
-                                State.acquireActionLock("action_loop", 2.5)
+                                if State.renewActionLock then
+                                    State.renewActionLock(2.5)
+                                end
                                 local slice = math.min(0.05, waitLeft)
                                 task.wait(slice)
                                 waitLeft = waitLeft - slice
@@ -531,7 +725,7 @@ function Movement.tpTo(targetCFrame, opts)
                                 break
                             end
                             remDist = (curHrp.Position - safeCf.Position).Magnitude
-                            if remDist <= 22 then
+                            if remDist <= arrivalTol then
                                 break
                             end
                         end
@@ -543,12 +737,16 @@ function Movement.tpTo(targetCFrame, opts)
                         local hopPos = isFinalLeg
                             and safeCf.Position
                             or (curHrp.Position + (safeCf.Position - curHrp.Position).Unit * hopDist)
-                        if useSky then
-                            local pad = ensureSkyPad()
-                            pad.CFrame = CFrame.new((isFinalLeg and safeCf.Position or hopPos) - Vector3.new(0, 3.4, 0))
-                        end
                         local beforePos = curHrp.Position
                         local beforeRem = (beforePos - safeCf.Position).Magnitude
+                        if useSky then
+                            local pad = ensureSkyPad()
+                            if nonBlocking then
+                                pad.CFrame = CFrame.new((isFinalLeg and safeCf.Position or hopPos) - Vector3.new(0, 3.4, 0))
+                            else
+                                pad.CFrame = CFrame.new(beforePos - Vector3.new(0, 3.4, 0))
+                            end
+                        end
                         lastNativeSkillTpAt = os.clock()
                         local tpPayload = useSky
                             and { "Skill_Teleport", hopPos, true }
@@ -556,20 +754,32 @@ function Movement.tpTo(targetCFrame, opts)
                         State.fireRemote(tpPayload, { priority = true })
                         if nonBlocking then
                             State.recordTravelMetric("native_tp", hopDist)
+                            nativeTpAsyncFired = true
                             break
                         end
-                        State.acquireActionLock("action_loop", 2.5)
-                        local arrived, arrivalErr = pollArrival(hopPos, 0.32, 22)
-                        if arrivalErr == "emergency_abort" then
+                        if State.renewActionLock then
+                            State.renewActionLock(2.5)
+                        end
+                        local legTol = isFinalLeg and arrivalTol or 22
+                        local arrived, arrivalErr = pollArrival(hopPos, 0.32, legTol, myGen)
+                        if arrivalErr == "emergency_abort" or arrivalErr == "gen_cancelled" then
                             break
                         end
                         if arrived then
+                            if useSky then
+                                local pad = ensureSkyPad()
+                                pad.CFrame = CFrame.new((isFinalLeg and safeCf.Position or hopPos) - Vector3.new(0, 3.4, 0))
+                            end
                             State.recordTravelMetric("native_tp", hopDist)
                         else
                             local checkHrp = State.getHRP()
                             local afterRem = checkHrp and (checkHrp.Position - safeCf.Position).Magnitude or beforeRem
                             local progressed = beforeRem - afterRem
                             if progressed >= math.min(60, hopDist * 0.45) then
+                                if useSky and checkHrp then
+                                    local pad = ensureSkyPad()
+                                    pad.CFrame = CFrame.new(checkHrp.Position - Vector3.new(0, 3.4, 0))
+                                end
                                 State.recordTravelMetric("native_tp", progressed)
                             else
                                 break
@@ -584,10 +794,23 @@ function Movement.tpTo(targetCFrame, opts)
                 or State.isEvading
                 or State.isUltraInstinctDodging
             if unequippedTemp and (not isEmergencyAbort) and type(tempWeightHandler) == "function" then
-                pcall(tempWeightHandler, prevW)
+                if State.paused ~= true then
+                    pcall(tempWeightHandler, prevW)
+                end
             end
-            if isEmergencyAbort then
+            if isEmergencyAbort or myGen ~= tpGeneration then
                 return false
+            end
+
+            if nonBlocking and nativeTpAsyncFired then
+                if not useSky then
+                    task.delay(0.35, function()
+                        if myGen == tpGeneration then
+                            Movement.hideSkyPad()
+                        end
+                    end)
+                end
+                return true, "native_tp_async"
             end
 
             if useSky then
@@ -596,12 +819,18 @@ function Movement.tpTo(targetCFrame, opts)
             end
 
             local postTpHrp = State.getHRP()
-            if postTpHrp and (postTpHrp.Position - safeCf.Position).Magnitude <= 22 then
+            if postTpHrp and (postTpHrp.Position - safeCf.Position).Magnitude <= arrivalTol then
+                if preserveFacing then
+                    applyPreserveFacing(postTpHrp, safeCf)
+                end
+                if not useSky then
+                    Movement.hideSkyPad()
+                end
                 return true
             end
         end
 
-        if State.isDead or State.isEvading or State.isUltraInstinctDodging then
+        if myGen ~= tpGeneration or State.isDead or State.isEvading or State.isUltraInstinctDodging then
             return false
         end
 
@@ -615,26 +844,32 @@ function Movement.tpTo(targetCFrame, opts)
             and (type(opts) ~= "table" or opts.allowFlyGlide ~= false)
         then
             ghostAttempted = true
+            local glideOk = runFlyGlide(safeCf.Position, useSky, myGen, arrivalTol)
+            if myGen ~= tpGeneration or State.isDead or State.isEvading or State.isUltraInstinctDodging then
+                return false
+            end
             if useSky then
                 local pad = ensureSkyPad()
                 pad.CFrame = CFrame.new(safeCf.Position - Vector3.new(0, 3.4, 0))
-            end
-            local glideOk = runFlyGlide(safeCf.Position, useSky)
-            if State.isDead or State.isEvading or State.isUltraInstinctDodging then
-                return false
             end
             local afterHrp = State.getHRP()
             local afterDist = afterHrp and (afterHrp.Position - safeCf.Position).Magnitude or remDist
             if glideOk or afterDist < (remDist - 12) then
                 State.recordTravelMetric("fly_glide", math.max(0, remDist - afterDist))
             end
-            if afterHrp and afterDist <= 22 then
+            if afterHrp and afterDist <= arrivalTol then
+                if preserveFacing then
+                    applyPreserveFacing(afterHrp, safeCf)
+                end
+                if not useSky then
+                    Movement.hideSkyPad()
+                end
                 return true
             end
         end
     end
 
-    if State.isDead or State.isEvading or State.isUltraInstinctDodging then
+    if myGen ~= tpGeneration or State.isDead or State.isEvading or State.isUltraInstinctDodging then
         return false
     end
 
@@ -648,7 +883,13 @@ function Movement.tpTo(targetCFrame, opts)
         return false
     end
     local finalDist = (finalHrp.Position - safeCf.Position).Magnitude
-    if ghostAttempted and finalDist <= 22 then
+    if ghostAttempted and finalDist <= arrivalTol then
+        if preserveFacing then
+            applyPreserveFacing(finalHrp, safeCf)
+        end
+        if not useSky then
+            Movement.hideSkyPad()
+        end
         return true
     end
     if finalDist > 0.5 then
@@ -656,6 +897,11 @@ function Movement.tpTo(targetCFrame, opts)
         if finalDist >= 18 then
             State.recordTravelMetric("raw_cframe", finalDist)
         end
+    elseif preserveFacing then
+        applyPreserveFacing(finalHrp, safeCf)
+    end
+    if not useSky then
+        Movement.hideSkyPad()
     end
     return true
 end
@@ -725,13 +971,20 @@ function Movement.recoverFromFling()
     local floorY = getSafeFloorY()
     local pos = hrp.Position
     local velMag = hrp.AssemblyLinearVelocity.Magnitude
+    local clientData = State.getClientData()
+    local flySpeed = (type(clientData) == "table" and tonumber(clientData.FlySpeed)) or 300
+    local velThreshold = math.max(380, flySpeed * 1.35)
     local isNanPos = (pos.X ~= pos.X) or (pos.Y ~= pos.Y) or (pos.Z ~= pos.Z)
     local isNanVel = (velMag ~= velMag)
     local outOfBounds = isNanPos
         or isNanVel
+        or pos.X < (bounds.minX - 250)
+        or pos.X > (bounds.maxX + 250)
+        or pos.Z < (bounds.minZ - 250)
+        or pos.Z > (bounds.maxZ + 250)
         or pos.Y > (bounds.maxY + 250)
         or pos.Y < math.max(floorY, math.min(100, bounds.minY - 100))
-    local highVelFling = (not Movement.isGlideActive()) and (velMag > 300)
+    local highVelFling = (not Movement.isGlideActive()) and (velMag > velThreshold)
     if highVelFling or outOfBounds then
         pcall(function()
             hrp.AssemblyLinearVelocity = Vector3.zero
@@ -774,19 +1027,22 @@ function Movement.isInSafeZone()
         local half = sz.Size * 0.5
         return math.abs(localPos.X) <= (half.X + 2)
             and math.abs(localPos.Z) <= (half.Z + 2)
-            and localPos.Y >= -4
+            and localPos.Y >= -(half.Y + 4)
             and localPos.Y <= math.max(half.Y + 12, 16)
     end
     return false
 end
 
 function Movement.cleanup()
+    tpGeneration = tpGeneration + 1
     Movement.setNoclip(false)
     Movement.invalidateBoundsCache()
     lastNativeSkillTpAt = 0
     glideActive = false
     glideImmunityUntil = 0
     notifyAirborneFlySync(false)
+    lastAirborneFlyActive = nil
+    lastAirborneFlyChar = nil
     airborneFlySyncHandler = nil
     tempWeightHandler = nil
     if skyPad then

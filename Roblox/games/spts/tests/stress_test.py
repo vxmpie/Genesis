@@ -1644,7 +1644,7 @@ def test_phase3_2_contracts() -> None:
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     ui_src = read_ui_sources()
 
-    fast_loop_src = init_src.split("-- --- Fast Loop (0.50s) ---")[1].split("-- --- Action & World Loop")[0]
+    fast_loop_src = init_src.split("-- --- Control Plane & Telemetry Loop")[1].split("-- --- Action & World Loop")[0]
     check(
         "Phase 3.2 Init: Fast Loop calls State.sampleRollingStats(false) in background",
         "State.sampleRollingStats(false)" in fast_loop_src,
@@ -4424,7 +4424,7 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and cooling_block.index("maintainCombatDumbbell()") < cooling_block.index("TrainService.stepDumbbellFallback(false)"),
     )
 
-    profile_block = init_src.split("local function profileCall(bucket, fn)", 1)[1].split("-- --- Fast Loop", 1)[0]
+    profile_block = init_src.split("local function profileCall(bucket, fn)", 1)[1].split("-- --- Control Plane & Telemetry Loop", 1)[0]
     dump_block = watcher_src.split("function Watcher.dumpNow()", 1)[1].split("function Watcher.stepAutoDump()", 1)[0]
     selftest_block = watcher_src.split("function Watcher.runSelfTest(services)", 1)[1].split("function Watcher.destroy()", 1)[0]
     destroy_block = watcher_src.split("function Watcher.destroy()", 1)[1]
@@ -4538,7 +4538,7 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
         and "dist <= 13" in atk_block
         and "SpecialCastOk" in rep_src
         and "SpecialCooldownWarn" in rep_src
-        and re.search(r"if (?:handledRep and )?not wasHandlingRep then\s+CombatService\.resetTransientState\(\)", init_src) is not None
+        and re.search(r"if (?:handledRep and )?not wasHandlingRep then\s+(?:pcall\(function\(\)\s+)?CombatService\.resetTransientState\(\)", init_src) is not None
         and "DodgeService.setCampHoldHandler(" in init_src,
     )
 
@@ -5160,7 +5160,7 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
         "v7.0.4 #4: Movement SafeZone geometry (3.2Y land, hasSafeZoneShield, >=12Y tolerance)",
         "Vector3.new(0, 3.2, 0)" in safe_fn
         and "function Movement.hasSafeZoneShield()" in move_src
-        and "localPos.Y >= -4" in in_safe_fn
+        and "localPos.Y >= -(half.Y + 4)" in in_safe_fn
         and "math.max(half.Y + 12, 16)" in in_safe_fn,
     )
 
@@ -6929,9 +6929,10 @@ def test_v8_1_0_wave1_universal_and_ghost_step() -> None:
         "function Movement.setTempWeightHandler(" in move_src
         and "function Movement.isEmergencyCall(" in move_src
         and "for hop = 1, maxHops do" in move_src
-        and "pollArrival(hopPos, 0.32, 22)" in move_src
+        and "pollArrival(hopPos, 0.32, legTol, myGen)" in move_src
         and "math.min(690, math.max(120, serverFlySpeed * 0.96))" in move_src
-        and "GenesisGhostGlide" in move_src
+        and "FlyVel" in move_src
+        and "GenesisGhostGlide" not in move_src
         and "Movement.setTempWeightHandler(tsState.tempWeightSwitch)" in train_src
         and "Movement.setTempWeightHandler(nil)" in train_src
         and "Movement.tpToSafeZone({ emergency = true })" in train_src
@@ -7728,7 +7729,7 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
         and '{ "Skill_Teleport", hopPos, true }' in tp_fn
         and '{ "Skill_Teleport", hopPos }' in tp_fn
         and "function Movement.setAirborneFlySyncHandler(fn)" in mov_src
-        and "lastAirborneFlyActive = false" in mov_src.split("function Movement.setAirborneFlySyncHandler(fn)", 1)[1].split("end", 1)[0]
+        and "lastAirborneFlyActive = nil" in mov_src.split("function Movement.setAirborneFlySyncHandler(fn)", 1)[1].split("end", 1)[0]
         and "notifyAirborneFlySync(true)" in tp_fn
         and "notifyAirborneFlySync(false)" in mov_src,
         f"minY={min_y_val}",
@@ -15989,22 +15990,23 @@ def test_v10_0_phase_2a_contracts() -> None:
         and "glideImmunityUntil = os.clock() + 0.80" in glide_block
         and "local isNanPos = (pos.X ~= pos.X) or (pos.Y ~= pos.Y) or (pos.Z ~= pos.Z)" in fling_block
         and "local isNanVel = (velMag ~= velMag)" in fling_block
-        and "local highVelFling = (not Movement.isGlideActive()) and (velMag > 300)" in fling_block
+        and "local highVelFling = (not Movement.isGlideActive()) and (velMag > velThreshold)" in fling_block
         and "if highVelFling or outOfBounds then" in fling_block
         and "glideActive = false" in cleanup_block
         and "glideImmunityUntil = 0" in cleanup_block,
         "runFlyGlide immunity window (0.80s) + recoverFromFling velocity bypass & NaN/bounds preserved",
     )
 
-    # --- Test 3: GenesisSkyPad intermediate hop + action_loop lock renewal + abort weight guard ---
+    # --- Test 3: SkyPad intermediate hop + renewActionLock + abort weight guard ---
     check(
         "v10.0.P2A.MovementSkyPadLockAndAbortGuard",
         "local isFinalLeg = (remDist <= maxNativeRange)" in tp_block
         and "pad.CFrame = CFrame.new((isFinalLeg and safeCf.Position or hopPos) - Vector3.new(0, 3.4, 0))" in tp_block
-        and tp_block.count('State.acquireActionLock("action_loop", 2.5)') >= 2
+        and tp_block.count("State.renewActionLock(2.5)") >= 2
+        and 'State.acquireActionLock("action_loop"' not in tp_block
         and "if unequippedTemp and (not isEmergencyAbort) and type(tempWeightHandler) == \"function\" then" in tp_block
         and "or State.isUltraInstinctDodging" in tp_block,
-        "intermediate SkyPad placement, 2.5s action_loop TTL renewal, and emergency abort weight guard verified",
+        "intermediate SkyPad placement, 2.5s renewActionLock, and emergency abort weight guard verified",
     )
 
     # --- Test 4: opts.forceGhostStep & default non-emergency tpToSkyPerch/tpToSafeZone ---
@@ -16391,7 +16393,7 @@ def test_v10_0_phase_2c_contracts() -> None:
         and "State.isUltraInstinctDodging ~= true" in hb_block
         and "State.isCounterAttacking ~= true" in hb_block
         and "State.isHopShieldActive ~= true" in hb_block
-        and "elseif State.isBtDamaging == true then\n            tickDelay = 0.08" in act_block
+        and re.search(r"elseif State\.isBtDamaging == true then\n\s+tickDelay = 0\.08", act_block) is not None
         and len(blitz_line) == 1
         and "rep_enabled = false" in blitz_line[0]
         and "cb_hunt_index_enabled = false" in blitz_line[0]
@@ -17552,6 +17554,140 @@ def test_v11_phase1_core_data_and_intel() -> None:
     )
 
 
+def test_v11_phase2_movement_and_init() -> None:
+    mov_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+
+    tp_block = mov_src.split("function Movement.tpTo(", 1)[1].split("function Movement.hoverAbove(", 1)[0]
+    glide_block = mov_src.split("local function runFlyGlide(", 1)[1].split("-- --- Noclip Management ---", 1)[0]
+    noclip_block = mov_src.split("-- --- Noclip Management ---", 1)[1].split("-- --- Sky Platform Management ---", 1)[0]
+    stepped_block = noclip_block.split("RunService.Stepped:Connect(", 1)[1]
+    pad_block = mov_src.split("-- --- Sky Platform Management ---", 1)[1].split("-- --- Dynamic World Bounds", 1)[0]
+    fling_block = mov_src.split("function Movement.recoverFromFling()", 1)[1].split("-- --- Spatial Checks ---", 1)[0]
+    safe_block = mov_src.split("function Movement.isInSafeZone()", 1)[1].split("function Movement.cleanup()", 1)[0]
+
+    check(
+        "v11.P2.MovementLockAndAntiFingerprint",
+        "State.renewActionLock(2.5)" in tp_block
+        and "State.renewActionLock(2.5)" in glide_block
+        and 'State.acquireActionLock("action_loop"' not in mov_src
+        and "GenesisGhostGlide" not in mov_src
+        and "GenesisSkyPad" not in mov_src
+        and 'SKY_PAD_NAME = "PlatformPart"' in mov_src
+        and 'bv.Name = "FlyVel"' in glide_block
+        and "Workspace.CurrentCamera or Workspace" in pad_block
+        and "SKY_PERCH_JITTER" in mov_src,
+        "movement.lua must use renewActionLock, benign pad/vel names, CurrentCamera parent, and SkyPerch jitter",
+    )
+
+    check(
+        "v11.P2.MovementTpGenGlideNonBlockingAndPadSafety",
+        "local tpGeneration = 0" in mov_src
+        and "tpGeneration = tpGeneration + 1" in tp_block
+        and "myGen ~= tpGeneration" in tp_block
+        and "myGen ~= tpGeneration" in glide_block
+        and "Workspace:Raycast(" in glide_block
+        and "climbTargetY = hrp.Position.Y + 18" in glide_block
+        and 'return true, "native_tp_async"' in tp_block
+        and "if useSky then" in tp_block
+        and "if not useSky then\n            Movement.hideSkyPad()" in tp_block
+        and "opts.exactGoal == true" in tp_block
+        and "opts.preserveFacing == true" in tp_block
+        and "Registry.getUnlockedSkills" in tp_block
+        and "if State.paused ~= true then" in tp_block,
+        "movement.lua missing tpGeneration cancellation, raycast climb, nonBlocking early return, safe hideSkyPad, exactGoal/facing, or pause guard",
+    )
+
+    check(
+        "v11.P2.MovementRespawnNoclipFlingAndSafeZone",
+        "function Movement.onCharacterAdded()" in mov_src
+        and "curChar ~= lastAirborneFlyChar" in mov_src
+        and "lastAirborneFlyActive = nil" in mov_src
+        and "noclipParts" in noclip_block
+        and "DescendantAdded" in noclip_block
+        and "DescendantRemoving" in noclip_block
+        and "GetDescendants()" not in stepped_block
+        and "math.max(380, flySpeed * 1.35)" in fling_block
+        and "pos.X < (bounds.minX - 250)" in fling_block
+        and "pos.Z > (bounds.maxZ + 250)" in fling_block
+        and "localPos.Y >= -(half.Y + 4)" in safe_block,
+        "movement.lua missing respawn fly reset, zero-GC noclip cache, X/Z fling bounds, or SafeZone Y check",
+    )
+
+    unload_block = init_src.split("local function unload()", 1)[1].split("_G.GenesisUnload = unload", 1)[0]
+    counter_block = init_src.split("DodgeService.setCounterHandler(", 1)[1].split("DodgeService.setCampHoldHandler(", 1)[0]
+    ctrl_block = init_src.split("-- --- Control Plane & Telemetry Loop", 1)[1].split("-- --- World Maintenance Loop", 1)[0]
+    maint_block = init_src.split("-- --- World Maintenance Loop", 1)[1].split("-- --- Precision Dumbbell Heartbeat Loop", 1)[0]
+    hb_block = init_src.split("-- --- Precision Dumbbell Heartbeat Loop", 1)[1].split("-- --- Action & World Loop", 1)[0]
+    act_block = init_src.split("-- --- Action & World Loop", 1)[1]
+
+    check(
+        "v11.P2.InitUnloadOrderingAndPcall",
+        "pcall(Registry.saveEmpiricalCadence, true)" in unload_block
+        and "pcall(State.destroy)" in unload_block
+        and unload_block.index("pcall(Registry.saveEmpiricalCadence, true)") < unload_block.index("pcall(TrainService.destroy)")
+        and unload_block.index("pcall(TrainService.destroy)") < unload_block.index("pcall(State.destroy)")
+        and unload_block.index("pcall(CombatService.destroy)") < unload_block.index("pcall(State.destroy)")
+        and unload_block.index("pcall(RepService.destroy)") < unload_block.index("pcall(State.destroy)")
+        and unload_block.index("pcall(UI.destroy)") < unload_block.index("pcall(State.destroy)"),
+        "init.lua unload() must save empirical cadence first, pcall each destroy, and call State.destroy last",
+    )
+
+    check(
+        "v11.P2.InitSplitLoopsAndPerfFastOutsidePause",
+        "Watcher.pollRemoteCommand(handleRemoteCommand)" in ctrl_block
+        and "State.sampleRollingStats(false)" in ctrl_block
+        and "KillLogService.step" in ctrl_block
+        and "State.stepDeepLeaderboardScan" in ctrl_block
+        and "QuestService.stepAuto" not in ctrl_block
+        and "GearService.stepAuto" not in ctrl_block
+        and 'profileCall("perf_fast", PerfService.stepFast)' in maint_block
+        and maint_block.index('profileCall("perf_fast", PerfService.stepFast)') < maint_block.index("if not State.paused then")
+        and "task.wait(0.25)" in hb_block
+        and "not State.isProxDodgeActive" in hb_block
+        and "not State.isRepAmbushing" in hb_block
+        and 'Watcher.recordRuntimeError("dumbbell_heartbeat"' in hb_block,
+        "init.lua must split Control Plane from World Maintenance, run PerfService.stepFast outside pause, and throttle Dumbbell idle loop",
+    )
+
+    check(
+        "v11.P2.InitActionPreemptionHeroStallCounterAndGuards",
+        "xpcall(function()" in act_block
+        and 'Watcher.recordRuntimeError, "action_loop"' in act_block
+        and act_block.index('profileCall("dodge", DodgeService.step)') < act_block.index("elseif State.isQuestTalking == true then")
+        and act_block.index("elseif State.isQuestTalking == true then") < act_block.index("elseif State.isRollingPack == true then")
+        and act_block.count("State.isCombatEngaged = false") >= 4
+        and act_block.count("State.isRepAmbushing = false") >= 4
+        and "heroStallState.lastRepKills" in act_block
+        and "heroStallState.lastRepKillAt" in act_block
+        and "(nowLoop - heroStallState.lastRepKillAt) >= 180.0" in act_block
+        and "joinRepKills" not in act_block
+        and "State.getObservedPlayerDamage(attackerPlr)" in counter_block
+        and "State.getPlayerPowerIntel(attackerPlr)" in counter_block
+        and "intel.isGlassCannon == true" in counter_block
+        and "aliveDefcon == 1" in counter_block
+        and "CombatService.hasAnySafeMobZone() == true" in act_block
+        and "State.isCombatEngaged == true\n            or State.isRepAmbushing == true\n            or State.isUltraInstinctDodging == true" in init_src,
+        "init.lua missing xpcall, DodgeService preemption above Quest/Pack, lastRepKillAt stall recovery, Glass-Cannon counter guard, or soft_heal/detour guards",
+    )
+
+    remote_patch_lines = [
+        ln for ln in init_src.splitlines()
+        if any(k in ln for k in ("train_fs = {", "train_bt = {", "train_pp = {", "quest_auto = {"))
+    ]
+    check(
+        "v11.P2.InitRemoteSetModePatchesClean",
+        len(remote_patch_lines) == 4
+        and all(
+            "rep_enabled = false" in ln
+            and "cb_hunt_index_enabled = false" in ln
+            and "event_xmas_auto_enabled = false" in ln
+            for ln in remote_patch_lines
+        ),
+        f"remote mode patches checked ({len(remote_patch_lines)} modes)",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v10.0.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -17714,6 +17850,7 @@ def main() -> int:
     test_v10_2_1_rep_freeze_hotfix()
     test_v10_2_phase_9a_telemetry_and_guard()
     test_v11_phase1_core_data_and_intel()
+    test_v11_phase2_movement_and_init()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
