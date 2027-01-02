@@ -775,15 +775,40 @@ def build_spts_board_payload(
         f"PowerSense: `{s.get('power_sense', 'Off')}` | Deaths: `{s.get('deaths', 0)}`",
         f"TimeCoins: `{s.get('time_coins', '0')}` (x2: `{x2_badge}`)",
     ]
+    rep_tier = int(s.get("rep_tier", 0) or 0)
+    rep_bonus_pct = int(s.get("rep_bonus_pct", 0) or 0)
+    rep_title = str(s.get("rep_title") or "").strip()
+    rep_next_title = str(s.get("rep_next_title") or "").strip()
+    rep_needed = max(0, int(s.get("rep_needed", 0) or 0))
+    if rep_tier > 0 or rep_title:
+        rep_label = rep_title or f"Tier {rep_tier}"
+        rep_details: list[str] = []
+        if rep_tier > 0:
+            rep_details.append(f"T{rep_tier}/22")
+        if rep_bonus_pct > 0:
+            rep_details.append(f"+{rep_bonus_pct}%")
+        meta_head = ", ".join(rep_details)
+        if rep_next_title and rep_needed > 0:
+            rep_next = f" | Next: {rep_next_title} -{rep_needed}"
+        elif rep_next_title:
+            rep_next = f" | Next: {rep_next_title}"
+        else:
+            rep_next = ""
+        if meta_head or rep_next:
+            badges_lines.append(f"Rep: `{rep_label} ({meta_head}{rep_next})`")
+        else:
+            badges_lines.append(f"Rep: `{rep_label}`")
     ho_state = str(hero_opp.get("state") or "").strip().upper()
     if ho_state:
         if ho_state == "STANDBY_RANK":
             wait_rank = str(hero_opp.get("waiting_rank") or "").strip() or "Rank"
             hero_badge = f"STANDBY (Wait {wait_rank})"
         elif ho_state == "MAX_TIER":
-            hero_badge = f"LEGEND (+{int(hero_opp.get('bonus_pct', 0) or 0)}%)"
+            ho_tier = int(hero_opp.get("tier", 0) or 0)
+            max_label = rep_title.upper() if rep_title else (f"TIER {ho_tier}" if ho_tier > 0 else "MAX TIER")
+            hero_badge = f"{max_label} (+{int(hero_opp.get('bonus_pct', 0) or 0)}%)"
         elif ho_state == "ARMED":
-            hero_badge = f"ARMED (T{int(hero_opp.get('tier', 0) or 0)}/{int(hero_opp.get('target_tier', 5) or 5)})"
+            hero_badge = f"ARMED (T{int(hero_opp.get('tier', 0) or 0)}/{int(hero_opp.get('target_tier', 10) or 10)})"
         elif ho_state == "ACTIVE":
             hero_badge = "ACTIVE"
         else:

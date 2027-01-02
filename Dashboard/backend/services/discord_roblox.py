@@ -692,6 +692,9 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "innocent_killed": 0,
             "rep_tier": 0,
             "rep_bonus_pct": 0,
+            "rep_title": "",
+            "rep_next_title": "",
+            "rep_needed": 0,
             "last_death_report": {},
             "milestones": {},
             "updated_at": "",
@@ -766,6 +769,9 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "innocent_killed": 0,
             "rep_tier": 0,
             "rep_bonus_pct": 0,
+            "rep_title": "",
+            "rep_next_title": "",
+            "rep_needed": 0,
             "last_death_report": {},
             "milestones": {},
             "updated_at": "",
@@ -1161,8 +1167,11 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
     adaptive_fps_mode = str(perf_stats_raw.get("adaptiveFpsMode") or "").strip()[:16]
 
     rep_bonus = _as_dict(v138.get("repBonus"))
-    rep_tier = _safe_int(rep_bonus.get("tier"), 0)
-    rep_bonus_pct = _safe_int(rep_bonus.get("bonusPct"), 0)
+    rep_tier = _safe_int(rep_bonus.get("tier"), 0) or _safe_int(hero_opp.get("tier"), 0)
+    rep_bonus_pct = _safe_int(rep_bonus.get("bonusPct"), 0) or _safe_int(hero_opp.get("bonus_pct"), 0)
+    rep_title = str(rep_bonus.get("title") or stats.get("Status") or "").strip()[:32]
+    rep_next_title = str(rep_bonus.get("nextTitle") or "").strip()[:32]
+    rep_needed = max(0, _safe_int(rep_bonus.get("repNeeded"), 0))
     last_death_report = _as_dict(diag.get("lastDeathReport"))
     token_roi = _as_dict(diag.get("tokenRoi"))
     milestones = _extract_milestones(
@@ -1250,6 +1259,9 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         ),
         "rep_tier": rep_tier,
         "rep_bonus_pct": rep_bonus_pct,
+        "rep_title": rep_title,
+        "rep_next_title": rep_next_title,
+        "rep_needed": rep_needed,
         "last_death_report": last_death_report,
         "milestones": milestones,
         "updated_at": str(diag.get("timestamp") or "")[:32],

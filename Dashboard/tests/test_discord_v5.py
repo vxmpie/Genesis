@@ -1197,7 +1197,15 @@ class TestDiscordV53Phase3(unittest.IsolatedAsyncioTestCase):
                 "theoreticalRatePerSec": 1000.0,
                 "ratioPct": 85.4,
             },
-            "v138Live": {"repBonus": {"tier": 2, "bonusPct": 20}},
+            "v138Live": {
+                "repBonus": {
+                    "tier": 4,
+                    "bonusPct": 20,
+                    "title": "Punisher",
+                    "nextTitle": "Lightbringer",
+                    "repNeeded": 88,
+                }
+            },
             "lastDeathReport": {"doing": "Train BT", "currentZone": "Acid Bath"},
         }
         with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
@@ -1209,14 +1217,18 @@ class TestDiscordV53Phase3(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sp["next_rank"]["alive_rem_min"], 80)
         self.assertEqual(sp["hero_opp"]["state"], "STANDBY_RANK")
         self.assertEqual(sp["efficiency"]["ratio_pct"], 85.4)
-        self.assertEqual(sp["rep_tier"], 2)
+        self.assertEqual(sp["rep_tier"], 4)
         self.assertEqual(sp["rep_bonus_pct"], 20)
+        self.assertEqual(sp["rep_title"], "Punisher")
+        self.assertEqual(sp["rep_next_title"], "Lightbringer")
+        self.assertEqual(sp["rep_needed"], 88)
         self.assertEqual(sp["last_death_report"]["currentZone"], "Acid Bath")
 
         board_standby = discord_templates.build_spts_board_payload(sp, "dual")
         dumped_standby = json.dumps(board_standby)
         self.assertIn("EFF 85.4%", dumped_standby)
         self.assertIn("Next Rank: `Overlord` (60.0% | Alive `1h 20m` left)", dumped_standby)
+        self.assertIn("Rep: `Punisher (T4/22, +20% | Next: Lightbringer -88)`", dumped_standby)
         self.assertIn("Hero Opp: `STANDBY (Wait Overlord)`", dumped_standby)
 
         sp_armed = copy.deepcopy(sp)
@@ -1224,8 +1236,12 @@ class TestDiscordV53Phase3(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Hero Opp: `ARMED (T3/5)`", json.dumps(discord_templates.build_spts_board_payload(sp_armed, "dual")))
 
         sp_max = copy.deepcopy(sp)
-        sp_max["hero_opp"] = {"state": "MAX_TIER", "tier": 5, "target_tier": 5, "bonus_pct": 50}
-        self.assertIn("Hero Opp: `LEGEND (+50%)`", json.dumps(discord_templates.build_spts_board_payload(sp_max, "dual")))
+        sp_max["rep_title"] = "Savior of Worlds"
+        sp_max["hero_opp"] = {"state": "MAX_TIER", "tier": 22, "target_tier": 22, "bonus_pct": 50}
+        self.assertIn(
+            "Hero Opp: `SAVIOR OF WORLDS (+50%)`",
+            json.dumps(discord_templates.build_spts_board_payload(sp_max, "dual")),
+        )
 
         with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(None, None)):
             offline = discord_roblox.get_live_spts_snapshot()
@@ -1233,6 +1249,9 @@ class TestDiscordV53Phase3(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(offline["hero_opp"], {})
         self.assertEqual(offline["efficiency"], {})
         self.assertEqual(offline["rep_tier"], 0)
+        self.assertEqual(offline["rep_title"], "")
+        self.assertEqual(offline["rep_next_title"], "")
+        self.assertEqual(offline["rep_needed"], 0)
         self.assertEqual(offline["last_death_report"], {})
 
     def test_evaluate_spts_milestone_alerts_all_three_and_guards(self) -> None:
@@ -1296,12 +1315,22 @@ class TestDiscordV53Phase3(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(alerts_safe, [])
 
         snap_rep = dict(snap_zone_cool, rep_tier=3, rep_bonus_pct=30)
-        alerts5, _ = discord_bot.evaluate_spts_milestone_alerts(st4, snap_rep, now_ts=1300.0)
+        alerts5, st5 = discord_bot.evaluate_spts_milestone_alerts(st4, snap_rep, now_ts=1300.0)
         self.assertEqual(len(alerts5), 1)
         self.assertEqual(alerts5[0]["kind"], "hero_rep_tier")
         self.assertEqual(alerts5[0]["severity"], "info")
-        self.assertIn("Hero", alerts5[0]["description"])
+        self.assertIn("Superhero", alerts5[0]["description"])
         self.assertIn("+30% Tokens/min", alerts5[0]["description"])
+
+        snap_rep_t4 = dict(snap_zone_cool, rep_tier=4, rep_bonus_pct=20)
+        alerts6, st6 = discord_bot.evaluate_spts_milestone_alerts(st5, snap_rep_t4, now_ts=1350.0)
+        self.assertEqual(len(alerts6), 1)
+        self.assertIn("Punisher", alerts6[0]["description"])
+
+        snap_rep_t22 = dict(snap_zone_cool, rep_tier=22, rep_bonus_pct=110)
+        alerts7, _ = discord_bot.evaluate_spts_milestone_alerts(st6, snap_rep_t22, now_ts=1400.0)
+        self.assertEqual(len(alerts7), 1)
+        self.assertIn("Savior of Worlds", alerts7[0]["description"])
 
     def test_discord_roblox_no_duplicate_defs_and_adb_helpers(self) -> None:
         import ast

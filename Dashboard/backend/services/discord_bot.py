@@ -3640,7 +3640,30 @@ async def _execute_command_action(
 
 
 # --- SPTS Live Milestone & Opportunity Push Alerts ---
-_REP_TIER_NAMES: tuple[str, ...] = ("Protector", "Guardian", "Hero", "Superhero", "Legend")
+_REP_TIER_NAMES: tuple[str, ...] = (
+    "Protector",
+    "Guardian",
+    "Superhero",
+    "Punisher",
+    "Lightbringer",
+    "Saint",
+    "Paragon",
+    "Lionheart",
+    "Chosen One",
+    "Liberator",
+    "One With Glory",
+    "Wonderbringer",
+    "Benefactor",
+    "Executioner",
+    "Morningstar",
+    "Flames of Fire",
+    "Blinding Lights",
+    "Peace Dominion",
+    "Constellations",
+    "Supreme Unknown",
+    "Eternal Life",
+    "Savior of Worlds",
+)
 _IGNORED_ZONE_TOKENS: tuple[str, ...] = ("None", "Idle", "Sky Perch", "SafeZone", "Regen", "Open Air")
 _ZONE_ALERT_COOLDOWN_SEC = 120.0
 _DEATH_REPORT_MAX_AGE_SEC = 900.0
@@ -3817,10 +3840,15 @@ def evaluate_spts_milestone_alerts(
 
     prev_rep_tier = int(prev.get("rep_tier", 0) or 0)
     if cur_rep_tier > prev_rep_tier:
+        live_title = str(snap.get("rep_title") or "").strip()
         tier_name = (
-            _REP_TIER_NAMES[cur_rep_tier - 1]
-            if 1 <= cur_rep_tier <= len(_REP_TIER_NAMES)
-            else f"Tier {cur_rep_tier}"
+            live_title
+            if live_title
+            else (
+                _REP_TIER_NAMES[cur_rep_tier - 1]
+                if 1 <= cur_rep_tier <= len(_REP_TIER_NAMES)
+                else f"Tier {cur_rep_tier}"
+            )
         )
         bonus_txt = f" (`+{cur_rep_bonus}% Tokens/min`)" if cur_rep_bonus > 0 else ""
         emitted.append(
