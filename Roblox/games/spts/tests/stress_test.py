@@ -17424,6 +17424,42 @@ def test_v10_2_phase_9a_telemetry_and_guard() -> None:
     )
 
 
+def test_v10_2_1_rep_freeze_hotfix() -> None:
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+
+    check(
+        "v10.2.1.RepZeroFireTimeout",
+        "assassinState.strikeSentAt == 0 and engagedStartAt > 0 and (now - engagedStartAt) >= 3.0" in rep_src
+        and "blacklistUntil[activeTarget.UserId] = now + 45" in rep_src
+        and 'Watcher.recordAction("REP_ABORT"' in rep_src,
+        "rep_service.lua missing 3s zero-fire engagement abort timeout",
+    )
+    check(
+        "v10.2.1.RepHardEngagementCap",
+        "engagedStartAt > 0 and (now - engagedStartAt) >= 8.0" in rep_src
+        and 'RepService.recordTankPlayer(activeTarget, "engagement_timeout")' in rep_src
+        and "blacklistUntil[activeTarget.UserId] = now + 60" in rep_src
+        and 'assassinState.performGhostEscape(escapeFrom, "engagement_timeout")' in rep_src,
+        "rep_service.lua missing 8s hard engagement cap",
+    )
+    pos_block = rep_src.split("local function positionForPvP(targetHrp)", 1)[1].split("local function getPvPAimPos(", 1)[0]
+    check(
+        "v10.2.1.RepPositionThrottleAndUnreachableClosing",
+        "assassinState.lastRepositionAt" in pos_block
+        and "curDist >= 30 and curDist <= 105" in pos_block
+        and "0.45" in pos_block
+        and "curDist > 550 and engagedStartAt > 0 and (now - engagedStartAt) >= 1.2" in pos_block
+        and "assassinState.lastRepositionAt = now" in pos_block,
+        "positionForPvP missing lastRepositionAt throttle or >550 stud non-ghost-step fallback",
+    )
+    atk_block = rep_src.split("local function attackPlayer(", 1)[1].split("local maxSkills = 6", 1)[0]
+    check(
+        "v10.2.1.RepPpFastNoZeroReturnTrap",
+        "if skillsFired > 0 then\n                return skillsFired\n            end" in atk_block,
+        "PP_FAST block in attackPlayer must only return when skillsFired > 0",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v10.0.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -17583,6 +17619,7 @@ def main() -> int:
     test_v10_0_phase_5c_final_lock()
     test_v10_1_apex_hero_engine()
     test_v10_2_master_hardening()
+    test_v10_2_1_rep_freeze_hotfix()
     test_v10_2_phase_9a_telemetry_and_guard()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
