@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v10.0.0",
-    commit = "aa81ab6",
-    builtAt = "2027-01-02 12:51",
+    commit = "3d91d81",
+    builtAt = "2027-01-02 16:45",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "3d91d81", date = "2027-01-02", message = "feat(spts): v10.2 Phase 8C quick pause pill, 0ms hop-hold, Hero Rep command card & release" },
+        { hash = "5e6750e", date = "2027-01-02", message = "feat(spts): v10.2 Phase 8B predator shield, natural sniper PvP, anti-277 hop & periodic quest yield" },
+        { hash = "60b70db", date = "2027-01-02", message = "fix(dashboard): use license content-hash for Delta key timer and fast-path Error 277 recovery" },
+        { hash = "f36cdb9", date = "2027-01-02", message = "build(spts): rebuild main.lua at aa81ab6" },
         { hash = "aa81ab6", date = "2027-01-02", message = "fix(spts): align lazy boot logo button to Obsidian native top-left (6, 6) placement" },
         { hash = "c5b1740", date = "2027-01-02", message = "fix(dashboard): update Discord SPTS Hero reputation titles to all 22 tiers" },
         { hash = "371ceca", date = "2027-01-02", message = "build(spts): rebuild main.lua bundle at 2152626" },
         { hash = "2152626", date = "2027-01-02", message = "feat(spts): v10.1 Phase 7B Apex Hero UI, audit guards, Obsidian lazy-logo parity & release" },
-        { hash = "f34091b", date = "2027-01-02", message = "feat(spts): v10.1 Phase 7A Apex Hero Engine core (idle dumbbell, two-speed hop, pool cache & auto-pivot)" },
-        { hash = "e050b97", date = "2027-01-02", message = "build(spts): rebuild main.lua bundle at a555d9c" },
-        { hash = "a555d9c", date = "2027-01-02", message = "refactor(spts): restore Obsidian UI with v10.0 lazy boot and zero-waste refresh" },
-        { hash = "f8491af", date = "2027-01-02", message = "build(spts): rebuild main.lua bundle at b338217" },
     },
 }
 end
@@ -13254,6 +13254,31 @@ local function queueScriptOnTeleport()
     end)
 end
 
+local function isHardDisconnectMessage(msg)
+    local low = string.lower(tostring(msg or ""))
+    if #low == 0 then
+        return false
+    end
+    local tokens = {
+        "277",
+        "279",
+        "278",
+        "267",
+        "529",
+        "773",
+        "lost connection",
+        "internet connection",
+        "failed to connect",
+        "id_connection_lost",
+    }
+    for _, tok in ipairs(tokens) do
+        if string.find(low, tok, 1, true) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
 local function isIntentionalTeleportWindow()
     return (os.clock() - (tonumber(_G.GenesisIntentionalTeleportAt) or 0)) < 25
 end
@@ -13299,7 +13324,8 @@ local function executeRejoin(reason)
     end)
 
     task.spawn(function()
-        task.wait(2)
+        local isHardDisc = isHardDisconnectMessage(cleanReason)
+        task.wait(isHardDisc and 0.6 or 2)
         local placeId = game.PlaceId
         local jobId = game.JobId
 
@@ -13308,7 +13334,7 @@ local function executeRejoin(reason)
             warn("[GENESIS AUTO-RECONNECT] Teleport attempt " .. attempt .. "/6...")
             _G.GenesisIntentionalTeleportAt = os.clock()
             local success = pcall(function()
-                if jobId and #jobId > 0 and #Players:GetPlayers() > 1 then
+                if (not isHardDisc) and jobId and #jobId > 0 and #Players:GetPlayers() > 1 then
                     TeleportService:TeleportToPlaceInstance(placeId, jobId, LocalPlayer)
                 else
                     TeleportService:Teleport(placeId, LocalPlayer)
@@ -13383,13 +13409,17 @@ function Reconnect.Start()
     pcall(function()
         local conn = GuiService.ErrorMessageChanged:Connect(function(errorMessage)
             if errorMessage and #errorMessage > 0 then
-                if string.find(tostring(errorMessage), "DisconnectClientInitiated", 1, true) or isIntentionalTeleportWindow() then
-                    return
+                local errStr = tostring(errorMessage)
+                local hardDisc = isHardDisconnectMessage(errStr)
+                if not hardDisc then
+                    if string.find(errStr, "DisconnectClientInitiated", 1, true) or isIntentionalTeleportWindow() then
+                        return
+                    end
                 end
                 pcall(function()
                     GuiService:ClearError()
                 end)
-                executeRejoin("GuiService Error: " .. tostring(errorMessage))
+                executeRejoin("GuiService Error: " .. errStr)
             end
         end)
         table.insert(runtimeState.connections, conn)
@@ -13403,14 +13433,11 @@ function Reconnect.Start()
                 if promptOverlay and runtimeState.active and runtimeState.sessionToken == myToken then
                     local conn = promptOverlay.ChildAdded:Connect(function(child)
                         if child and child.Name == "ErrorPrompt" then
-                            if isIntentionalTeleportWindow() then
-                                return
-                            end
                             task.wait(0.25)
-                            if isIntentionalTeleportWindow() then
+                            local detail = extractErrorPromptReason(child)
+                            if (not isHardDisconnectMessage(detail)) and isIntentionalTeleportWindow() then
                                 return
                             end
-                            local detail = extractErrorPromptReason(child)
                             executeRejoin("Roblox ErrorPrompt: " .. detail)
                         end
                     end)
@@ -13628,7 +13655,7 @@ local DEFAULTS = {
     rep_prioritize_revenge = true,
     rep_safe_only = true,
     rep_fs_safety_mult = 1.5,
-    rep_position_mode = "Stick Behind",
+    rep_position_mode = "Natural Sniper",
     rep_train_when_empty = true,
     rep_hop_when_empty = false,
     rep_hop_cooldown = 45,
@@ -13637,6 +13664,9 @@ local DEFAULTS = {
     rep_safezone_ambush_sec = 10,
     rep_auto_pivot_on_target = true,
     rep_oneshot_only = false,
+    rep_yield_to_periodic_quests = true,
+    rep_predator_shield = true,
+    rep_safezone_staging = true,
     rep_hero_opportunist = false,
     rep_hero_target_tier = 10,
     rep_hero_opp_wait_alive_rank = true,
@@ -13647,7 +13677,7 @@ local DEFAULTS = {
     rep_abort_hp_pct = 55,
     rep_ghost_escape = true,
     rep_apex_bystander_veto = true,
-    rep_bystander_radius = 300,
+    rep_bystander_radius = 500,
 
     -- --- Quests & Upgrades ---
     q_auto_main = true,
@@ -13725,7 +13755,7 @@ local DEFAULTS = {
     _v811_instant_tp_restored = true,
     _v861_clean_travel_migrated = true,
     _v862_restore_xp_popups_migrated = true,
-    config_schema_version = 1002,
+    config_schema_version = 1003,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -14027,6 +14057,24 @@ function Config.load()
             values.rep_oneshot_only = false
         end
         values.config_schema_version = 1002
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if loadedSchemaVer < 1003 then
+        if decoded.rep_yield_to_periodic_quests == nil then
+            values.rep_yield_to_periodic_quests = true
+        end
+        if decoded.rep_predator_shield == nil then
+            values.rep_predator_shield = true
+        end
+        if decoded.rep_safezone_staging == nil then
+            values.rep_safezone_staging = true
+        end
+        values.rep_bystander_radius = math.max(500, tonumber(values.rep_bystander_radius) or 0)
+        if decoded.rep_position_mode == nil or decoded.rep_position_mode == "Stick Behind" then
+            values.rep_position_mode = "Natural Sniper"
+        end
+        values.config_schema_version = 1003
         dirty = true
         lastChangeAt = os.clock()
     end
@@ -14551,6 +14599,27 @@ task.spawn(function()
                                 if State.isCombatEngaged ~= true then
                                     profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
                                 end
+                            elseif State.isRepQuestDetour == true then
+                                local qHas, qKind, qLabel = QuestService.hasActionablePeriodicQuest()
+                                if qHas ~= true then
+                                    State.isRepQuestDetour = false
+                                    State.isDumbbellMobSync = false
+                                    CombatService.cleanupIfIdle()
+                                    TrainService.cleanupIfIdle()
+                                else
+                                    if qKind == "Mob" then
+                                        State.isDumbbellMobSync = true
+                                        local okCb, handledCb = profileCall("combat", CombatService.step)
+                                        if (not okCb) or (handledCb ~= true) then
+                                            State.setDoing("Quest Detour (Mob): " .. tostring(qLabel or ""), "Quest")
+                                        end
+                                    elseif qKind == "Stat" then
+                                        State.isDumbbellMobSync = false
+                                        CombatService.cleanupIfIdle()
+                                        profileCall("train", TrainService.step)
+                                    end
+                                    profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                                end
                             else
                                 local handledXmas = false
                                 if Config.get("event_xmas_auto_enabled") == true then
@@ -14613,6 +14682,8 @@ task.spawn(function()
                 and Config.get("rep_enabled") == true
                 and Config.get("rep_hop_when_empty") == true
                 and State.isCombatEngaged ~= true
+                and State.isRepQuestDetour ~= true
+                and (not (type(State.isUiHopHoldActive) == "function" and State.isUiHopHoldActive() == true))
                 and (not (type(State.isDeltaKeyLocked) == "function" and State.isDeltaKeyLocked() == true))
                 and (nowLoop - heroStallState.joinAt) >= 180.0
                 and (tonumber(State.repKills) or 0) == heroStallState.joinRepKills
@@ -18788,7 +18859,7 @@ function AutoBest.computeBestPatch(profileName)
         patch.rep_prioritize_revenge = true
         patch.rep_safe_only = true
         patch.rep_fs_safety_mult = 1.5
-        patch.rep_position_mode = "Stick Behind"
+        patch.rep_position_mode = "Natural Sniper"
         patch.rep_train_when_empty = false
         patch.rep_hop_when_empty = true
         patch.rep_hop_cooldown = 12
@@ -18798,13 +18869,16 @@ function AutoBest.computeBestPatch(profileName)
         patch.rep_safezone_ambush_sec = 10
         patch.rep_auto_pivot_on_target = true
         patch.rep_oneshot_only = false
+        patch.rep_yield_to_periodic_quests = true
+        patch.rep_predator_shield = true
+        patch.rep_safezone_staging = true
         patch.tr_concurrent_ms_jf = true
         patch.tr_concurrent_ms_jf_allow_stationary = true
         patch.tr_ms_jf_smart_pacing = false
         patch.rep_oneshot_mult = 5.0
         patch.rep_ghost_escape = true
         patch.rep_apex_bystander_veto = true
-        patch.rep_bystander_radius = 300
+        patch.rep_bystander_radius = 500
         patch.rep_abort_hp_pct = 55
         patch.surv_prox_train_enabled = false
         patch.surv_prox_farm_enabled = false
@@ -22499,9 +22573,10 @@ function CombatService.hasActiveWork()
         end
     end
     local trMode = Config.get("tr_mode")
-    if Config.get("tr_enabled") == true
-        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
-        and Config.get("cb_quest_override") == true
+    if State.isRepQuestDetour == true
+        or (Config.get("tr_enabled") == true
+            and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
+            and Config.get("cb_quest_override") == true)
     then
         local qZoneId = CombatService.getQuestMobZoneId()
         if qZoneId then
@@ -22584,15 +22659,18 @@ function CombatService.selectTargetZone(readOnly)
     end
 
     local trMode = Config.get("tr_mode")
-    if Config.get("tr_enabled") == true
-        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
-        and Config.get("cb_quest_override") == true
+    if State.isRepQuestDetour == true
+        or (Config.get("tr_enabled") == true
+            and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
+            and Config.get("cb_quest_override") == true)
     then
         local qZoneId, isPeriodicMob = CombatService.getQuestMobZoneId()
         if qZoneId then
             local qz = CombatModes.findZoneById(zones, qZoneId)
             if qz and CombatService.isZoneSafe(qz) then
-                if not (isPeriodicMob == true and Config.get("cb_zone_mode") == "Shard Blitz (All Safe)") then
+                if State.isRepQuestDetour == true
+                    or not (isPeriodicMob == true and Config.get("cb_zone_mode") == "Shard Blitz (All Safe)")
+                then
                     return qz, "quest"
                 end
             end
@@ -29376,7 +29454,7 @@ local function getEquippedFunctionalAura(data, cfgItems)
 end
 
 local function resolveSmartLoadoutContext()
-    if Config.get("rep_enabled") == true
+    if (Config.get("rep_enabled") == true and State.isRepQuestDetour ~= true)
         or State.isCounterAttacking == true
         or tostring(State.activeMode or "") == "Rep"
         or tostring(State.activeMode or "") == "Counter"
@@ -30204,7 +30282,7 @@ pollState.rebuildNemesisIndex = function()
                 local count = tonumber(row.K) or 0
                 local aliveLostMin = tonumber(row.AT) or 0
                 local isAfk = (row.TR == true)
-                if count > 0 and (count >= 2 or aliveLostMin >= 300 or isAfk == true) then
+                if count >= 1 then
                     local uid = tonumber(row.UserId or row.UID or row.Id or row.U)
                     local rawName = tostring(row.N or row.Name or row.PlayerName or row.Killer or "")
                     local entry = {
@@ -34457,6 +34535,36 @@ function QuestService.getWeeklyQuestTargets()
     return out
 end
 
+function QuestService.hasActionablePeriodicQuest()
+    local allowMob = Config.get("q_auto_periodic_mob") ~= false
+    local buckets = {
+        { enabled = Config.get("q_auto_daily") ~= false, list = QuestService.getDailyQuestTargets() },
+        { enabled = Config.get("q_auto_weekly") ~= false, list = QuestService.getWeeklyQuestTargets() },
+    }
+    for _, bucket in ipairs(buckets) do
+        if bucket.enabled and type(bucket.list) == "table" then
+            for _, row in ipairs(bucket.list) do
+                if type(row) == "table" and row.eligible == true and row.met ~= true and row.kind ~= "alive" then
+                    local keyLow = string.lower(tostring(row.questKey or row.name or ""))
+                    local isIgnored = string.find(keyLow, "alive", 1, true) ~= nil
+                        or string.find(keyLow, "playtime", 1, true) ~= nil
+                        or string.find(keyLow, "pvp", 1, true) ~= nil
+                        or string.find(keyLow, "killplayer", 1, true) ~= nil
+                        or string.find(keyLow, "reputation", 1, true) ~= nil
+                    if not isIgnored then
+                        if (row.kind == "extra" or row.isPeriodicMob == true) and allowMob then
+                            return true, "Mob", tostring(row.name or row.questKey or "Periodic Mob"), nil
+                        elseif row.kind == "stat" and type(row.statCode) == "string" and #row.statCode > 0 then
+                            return true, "Stat", tostring(row.name or row.questKey or row.statCode), row.statCode
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return false, nil, "", nil
+end
+
 function QuestService.getPeriodicFilterSummary()
     local daily, dailyMeta = collectPeriodicTargets("Daily", "DailyQuest")
     local weekly, weeklyMeta = collectPeriodicTargets("Weekly", "WeeklyQuest")
@@ -37070,6 +37178,7 @@ local Players = game:GetService("Players")
 local Config = require("config")
 local KillLogService = require("services/killlog_service")
 local Movement = require("movement")
+local QuestService = require("services/quest_service")
 local Registry = require("registry")
 local RepIntel = require("services/rep_intel")
 local State = require("state")
@@ -37156,6 +37265,10 @@ local assassinState = {
     lastAmbushCount = 0,
     idleDumbbellActive = false,
     hopState = "IDLE",
+    approachReadyAt = 0,
+    sniperOffset = nil,
+    sniperOffsetTarget = nil,
+    playerAddedConn = nil,
     stats = {
         oneShotKills = 0,
         burstKills = 0,
@@ -37262,6 +37375,51 @@ local function endKillingIntent()
     end
 end
 
+assassinState.countServerVillains = function()
+    local skipFriends = Config.get("rep_skip_friends") ~= false
+    local skipAllies = Config.get("rep_skip_allies") ~= false
+    local total = 0
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local skipP = (skipFriends and State.isFriendCached(plr, false))
+                or (skipAllies and KillLogService.isAllySquadMember(plr))
+            if (not skipP) and State.getPlayerReputation(plr) < 0 then
+                total = total + 1
+            end
+        end
+    end
+    return total
+end
+
+assassinState.ensurePlayerAddedWatcher = function()
+    if assassinState.playerAddedConn ~= nil then
+        return
+    end
+    local ok, conn = pcall(function()
+        return Players.PlayerAdded:Connect(function(plr)
+            if not plr or plr == LocalPlayer then
+                return
+            end
+            if emptySinceAt > 0 and Config.get("rep_enabled") == true then
+                if State.getPlayerReputation(plr) < 0 then
+                    emptySinceAt = emptySinceAt + 2.0
+                else
+                    task.delay(0.4, function()
+                        if plr and plr.Parent == Players and emptySinceAt > 0 and Config.get("rep_enabled") == true then
+                            if State.getPlayerReputation(plr) < 0 then
+                                emptySinceAt = emptySinceAt + 2.0
+                            end
+                        end
+                    end)
+                end
+            end
+        end)
+    end)
+    if ok and conn then
+        assassinState.playerAddedConn = conn
+    end
+end
+
 assassinState.performGhostEscape = function(fromPos, reason)
     endSoulAttack()
     endKillingIntent()
@@ -37273,6 +37431,29 @@ assassinState.performGhostEscape = function(fromPos, reason)
             pcall(TrainService.requestImmediateRecloak)
         end
         return false
+    end
+    local useSafeZoneEscape = (Config.get("rep_safezone_staging") ~= false)
+        and (type(TrainService.hasDeadlyApexInServer) == "function")
+        and (TrainService.hasDeadlyApexInServer() == true)
+    if useSafeZoneEscape then
+        Movement.tpToSafeZone({ emergency = true })
+        State.isRepSafeZoneStaging = true
+        if type(TrainService.requestImmediateRecloak) == "function" then
+            pcall(TrainService.requestImmediateRecloak)
+        end
+        if Config.get("surv_auto_invis") == true and not State.isLocalInvisible() then
+            local unlocked = Registry.getUnlockedSkills()
+            if type(unlocked) == "table"
+                and unlocked.Invisible == true
+                and (os.clock() - (assassinState.lastQuickRecloakAt or 0)) >= 1.0
+            then
+                assassinState.lastQuickRecloakAt = os.clock()
+                State.fireRemote({ "Skill_Invisible" }, { priority = true })
+            end
+        end
+        assassinState.stats.ghostEscapes = (tonumber(assassinState.stats.ghostEscapes) or 0) + 1
+        Watcher.recordAction("REP_GHOST", "SafeZone Escape (" .. tostring(reason or "done") .. ")")
+        return true
     end
     local origin = nil
     if typeof(fromPos) == "Vector3" then
@@ -37287,7 +37468,7 @@ assassinState.performGhostEscape = function(fromPos, reason)
     for _ = 1, 4 do
         local angle = math.random() * math.pi * 2
         local dist = math.random(650, 1150)
-        local dy = math.random(220, 380)
+        local dy = math.random(260, 420)
         local candPos = Vector3.new(
             origin.X + math.cos(angle) * dist,
             math.max(origin.Y + dy, 450),
@@ -37574,6 +37755,9 @@ local function clearEngagement()
     assassinState.strikeStartMaxHp = 100
     assassinState.pendingEscape = false
     assassinState.escapeReason = nil
+    assassinState.approachReadyAt = 0
+    assassinState.sniperOffset = nil
+    assassinState.sniperOffsetTarget = nil
     State.setCombatTarget("None")
 end
 
@@ -37837,7 +38021,56 @@ end
 
 -- --- PvP Positioning & Attack ---
 local function positionForPvP(targetHrp)
-    local mode = tostring(Config.get("rep_position_mode") or "Stick Behind")
+    local mode = tostring(Config.get("rep_position_mode") or "Natural Sniper")
+    if mode == "Natural Sniper" then
+        local targetKey = activeTarget or targetHrp
+        if assassinState.sniperOffset == nil or assassinState.sniperOffsetTarget ~= targetKey then
+            local safePart = Registry.getSafeZonePart()
+            local skipFriends = Config.get("rep_skip_friends") ~= false
+            local skipAllies = Config.get("rep_skip_allies") ~= false
+            local bestOffset = nil
+            local bestClearScore = -1
+            for _ = 1, 4 do
+                local angle = math.random() * math.pi * 2
+                local dist = math.random(45, 82)
+                local dy = math.random(22, 46)
+                local off = Vector3.new(math.cos(angle) * dist, dy, math.sin(angle) * dist)
+                local candPos = targetHrp.Position + off
+                local inSafe = safePart ~= nil and Movement.isInsideBox(candPos, safePart, 4.0)
+                if not inSafe then
+                    local minWitnessDist = 9999
+                    for _, other in ipairs(Players:GetPlayers()) do
+                        if other ~= LocalPlayer and other ~= activeTarget then
+                            local skipO = (skipFriends and State.isFriendCached(other, false))
+                                or (skipAllies and KillLogService.isAllySquadMember(other))
+                            if not skipO then
+                                local oHrp = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+                                if oHrp then
+                                    local d = (oHrp.Position - candPos).Magnitude
+                                    if d < minWitnessDist then
+                                        minWitnessDist = d
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    if minWitnessDist > bestClearScore then
+                        bestClearScore = minWitnessDist
+                        bestOffset = off
+                    end
+                end
+            end
+            assassinState.sniperOffset = bestOffset or Vector3.new(58, 32, 0)
+            assassinState.sniperOffsetTarget = targetKey
+        end
+        local perchPos = targetHrp.Position + assassinState.sniperOffset
+        local clampedCf = (type(Movement.clampToWorldBounds) == "function")
+            and Movement.clampToWorldBounds(CFrame.new(perchPos))
+            or CFrame.new(perchPos)
+        Movement.setNoclip(false)
+        Movement.tpTo(CFrame.new(clampedCf.Position, targetHrp.Position), { skyPlatform = true, forceGhostStep = true })
+        return
+    end
     if mode == "Hover Above" then
         local height = tonumber(Config.get("cb_hover_height")) or 26
         Movement.setNoclip(false)
@@ -37884,7 +38117,9 @@ local function attackPlayer(targetPlr, targetHrp, unlocked, tierOpts)
     local attackMode = (type(tierOpts) == "table" and type(tierOpts.attackMode) == "string" and tierOpts.attackMode ~= "")
         and tierOpts.attackMode
         or "FULL_MIXED"
-    local isHoverStance = tostring(Config.get("rep_position_mode") or "Auto") == "Hover Above"
+    local posMode = tostring(Config.get("rep_position_mode") or "Natural Sniper")
+    local isHoverStance = posMode == "Hover Above"
+        or posMode == "Natural Sniper"
         or State.combatStance == "Hover Above"
 
     if tier == "ONE_SHOT" then
@@ -38296,8 +38531,19 @@ function RepService.getTelemetryText()
     return text
 end
 
+function RepService.isYieldingToPeriodicQuest()
+    if Config.get("rep_enabled") ~= true or Config.get("rep_yield_to_periodic_quests") == false then
+        return false
+    end
+    if type(QuestService.hasActionablePeriodicQuest) ~= "function" then
+        return false
+    end
+    return select(1, QuestService.hasActionablePeriodicQuest()) == true
+end
+
 -- --- Main Step ---
 function RepService.step()
+    assassinState.ensurePlayerAddedWatcher()
     local unlocked = Registry.getUnlockedSkills()
     local now = os.clock()
 
@@ -38457,12 +38703,31 @@ function RepService.step()
             clearEngagement()
         end
         State.isRepAmbushing = false
+        State.isRepQuestDetour = false
+        State.isRepSafeZoneStaging = false
         assassinState.idleDumbbellActive = false
         assassinState.lastAmbushCount = 0
         assassinState.hopState = "IDLE"
         emptySinceAt = 0
         return false
     end
+
+    if activeTarget == nil and RepService.isYieldingToPeriodicQuest() then
+        if assassinState.wasRepEnabled == true then
+            assassinState.wasRepEnabled = false
+            RepService.restoreSafeDamageSwitches()
+        end
+        clearEngagement()
+        State.isRepAmbushing = false
+        State.isRepSafeZoneStaging = false
+        assassinState.idleDumbbellActive = false
+        assassinState.lastAmbushCount = 0
+        assassinState.hopState = "QUEST_YIELD"
+        emptySinceAt = 0
+        State.isRepQuestDetour = true
+        return false
+    end
+    State.isRepQuestDetour = false
 
     if tostring(Config.get("rep_side") or "") == "Hero Farm" and Config.get("rep_auto_pivot_on_target") == true and State.isSaveLoaded() == true then
         local targetTier = math.clamp(math.floor(tonumber(Config.get("rep_hero_target_tier")) or 10), 1, 22)
@@ -38505,7 +38770,8 @@ function RepService.step()
         if (not activeTarget.Parent) or (not char) or (not hum) or hum.Health <= 0 then
             local escapeFrom = hrp and hrp.Position or (State.getHRP() and State.getHRP().Position or nil)
             local wasOneShot = (assassinState.activeTier == "ONE_SHOT")
-            if hum and hum.Health <= 0 then
+            local targetDied = hum and hum.Health <= 0
+            if targetDied then
                 State.recordRepKill()
                 RepIntel.recordRepKillCooldown(activeTarget.UserId)
                 if tostring(Config.get("rep_side") or "") == "Hero Farm" then
@@ -38520,8 +38786,8 @@ function RepService.step()
                 Watcher.recordAction("REP", string.format("Eliminated %s [%s] (24h CD)", activeTarget.Name, tostring(assassinState.activeTier)))
             end
             clearEngagement()
-            if wasOneShot then
-                assassinState.performGhostEscape(escapeFrom, "oneshot_kill")
+            if targetDied or wasOneShot then
+                assassinState.performGhostEscape(escapeFrom, wasOneShot and "oneshot_kill" or "burst_kill")
                 return true
             elseif type(TrainService.requestImmediateRecloak) == "function" then
                 pcall(TrainService.requestImmediateRecloak)
@@ -38599,6 +38865,7 @@ function RepService.step()
             engagedLastHp = hum and hum.Health or nil
             emptySinceAt = 0
             State.isRepAmbushing = false
+            State.isRepSafeZoneStaging = false
             assassinState.idleDumbbellActive = false
             assassinState.lastAmbushCount = 0
             assassinState.hopState = "ENGAGED"
@@ -38610,6 +38877,9 @@ function RepService.step()
             assassinState.strikeSentAt = 0
             assassinState.strikeStartHp = hum and hum.Health or 0
             assassinState.strikeStartMaxHp = hum and hum.MaxHealth or 100
+            assassinState.approachReadyAt = now + 0.06 + (math.random() * 0.08)
+            assassinState.sniperOffset = nil
+            assassinState.sniperOffsetTarget = nil
         else
             if emptySinceAt == 0 then
                 emptySinceAt = now
@@ -38623,18 +38893,33 @@ function RepService.step()
             local hopCd = math.max(3, tonumber(Config.get("rep_hop_cooldown")) or 12)
             if Config.get("rep_train_when_empty") == true then
                 State.isRepAmbushing = false
+                State.isRepSafeZoneStaging = false
                 assassinState.idleDumbbellActive = false
                 assassinState.lastAmbushCount = 0
                 assassinState.hopState = "TRAIN_EMPTY"
                 if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= hopCd then
                     emptySinceAt = now
                     assassinState.stats.emptyHops = (tonumber(assassinState.stats.emptyHops) or 0) + 1
+                    if type(TrainService.markServerVillainOutcome) == "function" then
+                        TrainService.markServerVillainOutcome(game.JobId, assassinState.countServerVillains())
+                    end
                     TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "High-Pop" })
                     return true
                 end
                 return false
             end
             State.isCombatEngaged = false
+            local stageInSafeZone = (Config.get("rep_safezone_staging") ~= false)
+                and (type(TrainService.hasDeadlyApexInServer) == "function")
+                and (TrainService.hasDeadlyApexInServer() == true)
+            if stageInSafeZone then
+                State.isRepSafeZoneStaging = true
+                if not Movement.isInSafeZone() then
+                    Movement.tpToSafeZone()
+                end
+            else
+                State.isRepSafeZoneStaging = false
+            end
             local useIdleDb = (Config.get("rep_idle_dumbbell") ~= false) and TrainService.hasUnlockedDumbbell() == true
             if useIdleDb then
                 TrainService.pulseDumbbellLift()
@@ -38649,14 +38934,24 @@ function RepService.step()
             local earlyCd = (rawEarly ~= nil) and math.clamp(rawEarly, 2, 20) or hopCd
             local ambushCd = math.clamp(tonumber(Config.get("rep_safezone_ambush_sec")) or 10, 4, 30)
             local effectiveHopCd = (ambushCount > 0) and ambushCd or earlyCd
-            assassinState.hopState = (ambushCount > 0) and "AMBUSH" or "EARLY_HOP"
-            if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= effectiveHopCd then
+            local hopStreak = (type(TrainService.getRecentHopStreakCount) == "function")
+                and (tonumber(TrainService.getRecentHopStreakCount(300)) or 0)
+                or 0
+            local breatherCd = (hopStreak >= 8) and math.max(effectiveHopCd, 7) or effectiveHopCd
+            assassinState.hopState = (hopStreak >= 8 and (now - emptySinceAt) >= effectiveHopCd) and "BREATHER"
+                or ((ambushCount > 0) and "AMBUSH" or "EARLY_HOP")
+            if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= breatherCd then
                 emptySinceAt = now
                 assassinState.stats.emptyHops = (tonumber(assassinState.stats.emptyHops) or 0) + 1
+                if type(TrainService.markServerVillainOutcome) == "function" then
+                    TrainService.markServerVillainOutcome(game.JobId, assassinState.countServerVillains())
+                end
                 TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "High-Pop" })
                 return true
             end
-            if ambushCount > 0 then
+            if hopStreak >= 8 and (now - emptySinceAt) >= effectiveHopCd then
+                State.setDoing(string.format("Rep Breather (Anti-277 %ds)", math.max(1, math.ceil(breatherCd - (now - emptySinceAt)))), "Rep")
+            elseif ambushCount > 0 then
                 State.setDoing(string.format("Rep Ambush (Dumbbell): %d in SafeZone (%ds)", ambushCount, math.floor(ambushCd)), "Rep")
             else
                 State.setDoing(string.format("Rep Scan (Dumbbell): Early Hop (%ds)", math.floor(earlyCd)), "Rep")
@@ -38690,6 +38985,7 @@ function RepService.step()
 
     State.isCombatEngaged = true
     State.isRepAmbushing = false
+    State.isRepSafeZoneStaging = false
     assassinState.idleDumbbellActive = false
     TrainService.unequipTrainingLocks()
     TrainService.unequipChainIfNeeded()
@@ -38697,6 +38993,9 @@ function RepService.step()
     positionForPvP(targetHrp)
     State.setCombatTarget(string.format("[%s] %s (%s)", tostring(assassinState.activeTier), activeTarget.Name, formatTargetHp(targetHum)))
     State.setDoing(string.format("Rep [%s]: %s", tostring(assassinState.activeTier), activeTarget.Name), "Rep")
+    if assassinState.strikeSentAt == 0 and (tonumber(assassinState.approachReadyAt) or 0) > now then
+        return true
+    end
     if assassinState.activeTier == "ONE_SHOT"
         and assassinState.strikeSentAt > 0
         and (now - assassinState.strikeSentAt) < 0.12
@@ -38729,6 +39028,14 @@ function RepService.destroy()
         end)
         pvpNetState.remoteConn = nil
     end
+    if assassinState.playerAddedConn then
+        pcall(function()
+            assassinState.playerAddedConn:Disconnect()
+        end)
+        assassinState.playerAddedConn = nil
+    end
+    State.isRepQuestDetour = false
+    State.isRepSafeZoneStaging = false
     pvpNetState.boundRemote = nil
     pvpNetState.remoteHistory = {}
     pvpNetState.specialCdUntil = {}
@@ -38841,8 +39148,17 @@ local isHopping = false
 local hopShieldUntil = 0
 local highPopPoolState = {
     path = "GenesisHub/cache/high_pop_pool.json",
+    dryPath = "GenesisHub/cache/dry_servers.json",
+    hotspotPath = "GenesisHub/cache/villain_hotspots.json",
     ttlSec = 90,
+    dryTtlSec = 900,
+    hotspotTtlSec = 2700,
     maxSave = 40,
+    dryLoaded = false,
+    dryServers = {},
+    hotspotLoaded = false,
+    hotspots = {},
+    recentHopTimes = {},
 }
 
 ServerHopService.badServerState = badServerState
@@ -38859,7 +39175,207 @@ function highPopPoolState.ensureDir()
     end
 end
 
-function highPopPoolState.save(servers, expiresAtOverride)
+function highPopPoolState.ensureDryLoaded()
+    if highPopPoolState.dryLoaded then
+        return highPopPoolState.dryServers
+    end
+    highPopPoolState.dryLoaded = true
+    local nowSec = os.time()
+    local loaded = {}
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local okEx, exists = pcall(isfile, highPopPoolState.dryPath)
+            if not okEx or not exists then
+                return
+            end
+            local okRd, raw = pcall(readfile, highPopPoolState.dryPath)
+            if not okRd or type(raw) ~= "string" or #raw == 0 then
+                return
+            end
+            local okDec, decoded = pcall(function()
+                return HttpService:JSONDecode(raw)
+            end)
+            if okDec and type(decoded) == "table" then
+                for sid, exp in pairs(decoded) do
+                    local expTs = tonumber(exp) or 0
+                    if type(sid) == "string" and #sid > 0 and expTs > nowSec then
+                        loaded[sid] = expTs
+                    end
+                end
+            end
+        end)
+    end
+    highPopPoolState.dryServers = loaded
+    return loaded
+end
+
+function highPopPoolState.isDryServer(jobId)
+    if type(jobId) ~= "string" or #jobId == 0 then
+        return false
+    end
+    local dryMap = highPopPoolState.ensureDryLoaded()
+    local exp = tonumber(dryMap[jobId]) or 0
+    if exp <= 0 then
+        return false
+    end
+    if os.time() >= exp then
+        dryMap[jobId] = nil
+        return false
+    end
+    return true
+end
+
+function highPopPoolState.ensureHotspotsLoaded()
+    if highPopPoolState.hotspotLoaded then
+        return highPopPoolState.hotspots
+    end
+    highPopPoolState.hotspotLoaded = true
+    local nowSec = os.time()
+    local loaded = {}
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local okEx, exists = pcall(isfile, highPopPoolState.hotspotPath)
+            if not okEx or not exists then
+                return
+            end
+            local okRd, raw = pcall(readfile, highPopPoolState.hotspotPath)
+            if not okRd or type(raw) ~= "string" or #raw == 0 then
+                return
+            end
+            local okDec, decoded = pcall(function()
+                return HttpService:JSONDecode(raw)
+            end)
+            if okDec and type(decoded) == "table" then
+                for sid, row in pairs(decoded) do
+                    local expTs = type(row) == "table" and (tonumber(row.expiresAt) or 0) or (tonumber(row) or 0)
+                    if type(sid) == "string" and #sid > 0 and expTs > nowSec then
+                        loaded[sid] = type(row) == "table" and row or { expiresAt = expTs, villainCount = 2 }
+                    end
+                end
+            end
+        end)
+    end
+    highPopPoolState.hotspots = loaded
+    return loaded
+end
+
+function highPopPoolState.isHotspotServer(jobId)
+    if type(jobId) ~= "string" or #jobId == 0 then
+        return false
+    end
+    local map = highPopPoolState.ensureHotspotsLoaded()
+    local row = map[jobId]
+    local exp = type(row) == "table" and (tonumber(row.expiresAt) or 0) or 0
+    if exp <= 0 then
+        return false
+    end
+    if os.time() >= exp then
+        map[jobId] = nil
+        return false
+    end
+    return true
+end
+
+function ServerHopService.markServerVillainOutcome(jobId, villainCount)
+    if type(jobId) ~= "string" or #jobId == 0 then
+        return false
+    end
+    local count = tonumber(villainCount) or 0
+    local nowSec = os.time()
+    if count <= 0 then
+        local dryMap = highPopPoolState.ensureDryLoaded()
+        dryMap[jobId] = nowSec + highPopPoolState.dryTtlSec
+        for sid, exp in pairs(dryMap) do
+            if (tonumber(exp) or 0) <= nowSec then
+                dryMap[sid] = nil
+            end
+        end
+        State.markServerVisited(jobId)
+        if type(writefile) == "function" then
+            pcall(function()
+                highPopPoolState.ensureDir()
+                writefile(highPopPoolState.dryPath, HttpService:JSONEncode(dryMap))
+            end)
+        end
+        return true
+    elseif count >= 2 then
+        local map = highPopPoolState.ensureHotspotsLoaded()
+        map[jobId] = {
+            jobId = jobId,
+            villainCount = count,
+            expiresAt = nowSec + highPopPoolState.hotspotTtlSec,
+            updatedAt = nowSec,
+        }
+        for sid, row in pairs(map) do
+            local exp = type(row) == "table" and (tonumber(row.expiresAt) or 0) or 0
+            if exp <= nowSec then
+                map[sid] = nil
+            end
+        end
+        if type(writefile) == "function" then
+            pcall(function()
+                highPopPoolState.ensureDir()
+                writefile(highPopPoolState.hotspotPath, HttpService:JSONEncode(map))
+            end)
+        end
+        return true
+    end
+    return false
+end
+
+function ServerHopService.getRecentHopStreakCount(windowSec)
+    local win = math.max(10, tonumber(windowSec) or 300)
+    local nowSec = os.time()
+    local cutoff = nowSec - win
+    local count = 0
+    local seen = {}
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local histFile = "GenesisHub/diagnostics/rejoin_history.json"
+            local okEx, exists = pcall(isfile, histFile)
+            if not okEx or not exists then
+                return
+            end
+            local okRd, raw = pcall(readfile, histFile)
+            if not okRd or type(raw) ~= "string" or #raw == 0 then
+                return
+            end
+            local okDec, decoded = pcall(function()
+                return HttpService:JSONDecode(raw)
+            end)
+            if okDec and type(decoded) == "table" then
+                for _, item in ipairs(decoded) do
+                    if type(item) == "table" and tostring(item.source or "") == "SPTS_HOP" then
+                        local ts = tonumber(item.timestamp) or 0
+                        if ts >= cutoff then
+                            local key = tostring(ts) .. "|" .. tostring(item.targetJobId or "")
+                            if not seen[key] then
+                                seen[key] = true
+                                count = count + 1
+                            end
+                        end
+                    end
+                end
+            end
+        end)
+    end
+    local pruned = {}
+    for _, rec in ipairs(highPopPoolState.recentHopTimes) do
+        local ts = type(rec) == "table" and (tonumber(rec.ts) or 0) or (tonumber(rec) or 0)
+        if ts >= cutoff then
+            table.insert(pruned, rec)
+            local key = tostring(ts) .. "|" .. tostring(type(rec) == "table" and rec.targetJobId or "")
+            if not seen[key] then
+                seen[key] = true
+                count = count + 1
+            end
+        end
+    end
+    highPopPoolState.recentHopTimes = pruned
+    return count
+end
+
+function highPopPoolState.save(servers, expiresAtOverride, nextCursorOverride)
     if type(writefile) ~= "function" then
         return false
     end
@@ -38879,6 +39395,7 @@ function highPopPoolState.save(servers, expiresAtOverride)
     local payload = {
         expiresAt = tonumber(expiresAtOverride) or (os.time() + highPopPoolState.ttlSec),
         servers = clean,
+        nextCursor = (type(nextCursorOverride) == "string" and #nextCursorOverride > 0) and nextCursorOverride or nil,
     }
     return pcall(function()
         highPopPoolState.ensureDir()
@@ -38888,10 +39405,11 @@ end
 
 function highPopPoolState.loadRaw()
     if type(isfile) ~= "function" or type(readfile) ~= "function" then
-        return nil, 0
+        return nil, 0, nil
     end
     local servers = nil
     local expiresAt = 0
+    local nextCursor = nil
     pcall(function()
         local okEx, exists = pcall(isfile, highPopPoolState.path)
         if not okEx or not exists then
@@ -38904,20 +39422,25 @@ function highPopPoolState.loadRaw()
         local okDec, decoded = pcall(function()
             return HttpService:JSONDecode(raw)
         end)
-        if okDec and type(decoded) == "table" and type(decoded.servers) == "table" then
-            expiresAt = tonumber(decoded.expiresAt) or 0
-            if os.time() < expiresAt then
-                servers = decoded.servers
+        if okDec and type(decoded) == "table" then
+            if type(decoded.nextCursor) == "string" and #decoded.nextCursor > 0 then
+                nextCursor = decoded.nextCursor
+            end
+            if type(decoded.servers) == "table" then
+                expiresAt = tonumber(decoded.expiresAt) or 0
+                if os.time() < expiresAt then
+                    servers = decoded.servers
+                end
             end
         end
     end)
-    return servers, expiresAt
+    return servers, expiresAt, nextCursor
 end
 
 function highPopPoolState.loadFiltered(visitedTtl, badMap)
-    local raw, expiresAt = highPopPoolState.loadRaw()
+    local raw, expiresAt, nextCursor = highPopPoolState.loadRaw()
     if type(raw) ~= "table" then
-        return {}, 0
+        return {}, 0, nextCursor
     end
     local out = {}
     for _, srv in ipairs(raw) do
@@ -38928,6 +39451,7 @@ function highPopPoolState.loadFiltered(visitedTtl, badMap)
             and sid ~= game.JobId
             and playing >= 6
             and not State.isServerVisited(sid, visitedTtl)
+            and not highPopPoolState.isDryServer(sid)
             and (type(badMap) ~= "table" or not badMap[sid])
         then
             table.insert(out, {
@@ -38939,7 +39463,7 @@ function highPopPoolState.loadFiltered(visitedTtl, badMap)
             })
         end
     end
-    return out, expiresAt
+    return out, expiresAt, nextCursor
 end
 
 function ServerHopService.getHighPopPoolSize()
@@ -38975,10 +39499,22 @@ function ServerHopService.clearHopState()
     isHopping = false
     hopShieldUntil = 0
     State.isHopShieldActive = false
+    if tsState then
+        tsState.activeHopSafeZoneStage = false
+    end
 end
 
 -- --- Server Scanner, Yield Memory & Private Server Fortress ---
 local function appendHopHistory(entry)
+    if type(entry) == "table" and tostring(entry.source or "") == "SPTS_HOP" then
+        table.insert(highPopPoolState.recentHopTimes, {
+            ts = entry.timestamp or os.time(),
+            targetJobId = tostring(entry.targetJobId or ""),
+        })
+        while #highPopPoolState.recentHopTimes > 40 do
+            table.remove(highPopPoolState.recentHopTimes, 1)
+        end
+    end
     if type(writefile) ~= "function" then
         return
     end
@@ -39471,6 +40007,12 @@ function ServerHopService.computeHighPopServerScore(srv)
     elseif openSlots == 1 then
         score = score - 90
     end
+    if playing >= 12 and playing <= 19 and openSlots >= 2 then
+        score = score + 140
+    end
+    if srv and type(srv.id) == "string" and highPopPoolState.isHotspotServer(srv.id) then
+        score = score + 160
+    end
     local pingPenalty = math.min(180, math.max(0, ping - 120) * 0.6)
     return score - pingPenalty
 end
@@ -39669,6 +40211,9 @@ ServerHopService.stepPrivateServerFortress = stepPrivateServerFortress
 -- --- Server Hop Execution ---
 function ServerHopService.triggerServerHop(reason, opts)
     opts = type(opts) == "table" and opts or {}
+    if opts.emergency ~= true and opts.forceBypassKeyLock ~= true and type(State.isUiHopHoldActive) == "function" and State.isUiHopHoldActive() == true then
+        return false
+    end
     local label = tostring(reason or "Server Hop")
     local lowerLabel = string.lower(label)
     local isAdminHop = string.find(lowerLabel, "admin", 1, true) ~= nil
@@ -39737,7 +40282,13 @@ function ServerHopService.triggerServerHop(reason, opts)
     isHopping = true
     Watcher.recordAction("HOP", label .. " triggered")
     ctx.notify("Server Hop", label .. ": scanning servers...", 4, "shield-alert")
-    if opts.isCrowdHop ~= true and not State.isDead and not Movement.isAtSkyPerch(80) then
+    local useSafeZoneStage = (opts.safeZoneStage == true) or (opts.preferHighPop == true) or (opts.emergency == true)
+    tsState.activeHopSafeZoneStage = useSafeZoneStage
+    if useSafeZoneStage and not State.isDead then
+        if not Movement.isInSafeZone() then
+            Movement.tpToSafeZone({ emergency = true })
+        end
+    elseif opts.isCrowdHop ~= true and not State.isDead and not Movement.isAtSkyPerch(80) then
         Movement.tpToSkyPerch({ emergency = true })
     end
 
@@ -39758,10 +40309,12 @@ function ServerHopService.triggerServerHop(reason, opts)
             local selectedList = {}
             local usedPoolCache = false
             local cachedPoolExpiresAt = 0
+            local savedNextCursor = nil
 
-            if preferHighPop and opts.forceRefreshPool ~= true then
-                local cachedList, cExp = highPopPoolState.loadFiltered(visitedTtl, badMap)
-                if #cachedList >= 1 then
+            if preferHighPop then
+                local cachedList, cExp, cCur = highPopPoolState.loadFiltered(visitedTtl, badMap)
+                savedNextCursor = cCur
+                if opts.forceRefreshPool ~= true and #cachedList >= 1 then
                     table.sort(cachedList, function(a, b)
                         local sa = ServerHopService.computeHighPopServerScore(a)
                         local sb = ServerHopService.computeHighPopServerScore(b)
@@ -39779,43 +40332,55 @@ function ServerHopService.triggerServerHop(reason, opts)
 
             if not usedPoolCache then
                 local highPopStrongCount = 0
-                local cursor = nil
+                local cursor = (preferHighPop and opts.forceRefreshPool ~= true) and savedNextCursor or nil
+                local startedWithSavedCursor = (cursor ~= nil)
+                local wrappedCursor = false
                 for _ = 1, maxScanPages do
                     local decoded = fetchPublicServersPage(cursor, preferHighPop and "Desc" or "Asc")
                     if not decoded or type(decoded.data) ~= "table" then
-                        break
-                    end
-                    local foundUnderCap = false
-                    for _, srv in ipairs(decoded.data) do
-                        local sid = srv.id
-                        local playing = tonumber(srv.playing) or 0
-                        local maxP = tonumber(srv.maxPlayers) or 20
-                        if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid, visitedTtl) and playing > 0 and playing < maxP then
-                            local item = {
-                                id = sid,
-                                playing = playing,
-                                maxPlayers = maxP,
-                                ping = tonumber(srv.ping) or 9999,
-                                badExpiresAt = badMap[sid] or 0,
-                            }
-                            if item.badExpiresAt > 0 then
-                                table.insert(excludedBad, item)
-                            else
-                                table.insert(candidates, item)
-                                if playing >= 12 then
-                                    highPopStrongCount = highPopStrongCount + 1
-                                end
-                                if playing <= maxPlayersCap then
-                                    foundUnderCap = true
+                        if startedWithSavedCursor and not wrappedCursor then
+                            cursor = nil
+                            wrappedCursor = true
+                        else
+                            break
+                        end
+                    else
+                        local foundUnderCap = false
+                        for _, srv in ipairs(decoded.data) do
+                            local sid = srv.id
+                            local playing = tonumber(srv.playing) or 0
+                            local maxP = tonumber(srv.maxPlayers) or 20
+                            if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid, visitedTtl) and not highPopPoolState.isDryServer(sid) and playing > 0 and playing < maxP then
+                                local item = {
+                                    id = sid,
+                                    playing = playing,
+                                    maxPlayers = maxP,
+                                    ping = tonumber(srv.ping) or 9999,
+                                    badExpiresAt = badMap[sid] or 0,
+                                }
+                                if item.badExpiresAt > 0 then
+                                    table.insert(excludedBad, item)
+                                else
+                                    table.insert(candidates, item)
+                                    if playing >= 12 then
+                                        highPopStrongCount = highPopStrongCount + 1
+                                    end
+                                    if playing <= maxPlayersCap then
+                                        foundUnderCap = true
+                                    end
                                 end
                             end
                         end
-                    end
-                    cursor = decoded.nextPageCursor
-                    if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) or (preferHighPop and highPopStrongCount >= 24) then
-                        break
+                        cursor = decoded.nextPageCursor
+                        if (not cursor or #tostring(cursor) == 0) and startedWithSavedCursor and not wrappedCursor and #candidates == 0 then
+                            cursor = nil
+                            wrappedCursor = true
+                        elseif not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) or (preferHighPop and highPopStrongCount >= 24) then
+                            break
+                        end
                     end
                 end
+                savedNextCursor = (type(cursor) == "string" and #cursor > 0) and cursor or nil
 
                 if #candidates == 0 and #excludedBad > 0 then
                     table.sort(excludedBad, function(a, b)
@@ -39909,7 +40474,7 @@ function ServerHopService.triggerServerHop(reason, opts)
                             end
                         end
                     end
-                    highPopPoolState.save(remaining, usedPoolCache and cachedPoolExpiresAt or nil)
+                    highPopPoolState.save(remaining, usedPoolCache and cachedPoolExpiresAt or nil, savedNextCursor)
                 end
                 State.markServerVisited(best.id)
                 appendHopHistory({
@@ -39991,6 +40556,7 @@ function ServerHopService.destroy()
         tsState.activeHopIndex = 0
         tsState.activeHopCreatedAt = 0
         tsState.activeHopIsCrowd = false
+        tsState.activeHopSafeZoneStage = false
         tsState.activeHopFallbackAttempted = false
         tsState.activeHopFallbackJobId = ""
         tsState.activeHopFallbackUntil = 0
@@ -40230,6 +40796,135 @@ function SurvivalService.getNemesisGuardStatus()
         names = snap and snap.names or {},
         lastAction = snap and tostring(snap.lastAction or "NONE") or "NONE",
     }
+end
+
+evadeState.isDeadlyApexChaser = function(plr, myPP, safePart)
+    if (not plr) or plr == LocalPlayer or plr.Parent ~= Players then
+        return false, nil
+    end
+    if State.isFriendCached(plr, false) or KillLogService.isAllySquadMember(plr) then
+        return false, nil
+    end
+    local char = plr.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if (not char) or (not hum) or (not hrp) or hum.Health <= 0 then
+        return false, nil
+    end
+    if char:FindFirstChild("SafeZoneShield") ~= nil or char:FindFirstChildOfClass("ForceField") ~= nil then
+        return false, nil
+    end
+    if safePart and Movement.isInsideBox(hrp.Position, safePart, 1.5) then
+        return false, nil
+    end
+    local rawInvis = plr:GetAttribute("SPTS_Invisible")
+    local enemyInvisPP = (type(rawInvis) == "number" and rawInvis > 0) and rawInvis or 0
+    local enemyCanMeltUs = (myPP > 0 and enemyInvisPP >= (myPP * 10))
+    local pRatio = State.getPlayerPowerRatio(plr)
+    local lbTag = State.getPlayerLeaderboardTag(plr)
+    local lbPlace = (type(lbTag) == "table" and tonumber(lbTag.place)) or 9999
+    local theirMaxHp = State.getPlayerRealMaxHp(hum)
+    local isDeadly = KillLogService.isNemesis(plr)
+        or enemyCanMeltUs == true
+        or (pRatio ~= nil and pRatio >= 0.6)
+        or (myPP > 0 and enemyInvisPP >= myPP)
+        or (lbPlace <= 100 and theirMaxHp <= 0)
+    return isDeadly, hrp
+end
+
+function SurvivalService.hasDeadlyApexInServer()
+    local now = os.clock()
+    local cache = tsState and tsState.deadlyApexCache or nil
+    if type(cache) == "table" and (now - (cache.at or 0)) < 1.5 then
+        return cache.found == true, cache.name
+    end
+    local myPP = tonumber(State.getStat("PP")) or 0
+    local safePart = Registry.getSafeZonePart()
+    local found = false
+    local apexName = nil
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local isDeadly = evadeState.isDeadlyApexChaser(plr, myPP, safePart)
+        if isDeadly then
+            found = true
+            apexName = plr.Name
+            break
+        end
+    end
+    if tsState then
+        tsState.deadlyApexCache = {
+            at = now,
+            found = found,
+            name = apexName,
+        }
+    end
+    return found, apexName
+end
+
+function SurvivalService.stepRepPredatorShield()
+    if Config.get("rep_enabled") ~= true or Config.get("rep_predator_shield") == false then
+        return false
+    end
+    if State.isDead == true or Movement.isInSafeZone() then
+        return false
+    end
+    local myHrp = State.getHRP()
+    if not myHrp then
+        return false
+    end
+    local now = os.clock()
+    local myPos = myHrp.Position
+    local myPP = tonumber(State.getStat("PP")) or 0
+    local safePart = Registry.getSafeZonePart()
+    tsState.predatorChaserTrack = tsState.predatorChaserTrack or {}
+    local chaserTrack = tsState.predatorChaserTrack
+    local seenUids = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local uid = plr.UserId
+            seenUids[uid] = true
+            local isDeadly, hrp = evadeState.isDeadlyApexChaser(plr, myPP, safePart)
+            if isDeadly and hrp then
+                local dist = (hrp.Position - myPos).Magnitude
+                local prev = chaserTrack[uid]
+                local closingSpeed = 0
+                if type(prev) == "table" and prev.pos ~= nil and prev.at ~= nil then
+                    local dt = now - prev.at
+                    if dt >= 0.05 and dt <= 3.0 then
+                        local prevDist = (prev.pos - (prev.myPos or myPos)).Magnitude
+                        closingSpeed = (prevDist - dist) / dt
+                    end
+                end
+                chaserTrack[uid] = {
+                    pos = hrp.Position,
+                    myPos = myPos,
+                    at = now,
+                }
+                if dist <= 450 or (dist <= 700 and closingSpeed >= 60) then
+                    Movement.tpToSafeZone({ emergency = true })
+                    Watcher.recordAction(
+                        "PREDATOR_SHIELD",
+                        string.format("APEX Chaser %s at %dm (v=%.0f) -> SafeZone + Hop", plr.Name, math.floor(dist), closingSpeed)
+                    )
+                    State.setDoing("Predator Shield: Evading " .. plr.Name, "Evade")
+                    ctx.hop.triggerServerHop("APEX Chaser Evade: " .. plr.Name, {
+                        preferHighPop = true,
+                        fallbackMode = "High-Pop",
+                        emergency = true,
+                        safeZoneStage = true,
+                    })
+                    return true
+                end
+            else
+                chaserTrack[uid] = nil
+            end
+        end
+    end
+    for uid in pairs(chaserTrack) do
+        if not seenUids[uid] then
+            chaserTrack[uid] = nil
+        end
+    end
+    return false
 end
 
 local function checkProximityThreat()
@@ -41283,7 +41978,11 @@ function SurvivalService.stepSurvival()
     State.isHopShieldActive = activeHopHold
     State.isProxDodgeActive = proxDodgeUntil > 0 and nowSurv < proxDodgeUntil
     if activeHopHold then
-        if not Movement.isAtSkyPerch(80) then
+        if tsState.activeHopSafeZoneStage == true or Config.get("rep_enabled") == true then
+            if not Movement.isInSafeZone() then
+                Movement.tpToSafeZone({ emergency = true })
+            end
+        elseif not Movement.isAtSkyPerch(80) then
             Movement.tpToSkyPerch({ emergency = true })
         end
         State.setDoing("Server Hopping (Instant)", "Evade")
@@ -41454,6 +42153,10 @@ function SurvivalService.stepSurvival()
         State.isEvading = false
     end
 
+    if not State.isQuestTalking and SurvivalService.stepRepPredatorShield() then
+        return true
+    end
+
     if not State.isQuestTalking and stepCrowdAutoHop() then
         return true
     end
@@ -41559,6 +42262,7 @@ function SurvivalService.stepSurvival()
         and (not State.isQuestTalking)
         and (not State.isEvading)
         and (not State.isCombatRetreating)
+        and (State.isRepSafeZoneStaging ~= true)
         and (os.clock() - lastExitSafeZoneAt) >= SAFEZONE_EXIT_DEBOUNCE
         and Movement.isInSafeZone()
     then
@@ -41876,6 +42580,8 @@ function SurvivalService.destroy()
         tsState.respawnWalkUntil = 0
         tsState.lastKeyLockLogAt = 0
         tsState.lastUpdateNoticeAt = 0
+        tsState.predatorChaserTrack = {}
+        tsState.deadlyApexCache = nil
     end
     rejoinBlockerInstalled = false
     cachedResetTimerConn = nil
@@ -43901,9 +44607,13 @@ TrainService.getPrivateServerInfo = ServerHopService.getPrivateServerInfo
 TrainService.activatePrivateFortress = ServerHopService.activatePrivateFortress
 TrainService.getHighPopPoolSize = ServerHopService.getHighPopPoolSize
 TrainService.clearHighPopPoolCache = ServerHopService.clearHighPopPoolCache
+TrainService.markServerVillainOutcome = ServerHopService.markServerVillainOutcome
+TrainService.getRecentHopStreakCount = ServerHopService.getRecentHopStreakCount
 TrainService.triggerServerHop = ServerHopService.triggerServerHop
 
 TrainService.requestImmediateRecloak = SurvivalService.requestImmediateRecloak
+TrainService.hasDeadlyApexInServer = SurvivalService.hasDeadlyApexInServer
+TrainService.stepRepPredatorShield = SurvivalService.stepRepPredatorShield
 TrainService.setProxDodgeHold = SurvivalService.setProxDodgeHold
 TrainService.setFarmZoneSidestepHandler = SurvivalService.setFarmZoneSidestepHandler
 TrainService.panicSafeZone = SurvivalService.panicSafeZone
@@ -44165,13 +44875,14 @@ function TrainService.resolveTargetStat()
     local nowCache = os.clock()
     local mode = tostring(Config.get("tr_mode") or "Single Stat")
     local cacheKey = string.format(
-        "%s|%s|%s|%s|%s|%s",
+        "%s|%s|%s|%s|%s|%s|%s",
         mode,
         tostring(Config.get("tr_enabled") == true),
         tostring(Config.get("tr_stat") or "FS"),
         tostring(Config.get("tr_fallback_stat") or "BT"),
         tostring(Config.get("tr_auto_snipe_breakpoint") == true),
-        tostring(State.isEvading == true)
+        tostring(State.isEvading == true),
+        tostring(State.isRepQuestDetour == true)
     )
     local cached = tsState.resolveTargetCache
     if type(cached) == "table" and cached.key == cacheKey and (nowCache - (cached.at or 0)) < 0.20 then
@@ -44188,6 +44899,37 @@ function TrainService.resolveTargetStat()
         end
     end
     local preTarget = nil
+    if State.isRepQuestDetour == true then
+        local qBuckets = {
+            { enabled = Config.get("q_auto_daily") ~= false, list = QuestService.getDailyQuestTargets() },
+            { enabled = Config.get("q_auto_weekly") ~= false, list = QuestService.getWeeklyQuestTargets() },
+        }
+        for _, bucket in ipairs(qBuckets) do
+            if bucket.enabled and type(bucket.list) == "table" then
+                for _, row in ipairs(bucket.list) do
+                    if type(row) == "table" and row.eligible == true and row.met ~= true and row.kind ~= "alive" then
+                        local keyLow = string.lower(tostring(row.questKey or row.name or ""))
+                        local isIgnored = string.find(keyLow, "alive", 1, true) ~= nil
+                            or string.find(keyLow, "playtime", 1, true) ~= nil
+                            or string.find(keyLow, "pvp", 1, true) ~= nil
+                            or string.find(keyLow, "killplayer", 1, true) ~= nil
+                            or string.find(keyLow, "reputation", 1, true) ~= nil
+                        if not isIgnored then
+                            if (row.kind == "extra" or row.isPeriodicMob == true) and Config.get("q_auto_periodic_mob") ~= false then
+                                zonePushState.activeInfo = nil
+                                tsState.breakpointSnipe = nil
+                                return nil, "quest_mob"
+                            elseif row.kind == "stat" and type(row.statCode) == "string" and #row.statCode > 0 then
+                                zonePushState.activeInfo = nil
+                                tsState.breakpointSnipe = nil
+                                return row.statCode, "rep_quest_detour"
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
     if mode == "Quest Priority Auto" or mode == "Main Quest Auto" then
         preTarget = QuestService.getNextPrioritizedTarget()
         if preTarget then
@@ -45733,7 +46475,7 @@ end
 -- --- Main Step ---
 function TrainService.step()
     TrainService.ensurePostRespawnWalk()
-    if Config.get("tr_enabled") ~= true then
+    if Config.get("tr_enabled") ~= true and State.isRepQuestDetour ~= true then
         TrainService.cleanupIfIdle()
         return
     end
@@ -47288,6 +48030,10 @@ local State = {
     rejoinHookActive = false,
     isProxDodgeActive = false,
     isHopShieldActive = false,
+    uiHopHoldActive = false,
+    isUiOpen = false,
+    isRepQuestDetour = false,
+    isRepSafeZoneStaging = false,
     isBtRetreating = false,
     activeBtStepLabel = "None",
     lastPreWarpAt = 0,
@@ -49102,6 +49848,61 @@ function State.getPendingTokenGift()
     return tonumber(v138State.tokenGift.pendingAmount) or 0
 end
 
+function State.setUiHopHold(active)
+    State.uiHopHoldActive = (active == true)
+end
+
+function State.isUiHopHoldActive()
+    return State.uiHopHoldActive == true or State.isUiOpen == true
+end
+
+function State.getHeroRepBreakdown()
+    local curRep = math.max(0, tonumber(State.getStat("Reputation")) or tonumber(State.getStat("Rep")) or 0)
+    local maxTier = #HERO_REP_TIERS
+    local tier = 0
+    local info = State.getReputationBonusInfo()
+    if type(info) == "table" and info.side == "Good" and (tonumber(info.tier) or 0) > 0 then
+        tier = math.clamp(math.floor(tonumber(info.tier) or 0), 0, maxTier)
+    elseif curRep > 0 then
+        for i = maxTier, 1, -1 do
+            if curRep >= HERO_REP_TIERS[i].req then
+                tier = HERO_REP_TIERS[i].tier
+                break
+            end
+        end
+    end
+    local curEntry = (tier >= 1 and tier <= maxTier) and HERO_REP_TIERS[tier] or nil
+    local nextEntry = (tier >= 0 and tier < maxTier) and HERO_REP_TIERS[tier + 1] or nil
+    local nextRepReq = nextEntry and nextEntry.req or nil
+    local repNeeded = nextRepReq and math.max(0, nextRepReq - curRep) or 0
+    local bonusPct = tier * 5
+    local nextBonusPct = nextEntry and (nextEntry.tier * 5) or bonusPct
+    local upcomingTiers = {}
+    for i = tier + 1, maxTier do
+        local e = HERO_REP_TIERS[i]
+        table.insert(upcomingTiers, {
+            tier = e.tier,
+            title = e.title,
+            req = e.req,
+            repNeeded = math.max(0, e.req - curRep),
+            bonusPct = e.tier * 5,
+        })
+    end
+    return {
+        tier = tier,
+        maxTier = maxTier,
+        title = curEntry and curEntry.title or "None",
+        nextTitle = nextEntry and nextEntry.title or nil,
+        curRep = curRep,
+        nextRepReq = nextRepReq,
+        repNeeded = repNeeded,
+        estKillsToNext = math.ceil(repNeeded),
+        bonusPct = bonusPct,
+        nextBonusPct = nextBonusPct,
+        upcomingTiers = upcomingTiers,
+    }
+end
+
 function State.getPendingTokenGiftInfo()
     local tg = v138State.tokenGift
     return {
@@ -50694,6 +51495,59 @@ function State.resetDeltaKeyTimer(durationSec, source)
     return wroteOk or (type(writefile) ~= "function"), State.getDeltaKeyStatus(false)
 end
 
+function State.setDeltaKeyRemainingHours(hours)
+    local clampedHours = math.clamp(tonumber(hours) or 24, 0.1, 168)
+    local dur = math.floor(clampedHours * 3600 + 0.5)
+    local nowSec = os.time()
+    local existingLicenseHash = nil
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local okEx, exists = pcall(isfile, DELTA_KEY_STATE_PATH)
+            if okEx and exists then
+                local okRd, raw = pcall(readfile, DELTA_KEY_STATE_PATH)
+                if okRd and type(raw) == "string" and #raw > 0 then
+                    local okDec, decoded = pcall(function()
+                        return HttpService:JSONDecode(raw)
+                    end)
+                    if okDec and type(decoded) == "table" and type(decoded.licenseHash) == "string" and #decoded.licenseHash > 0 then
+                        existingLicenseHash = decoded.licenseHash
+                    end
+                end
+            end
+        end)
+    end
+    deltaKeyState.loaded = true
+    deltaKeyState.lastReloadAt = os.clock()
+    deltaKeyState.renewedAt = nowSec
+    deltaKeyState.expiresAt = nowSec + dur
+    deltaKeyState.durationSec = dur
+    deltaKeyState.source = "manual_set_hours"
+    deltaKeyState.updatedAt = nowSec
+    local payload = {
+        version = 1,
+        renewedAt = nowSec,
+        expiresAt = nowSec + dur,
+        durationSec = dur,
+        source = "manual_set_hours",
+        updatedAt = nowSec,
+    }
+    if existingLicenseHash ~= nil then
+        payload.licenseHash = existingLicenseHash
+    end
+    local wroteOk = false
+    if type(writefile) == "function" then
+        ensureDiagnosticsDir()
+        local okEnc, json = pcall(function()
+            return HttpService:JSONEncode(payload)
+        end)
+        if okEnc and type(json) == "string" then
+            local okWr = pcall(writefile, DELTA_KEY_STATE_PATH, json)
+            wroteOk = okWr == true
+        end
+    end
+    return wroteOk or (type(writefile) ~= "function"), State.getDeltaKeyStatus(false)
+end
+
 -- --- Lifecycle ---
 function State.init()
     State.running = true
@@ -50723,6 +51577,10 @@ function State.init()
     State.rejoinHookActive = false
     State.isProxDodgeActive = false
     State.isHopShieldActive = false
+    State.uiHopHoldActive = false
+    State.isUiOpen = false
+    State.isRepQuestDetour = false
+    State.isRepSafeZoneStaging = false
     State.isBtRetreating = false
     State.activeBtStepLabel = "None"
     State.lastSelfProjectileAt = 0
@@ -50843,6 +51701,10 @@ function State.destroy()
     State.rejoinHookActive = false
     State.isProxDodgeActive = false
     State.isHopShieldActive = false
+    State.uiHopHoldActive = false
+    State.isUiOpen = false
+    State.isRepQuestDetour = false
+    State.isRepSafeZoneStaging = false
     State.isBtRetreating = false
     State.activeBtStepLabel = "None"
     State.lastPreWarpAt = 0
@@ -51760,7 +52622,7 @@ local function buildPvpRepSubTab(ctx, box)
     Theme.bindDependency(hub, safeDep, { { safeTog or "rep_safe_only", true } })
 
     box:AddDropdown("rep_position_mode", {
-        Values = { "Stick Behind", "Hover Above" },
+        Values = { "Natural Sniper", "Stick Behind", "Hover Above" },
         Default = Config.get("rep_position_mode"),
         Text = "PvP Positioning Mode",
         Callback = function(val)
@@ -51781,6 +52643,9 @@ local function buildPvpRepSubTab(ctx, box)
     Theme.addToggle(box, "rep_idle_dumbbell", "Idle Dumbbell Lift While Scanning/Ambush", "Lift your best Dumbbell safely while scanning or waiting on SafeZone ambush")
     Theme.addToggle(box, "rep_auto_pivot_on_target", "Auto-Pivot to Best AFK at Target Tier", "Automatically switch back to Best AFK once target Hero Rep Tier is reached")
     Theme.addToggle(box, "rep_oneshot_only", "One-Shot Only (Zero-Risk)", "Only engage guaranteed one-shot PvP targets and skip burst probes")
+    Theme.addToggle(box, "rep_yield_to_periodic_quests", "Yield Hero Farm to Daily & Weekly Quests", "Temporarily detour Hero Farm to complete actionable Daily and Weekly quests")
+    Theme.addToggle(box, "rep_predator_shield", "APEX Chaser Predator Shield (450m/700m)", "Evade to SafeZone and hop if a deadly APEX chaser approaches within 450m/700m")
+    Theme.addToggle(box, "rep_safezone_staging", "SafeZone Staging When APEX In Server", "Stage inside SafeZone while monitoring villains when a deadly APEX player is present")
     hub:addSectionHeader(box, "PHANTOM ASSASSIN (v9.2)")
     Theme.addToggle(box, "rep_ghost_escape", "Ghost Escape After Kill / Abort", "Instantly warp to a randomized safe decoy point and re-cloak after 1-shot kills or tank aborts")
     local apexVetoTog = Theme.addToggle(box, "rep_apex_bystander_veto", "APEX Bystander Veto", "Skip PvP targets when a dangerous APEX player is within bystander radius")
@@ -53699,6 +54564,51 @@ local function buildHeroAndControls(ctx, tab)
         end,
     })
 
+    hub:addSectionHeader(ctrlBox, "HERO & DELTA KEY")
+    ctrlBox:AddSlider("cmd_hero_target_tier", {
+        Text = "Hero Target Tier (1-22)",
+        Default = math.clamp(math.floor(tonumber(Config.get("rep_hero_target_tier")) or 10), 1, 22),
+        Min = 1,
+        Max = 22,
+        Rounding = 0,
+        Suffix = "",
+        Compact = true,
+        Callback = function(val)
+            local tier = math.clamp(math.floor(tonumber(val) or 10 + 0.5), 1, 22)
+            Config.set("rep_hero_target_tier", tier)
+            local mainOpt = hub.Options and hub.Options.rep_hero_target_tier
+            if mainOpt and tonumber(mainOpt.Value) ~= tier and type(mainOpt.SetValue) == "function" then
+                pcall(mainOpt.SetValue, mainOpt, tier)
+            end
+        end,
+    })
+    ctrlBox:AddToggle("cmd_rep_auto_pivot", {
+        Text = "Auto-Pivot at Target Tier",
+        Default = Config.get("rep_auto_pivot_on_target") == true,
+        Tooltip = "Synced toggle for Auto-Pivot to Best AFK when Hero Rep target tier is reached",
+        Callback = function(val)
+            local flag = val == true
+            Config.set("rep_auto_pivot_on_target", flag)
+            local mainTog = hub.Toggles and hub.Toggles.rep_auto_pivot_on_target
+            if mainTog and mainTog.Value ~= flag and type(mainTog.SetValue) == "function" then
+                pcall(mainTog.SetValue, mainTog, flag)
+            end
+        end,
+    })
+    ctrlBox:AddToggle("cmd_rep_yield_periodic", {
+        Text = "Yield Hero to Periodic Quests",
+        Default = Config.get("rep_yield_to_periodic_quests") ~= false,
+        Tooltip = "Synced toggle to detour Hero Farm for actionable Daily and Weekly quests",
+        Callback = function(val)
+            local flag = val == true
+            Config.set("rep_yield_to_periodic_quests", flag)
+            local mainTog = hub.Toggles and hub.Toggles.rep_yield_to_periodic_quests
+            if mainTog and mainTog.Value ~= flag and type(mainTog.SetValue) == "function" then
+                pcall(mainTog.SetValue, mainTog, flag)
+            end
+        end,
+    })
+
     hub:addPairedButtons(ctrlBox, {
         Text = "Reset Key",
         Tooltip = "Mark Delta key renewed now (saves 24h timer to delta_key_state.json)",
@@ -53725,6 +54635,53 @@ local function buildHeroAndControls(ctx, tab)
                 string.format("[%s] %s (%s)", tostring(status.state), tostring(status.shortText), tostring(status.source)),
                 3,
                 status.locked and "alert-triangle" or "check"
+            )
+        end,
+    })
+
+    ctrlBox:AddInput("cmd_key_hours", {
+        Default = "24",
+        Numeric = true,
+        Finished = false,
+        Text = "Set Key Remaining Hours",
+        Tooltip = "Remaining Delta Key duration in hours (0.1 to 168)",
+        Placeholder = "e.g. 24",
+    })
+    hub:addPairedButtons(ctrlBox, {
+        Text = "Apply Hours",
+        Tooltip = "Set Delta Key remaining hours from the input box above",
+        Func = function()
+            local raw = hub.Options and hub.Options.cmd_key_hours and hub.Options.cmd_key_hours.Value
+            local hrs = tonumber(raw)
+            if not hrs or hrs <= 0 then
+                hub:notify("Delta Key Armor", "Enter a valid number of hours (> 0)", 3, "alert-triangle")
+                return
+            end
+            local ok, status = State.setDeltaKeyRemainingHours(hrs)
+            local freshSnap = TabCommand.getLiveGoalSnapshot()
+            updateKpiGrid(ctx, freshSnap)
+            hub:notify(
+                "Delta Key Armor",
+                ok and ("Key hours set (" .. tostring(status and status.shortText or (tostring(hrs) .. "h")) .. ")") or "Failed to write delta_key_state.json",
+                3,
+                ok and "shield" or "alert-triangle"
+            )
+        end,
+    }, {
+        Text = "Preset 12h",
+        Tooltip = "Quick-set Delta Key remaining timer to 12 hours",
+        Func = function()
+            local ok, status = State.setDeltaKeyRemainingHours(12)
+            if hub.Options and hub.Options.cmd_key_hours and type(hub.Options.cmd_key_hours.SetValue) == "function" then
+                pcall(hub.Options.cmd_key_hours.SetValue, hub.Options.cmd_key_hours, "12")
+            end
+            local freshSnap = TabCommand.getLiveGoalSnapshot()
+            updateKpiGrid(ctx, freshSnap)
+            hub:notify(
+                "Delta Key Armor",
+                ok and ("Key preset 12h (" .. tostring(status and status.shortText or "12h left") .. ")") or "Failed to write delta_key_state.json",
+                3,
+                ok and "shield" or "alert-triangle"
             )
         end,
     })
@@ -54046,6 +55003,70 @@ local function syncGoalBarThreshold(ctx, snap)
     end
 end
 
+function TabCommand.formatHeroRepCardRichText(sharedSnap)
+    local bd = (type(State.getHeroRepBreakdown) == "function") and State.getHeroRepBreakdown() or nil
+    local tier = (bd and tonumber(bd.tier)) or 0
+    local maxTier = (bd and tonumber(bd.maxTier)) or 22
+    local title = tostring((bd and bd.title) or "None")
+    local bonusPct = (bd and tonumber(bd.bonusPct)) or 0
+    local curRep = (bd and tonumber(bd.curRep)) or 0
+    local nextTitle = bd and bd.nextTitle or nil
+    local nextRepReq = bd and tonumber(bd.nextRepReq) or nil
+    local repNeeded = (bd and tonumber(bd.repNeeded)) or 0
+    local estKills = (bd and tonumber(bd.estKillsToNext)) or math.ceil(repNeeded)
+    local nextBonusPct = (bd and tonumber(bd.nextBonusPct)) or bonusPct
+    local hs = (type(sharedSnap) == "table" and type(sharedSnap.heroGrind) == "table") and sharedSnap.heroGrind or nil
+    if hs == nil then
+        local okRep, repSvc = pcall(require, "services/rep_service")
+        if okRep and type(repSvc) == "table" and type(repSvc.getHeroGrindStats) == "function" then
+            local okHs, fetched = pcall(repSvc.getHeroGrindStats)
+            if okHs and type(fetched) == "table" then
+                hs = fetched
+            end
+        end
+    end
+    local kills1h = (hs and tonumber(hs.kills1h)) or 0
+    local sessionKills = tonumber(State.repKills) or 0
+    local totalVillains = tonumber(State.getStat("VillainKilled")) or 0
+    local etaText = tostring((hs and hs.etaText) or "--")
+    local repPerHr = (hs and tonumber(hs.repPerHr)) or 0
+    local lines = {
+        string.format(
+            '<font color="#38BDF8"><b>%s - Tier %d/%d | +%d%% Tokens/min</b></font>',
+            Theme.escapeRichText(title),
+            tier,
+            maxTier,
+            bonusPct
+        ),
+        string.format(
+            'Kills: 1h: <b>%d</b> | Session: <b>%d</b> | Total Villains: <b>%s</b> | +%s/hr',
+            kills1h,
+            sessionKills,
+            State.formatNumber(totalVillains),
+            State.formatNumber(repPerHr)
+        ),
+    }
+    if nextTitle and nextRepReq then
+        table.insert(lines, string.format(
+            '<font color="#F5B82E">Next:</font> %s/%s Rep | ~%d kills left -> <b>%s</b> +%d%% | ETA: %s',
+            State.formatNumber(curRep),
+            State.formatNumber(nextRepReq),
+            estKills,
+            Theme.escapeRichText(tostring(nextTitle)),
+            nextBonusPct,
+            Theme.escapeRichText(etaText)
+        ))
+    else
+        table.insert(lines, string.format(
+            '<font color="#34D399">MAX TIER REACHED:</font> %s Rep | +%d%% Tokens/min',
+            State.formatNumber(curRep),
+            bonusPct
+        ))
+    end
+    table.insert(lines, '<font color="#94A3B8">T5 Lightbringer +25% | T10 Liberator +50% | T15 Morningstar +75% | T22 Savior of Worlds +110%</font>')
+    return table.concat(lines, "\n")
+end
+
 local function buildGoalAndTelemetry(ctx, tab)
     local hub = ctx.hub
     local initSnap = TabCommand.getLiveGoalSnapshot()
@@ -54086,6 +55107,16 @@ local function buildGoalAndTelemetry(ctx, tab)
     end
     ctx.cmdQuestLabel = Theme.enableRichText(goalBox:AddLabel({
         Text = questInitText,
+        DoesWrap = true,
+    }))
+
+    local heroRepBox = hub:addRightGroupbox(tab, "Hero Rep Progression (22-Tier)", "shield")
+    local heroRepInitText = TabCommand.formatHeroRepCardRichText(initSnap)
+    if type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
+    ctx.cmdHeroRepLabel = Theme.enableRichText(heroRepBox:AddLabel({
+        Text = heroRepInitText,
         DoesWrap = true,
     }))
 
@@ -54193,6 +55224,12 @@ function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
             local ok, txt = pcall(TabCommand.formatQuestEtaRichText, snap)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("cmdQuest", ctx.cmdQuestLabel, txt)
+            end
+        end
+        if ctx.cmdHeroRepLabel and Theme.isLabelVisible(ctx.cmdHeroRepLabel) then
+            local ok, txt = pcall(TabCommand.formatHeroRepCardRichText, snap)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("cmdHeroRep", ctx.cmdHeroRepLabel, txt)
             end
         end
         if ctx.cmdCharLabel and Theme.isLabelVisible(ctx.cmdCharLabel) then
@@ -61383,10 +62420,63 @@ function LAZY.buildLauncher()
         end)
     end
 
+    local pauseBtn = Instance.new("TextButton")
+    pauseBtn.Name = "QuickPauseButton"
+    pauseBtn.Size = UDim2.fromOffset(30, 46)
+    pauseBtn.Position = UDim2.fromOffset(56, 6)
+    pauseBtn.BackgroundColor3 = LAZY.SURFACE
+    pauseBtn.AutoButtonColor = false
+    pauseBtn.BorderSizePixel = 0
+    pauseBtn.Active = true
+    pauseBtn.Font = Enum.Font.GothamBold
+    pauseBtn.TextSize = 12
+    pauseBtn.Parent = gui
+
+    local pauseCorner = Instance.new("UICorner")
+    pauseCorner.CornerRadius = UDim.new(0, 8)
+    pauseCorner.Parent = pauseBtn
+
+    local pauseStroke = Instance.new("UIStroke")
+    pauseStroke.Thickness = 1.8
+    pauseStroke.Transparency = 0
+    pauseStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    pauseStroke.Parent = pauseBtn
+
+    local function syncQuickPauseVisual(forceHold)
+        if not pauseBtn.Parent then
+            return
+        end
+        if forceHold == true or UI._mounting == true or State.uiHopHoldActive == true then
+            pauseBtn.Text = "HD"
+            local amber = Color3.fromHex("F5B82E")
+            pauseBtn.TextColor3 = amber
+            pauseStroke.Color = amber
+        elseif State.paused == true then
+            pauseBtn.Text = ">"
+            local red = Color3.fromHex("F87171")
+            pauseBtn.TextColor3 = red
+            pauseStroke.Color = red
+        else
+            pauseBtn.Text = "II"
+            local green = Color3.fromHex("34D399")
+            pauseBtn.TextColor3 = green
+            pauseStroke.Color = green
+        end
+    end
+    syncQuickPauseVisual(false)
+
+    local function toggleLazyPause()
+        local nextP = not (State.paused == true)
+        Config.set("pause_all", nextP)
+        State.setPaused(nextP or State.updateGuardPaused == true)
+        pcall(Config.flushIfDirty, true)
+        syncQuickPauseVisual(false)
+    end
+
     local function clampPos(x, y)
         local cam = Workspace.CurrentCamera
         local vp = (cam and cam.ViewportSize) or Vector2.new(1280, 720)
-        local maxX = math.max(6, vp.X - 52)
+        local maxX = math.max(6, vp.X - 92)
         local maxY = math.max(6, vp.Y - 88)
         return math.clamp(math.floor(x + 0.5), 6, maxX), math.clamp(math.floor(y + 0.5), 6, maxY)
     end
@@ -61397,7 +62487,12 @@ function LAZY.buildLauncher()
     local dragStart = nil
     local startOffX = 0
     local startOffY = 0
+    local pressSeq = 0
+    local longPressFired = false
 
+    table.insert(conns, pauseBtn.Activated:Connect(function()
+        toggleLazyPause()
+    end))
     table.insert(conns, btn.InputBegan:Connect(function(input)
         if dragInput ~= nil then
             return
@@ -61405,9 +62500,18 @@ function LAZY.buildLauncher()
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragInput = input
             dragMoved = false
+            longPressFired = false
+            pressSeq = pressSeq + 1
+            local mySeq = pressSeq
             dragStart = input.Position
             startOffX = btn.Position.X.Offset
             startOffY = btn.Position.Y.Offset
+            task.delay(0.45, function()
+                if dragInput ~= nil and pressSeq == mySeq and not dragMoved and btn.Parent then
+                    longPressFired = true
+                    toggleLazyPause()
+                end
+            end)
         end
     end))
     table.insert(conns, UserInputService.InputChanged:Connect(function(input)
@@ -61426,14 +62530,21 @@ function LAZY.buildLauncher()
             if dragMoved then
                 local nx, ny = clampPos(startOffX + dx, startOffY + dy)
                 btn.Position = UDim2.fromOffset(nx, ny)
+                if pauseBtn.Parent then
+                    pauseBtn.Position = UDim2.fromOffset(nx + 50, ny)
+                end
             end
         end
     end))
     table.insert(conns, UserInputService.InputEnded:Connect(function(input)
         if dragInput ~= nil and input == dragInput then
             local wasMoved = dragMoved
+            local wasLong = longPressFired
             dragInput = nil
-            if not wasMoved then
+            pressSeq = pressSeq + 1
+            if not wasMoved and not wasLong then
+                State.setUiHopHold(true)
+                syncQuickPauseVisual(true)
                 task.defer(UI.mountNow)
             end
         end
@@ -61446,7 +62557,15 @@ function LAZY.buildLauncher()
             return
         end
         if input.KeyCode == Enum.KeyCode.RightShift then
+            State.setUiHopHold(true)
+            syncQuickPauseVisual(true)
             task.defer(UI.mountNow)
+        end
+    end)
+    task.spawn(function()
+        while UI._lazyFab == gui and gui.Parent ~= nil do
+            syncQuickPauseVisual(false)
+            task.wait(0.3)
         end
     end)
 end
@@ -62423,6 +63542,7 @@ local function startLiveRefreshLoop(ctx)
         UI.tabChangedUnsub = ctx.hub:onTabChanged(function()
             lastRefreshAt = {}
             local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
+            State.isUiOpen = mainVisible == true
             local activeTab = (mainVisible and type(ctx.hub.getActiveTabName) == "function" and ctx.hub:getActiveTabName()) or ""
             KillLogService.setUiActive(mainVisible and activeTab == "Survival")
             pcall(refreshActiveTab, ctx, lastRefreshAt, nil)
@@ -62438,6 +63558,7 @@ local function startLiveRefreshLoop(ctx)
             local tStart = os.clock()
             local okTick, tickErr = xpcall(function()
                 local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
+                State.isUiOpen = mainVisible == true
                 local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
                 local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
                 local radarActive = ctx.tacticalRadar ~= nil
@@ -62663,6 +63784,8 @@ function UI.mountNow()
     if hub.isFallback then
         UI._mounted = true
         UI._mounting = false
+        State.isUiOpen = false
+        State.setUiHopHold(false)
         hub:notify("GENESIS", "Obsidian unavailable, running headless", 4)
         return hub
     end
@@ -62676,6 +63799,8 @@ function UI.mountNow()
     schedulePostBootDynamicRefresh(hub, ctx)
     UI._mounted = true
     UI._mounting = false
+    State.isUiOpen = (type(hub.isVisible) == "function" and hub:isVisible() == true)
+    State.setUiHopHold(false)
     return hub
 end
 
@@ -62698,6 +63823,8 @@ function UI.destroy()
     UI.running = false
     UI._mounted = false
     UI._mounting = false
+    State.isUiOpen = false
+    State.setUiHopHold(false)
     KillLogService.setUiActive(false)
     LAZY.destroyLauncher()
     if UI.refreshThread then
@@ -63236,6 +64363,7 @@ local function buildSummaryChecks(report)
         record("v1000PvpGhostStepReady", report.v1000.v1000PvpGhostStepReady == true, report.v1000.v1000PvpGhostStepReady)
         record("v1000ObsidianTurboReady", report.v1000.v1000ObsidianTurboReady == true, report.v1000.instanceCount)
         record("v101ApexHeroReady", report.v1000.v101ApexHeroReady == true, report.v1000.v101ApexHeroReady)
+        record("v102MasterHardeningReady", report.v1000.v102MasterHardeningReady == true, report.v1000.v102MasterHardeningReady)
     end
     if type(report.v920) == "table" then
         record("v920SchemaMigrated", report.v920.schemaMigrated == true, report.v920.schemaVersion)
@@ -64979,6 +66107,14 @@ verifyState.collectV1000Audit = function(svc, trainSvc, _upgradeSvc, _dodgeSvc, 
         and type(trainSvc.getHighPopPoolSize) == "function")
         and ((tonumber(Config.get("config_schema_version")) or 0) >= 1002)
 
+    local okQuest, questSvc = pcall(require, "services/quest_service")
+    local v102MasterHardeningReady = (type(State.isUiHopHoldActive) == "function")
+        and (type(State.getHeroRepBreakdown) == "function")
+        and (type(State.setDeltaKeyRemainingHours) == "function")
+        and (okQuest and type(questSvc) == "table" and type(questSvc.hasActionablePeriodicQuest) == "function")
+        and (trainSvc and type(trainSvc.hasDeadlyApexInServer) == "function")
+        and ((tonumber(Config.get("config_schema_version")) or 0) >= 1003)
+
     return {
         v1000PartialPayReady = partialPayReady,
         v1000Guardian3ArgFixed = guardian3ArgFixed,
@@ -64987,6 +66123,7 @@ verifyState.collectV1000Audit = function(svc, trainSvc, _upgradeSvc, _dodgeSvc, 
         v1000PvpGhostStepReady = pvpGhostStepReady,
         v1000ObsidianTurboReady = obsidianTurboReady,
         v101ApexHeroReady = v101ApexHeroReady,
+        v102MasterHardeningReady = v102MasterHardeningReady,
         footer = "SPTS - Genesis Hub",
         instanceCount = instCount,
     }
