@@ -61,7 +61,7 @@ def collect_build_info(repo_root: Path) -> dict:
 
     return {
         "app": "SPTS",
-        "version": "v9.2.0",
+        "version": "v10.0.0",
         "commit": commit,
         "builtAt": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "repo": "vxmpie/Genesis",
@@ -99,9 +99,9 @@ def collect_modules(base_dir: Path, src_dir: Path) -> list[tuple[str, str]]:
     modules.append(("build_info", render_build_info_lua(collect_build_info(repo_root))))
     utils_dir = base_dir.parent.parent / "utils"
     for mod_name, filename in (
-        ("ui_hub", "ui_hub.lua"),
+        ("sovereign_os", "sovereign_os.lua"),
         ("universal_dumper", "universal_dumper.lua"),
-        ("universal_tab", "universal_tab.lua"),
+        ("reconnect", "reconnect.lua"),
     ):
         util_path = utils_dir / filename
         if not util_path.is_file():
@@ -110,6 +110,8 @@ def collect_modules(base_dir: Path, src_dir: Path) -> list[tuple[str, str]]:
 
     for path in sorted(src_dir.rglob("*.lua")):
         rel = path.relative_to(src_dir).as_posix()
+        if rel.startswith("ui/tab_"):
+            continue
         mod_name = rel[:-4]
         source = path.read_text(encoding="utf-8")
         modules.append((mod_name, source))

@@ -470,8 +470,16 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.2.0"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v10.0.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
+    if type(report.v1000) == "table" then
+        record("v1000PartialPayReady", report.v1000.v1000PartialPayReady == true, report.v1000.v1000PartialPayReady)
+        record("v1000Guardian3ArgFixed", report.v1000.v1000Guardian3ArgFixed == true, report.v1000.v1000Guardian3ArgFixed)
+        record("v1000TokenGiftKindReady", report.v1000.v1000TokenGiftKindReady == true, report.v1000.v1000TokenGiftKindReady)
+        record("v1000F2pBoardParsed", report.v1000.v1000F2pBoardParsed == true, report.v1000.v1000F2pBoardParsed)
+        record("v1000PvpGhostStepReady", report.v1000.v1000PvpGhostStepReady == true, report.v1000.v1000PvpGhostStepReady)
+        record("v1000HeadlessSovereignOsReady", report.v1000.v1000HeadlessSovereignOsReady == true, report.v1000.instanceCount)
+    end
     if type(report.v920) == "table" then
         record("v920SchemaMigrated", report.v920.schemaMigrated == true, report.v920.schemaVersion)
         record("v920PvpClassifierReady", report.v920.pvpClassifierReady == true, report.v920.pvpHunter)
@@ -499,10 +507,11 @@ local function buildSummaryChecks(report)
         record("v890ServerScorePrefersProvenClean", report.v890.serverScorePrefersProvenClean == true, report.v890.scoreSamples)
     end
     if type(report.v880) == "table" then
-        record("v880CliffSimulatorReady", report.v880.cliffSimulatorReady == true, report.v880.cliffSample)
-        record("v880PreResetSprintReady", report.v880.preResetSprintReady == true, report.v880.sprintStatus)
-        record("v880RankGraduationHookReady", report.v880.rankGraduationHookReady == true, report.v880.rankGraduationHookReady)
-        record("v880HeroCardShowsTp", report.v880.heroCardShowsTp == true, report.v880.heroCardShowsTp)
+        local okV = report.v880
+        record("v880CliffSimulatorReady", okV.cliffSimulatorReady == true, okV.cliffSample)
+        record("v880PreResetSprintReady", okV.preResetSprintReady == true, okV.sprintStatus)
+        record("v880RankGraduationHookReady", okV.rankGraduationHookReady == true, okV.rankGraduationHookReady)
+        record("v880HeroCardShowsTp", okV.heroCardShowsTp == true, okV.heroCardShowsTp)
     end
     if type(report.v870) == "table" then
         local fp = type(report.v870.formatPctSamples) == "table" and report.v870.formatPctSamples or {}
@@ -1795,7 +1804,7 @@ function VerifyV135.runFullAuditProbe(services)
 
         local report = {
             app = "SPTS",
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.2.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v10.0.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -2165,9 +2174,61 @@ verifyState.collectV920Audit = function(svc, trainSvc, upgradeSvc, dodgeSvc, gea
     }
 end
 
+verifyState.collectV1000Audit = function(svc, trainSvc, _upgradeSvc, _dodgeSvc, _gearSvc, _perfSvc)
+    local okSos, sosMod = pcall(require, "sovereign_os")
+    local host = type(svc) == "table" and svc.sovereignOs or nil
+    local instCount = 0
+    if type(svc) == "table" and type(svc.getInstanceCount) == "function" then
+        local okCnt, c = pcall(svc.getInstanceCount)
+        instCount = (okCnt and tonumber(c)) or 0
+    elseif host and type(host.getInstanceCount) == "function" then
+        local okCnt, c = pcall(host.getInstanceCount)
+        instCount = (okCnt and tonumber(c)) or 0
+    end
+    local partialBd = (type(State.getMultiplierBreakdown) == "function") and safeCall(State.getMultiplierBreakdown, "FS") or nil
+    local partialPayReady = (type(State.getMultiplierBreakdown) == "function")
+        and (type(partialBd) == "table")
+        and (Config.get("up_partial_pay_enabled") ~= nil)
+
+    local guardianInfo = (type(State.getGuardianInfo) == "function") and safeCall(State.getGuardianInfo) or nil
+    local guardianAp = (trainSvc and type(trainSvc.getGuardianAutopilotStatus) == "function") and safeCall(trainSvc.getGuardianAutopilotStatus) or nil
+    local guardian3ArgFixed = (type(guardianInfo) == "table" and guardianInfo.activeLinkCount ~= nil)
+        and (type(guardianAp) == "table" or type(State.getPlayerGuardian) == "function")
+
+    local giftInfo = (type(State.getPendingTokenGiftInfo) == "function") and safeCall(State.getPendingTokenGiftInfo) or nil
+    local tokenGiftKindReady = (type(State.getPendingTokenGiftInfo) == "function") and (type(giftInfo) == "table") and (giftInfo.amount ~= nil)
+
+    local boardCounts = (type(State.getLeaderboardBoardCounts) == "function") and safeCall(State.getLeaderboardBoardCounts) or nil
+    local f2pBoardParsed = (type(boardCounts) == "table")
+        and (boardCounts.tp ~= nil)
+        and (boardCounts.fs ~= nil)
+        and (boardCounts.bt ~= nil)
+        and (boardCounts.pp ~= nil)
+
+    local okRep, repSvc = pcall(require, "services/rep_service")
+    local pvpGhostStepReady = (type(Movement.tpTo) == "function")
+        and (okRep and type(repSvc) == "table" and type(repSvc.getPvpHunterStats) == "function")
+
+    local footerOk = (okSos and type(sosMod) == "table" and type(sosMod.TOKENS) == "table" and sosMod.TOKENS.DEFAULT_FOOTER == "SPTS - Genesis Hub")
+    local headlessSovereignOsReady = (okSos and type(sosMod) == "table" and type(sosMod.create) == "function")
+        and footerOk
+        and (instCount < 100)
+
+    return {
+        v1000PartialPayReady = partialPayReady,
+        v1000Guardian3ArgFixed = guardian3ArgFixed,
+        v1000TokenGiftKindReady = tokenGiftKindReady,
+        v1000F2pBoardParsed = f2pBoardParsed,
+        v1000PvpGhostStepReady = pvpGhostStepReady,
+        v1000HeadlessSovereignOsReady = headlessSovereignOsReady,
+        footer = footerOk and "SPTS - Genesis Hub" or "mismatch",
+        instanceCount = instCount,
+    }
+end
+
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v9.2.0 already running", nil
+        return false, "Verify v10.0.0 already running", nil
     end
     verifyState.running = true
 
@@ -2188,7 +2249,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v9.2.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v10.0.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -2468,6 +2529,7 @@ function VerifyV135.run(services)
             v900 = collectV900Audit(svc, trainSvc, combatSvc, perfSvc, gearSvc),
             v910 = collectV910Audit(svc, trainSvc),
             v920 = verifyState.collectV920Audit(svc, trainSvc, upgradeSvc, dodgeSvc, gearSvc, perfSvc),
+            v1000 = verifyState.collectV1000Audit(svc, trainSvc, upgradeSvc, dodgeSvc, gearSvc, perfSvc),
             v137 = v137Audit,
             v138 = v138Audit,
             v139 = v139Audit,
@@ -2494,20 +2556,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v9.2.0: %d/%d passed (%d failed)%s",
+            "Verify v10.0.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V820", summary)
+        Watcher.recordAction("VERIFY_V1000", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v9.2.0 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V820_ERR", errMsg)
+        local errMsg = "Verify v10.0.0 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V1000_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
