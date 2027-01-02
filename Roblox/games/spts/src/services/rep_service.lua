@@ -1197,7 +1197,7 @@ function RepService.getTelemetryText()
     local status = tostring(State.getStat("Status") or "Innocent")
     local s = RepService.getServerSummary()
     local st = RepService.getPvpHunterStats()
-    return string.format(
+    local text = string.format(
         "Rep: %s (%s) | Session Kills: %d\nServer: %d Hero / %d Inno / %d Villain | Valid: %d | Target: %s\nAssassin [%s]: 1-Shot %d | Burst %d | Abort %d | Ghost %d | TankCache %d",
         State.formatNumber(rep),
         status,
@@ -1214,6 +1214,21 @@ function RepService.getTelemetryText()
         st.ghostEscapes,
         st.tankCacheCount
     )
+    local okHs, hs = pcall(RepService.getHeroGrindStats)
+    if okHs and type(hs) == "table" then
+        local dbTag = hs.idleDumbbellActive and " [Dumbbell]" or ""
+        text = text .. string.format(
+            "\nHero Grind: +%s Rep/hr | %d kills (1h) | ETA Tier %d: %s | Pool: %d | %s%s",
+            State.formatNumber(tonumber(hs.repPerHr) or 0),
+            tonumber(hs.kills1h) or 0,
+            tonumber(hs.targetTier) or 10,
+            tostring(hs.etaText or "--"),
+            tonumber(hs.poolSize) or 0,
+            tostring(hs.hopState or "IDLE"),
+            dbTag
+        )
+    end
+    return text
 end
 
 -- --- Main Step ---
@@ -1341,8 +1356,12 @@ function RepService.step()
                     return false
                 end
             end
-            if not switchSyncReady then
-                State.setDoing("Hero Opp: Syncing switches...", "Rep")
+            if not switchSyncReady or not areHeroDamageSwitchesConfirmed() then
+                if switchSyncReady and (now - (assassinState.lastSwitchResyncAt or 0)) >= 0.8 then
+                    assassinState.lastSwitchResyncAt = now
+                    applyDamageSwitches(false, true, false)
+                end
+                State.setDoing("Hero Opp: Locking Hero switches...", "Rep")
                 return true
             end
             State.isCombatEngaged = true
@@ -1380,7 +1399,7 @@ function RepService.step()
         return false
     end
 
-    if tostring(Config.get("rep_side") or "") == "Hero Farm" and Config.get("rep_auto_pivot_on_target") == true then
+    if tostring(Config.get("rep_side") or "") == "Hero Farm" and Config.get("rep_auto_pivot_on_target") == true and State.isSaveLoaded() == true then
         local targetTier = math.clamp(math.floor(tonumber(Config.get("rep_hero_target_tier")) or 10), 1, 22)
         if isHeroOppTierEligible() then
             assassinState.pivotedTier = nil

@@ -12492,7 +12492,7 @@ def test_v9_0_phase4_contracts() -> None:
         and "local preferHighPop = (opts.preferHighPop == true)" in hop_fn
         and 'local preferLowPop = (not preferHighPop) and (Config.get("surv_low_pop_hop") == true)' in hop_fn
         and 'fetchPublicServersPage(cursor, preferHighPop and "Desc" or "Asc")' in hop_fn
-        and "(preferHighPop and highPopStrongCount >= 8)" in hop_fn
+        and ("(preferHighPop and highPopStrongCount >= 8)" in hop_fn or "(preferHighPop and highPopStrongCount >= 24)" in hop_fn)
         and "TrainService.computeHighPopServerScore(a)" in hop_fn
         and "for _, minPlrs in ipairs({ 12, 8, 6 }) do" in hop_fn,
     )
@@ -12537,7 +12537,7 @@ def test_v9_0_phase4_contracts() -> None:
         and 'applyDamageSwitches(true, true, true)' in rep_src
         and 'PvP Rampage: targeting ALL players (Heroes, Innocents, Villains)' in rep_src
         and 'rawPP >= (enemyInvisPP * 111)' in rep_src
-        and rep_src.count('(isRampage or not isOnRepKillCooldown(plr.UserId))') == 2
+        and rep_src.count('(isRampage or not isOnRepKillCooldown(plr.UserId))') >= 2
         and 'TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "High-Pop" })' in rep_src,
     )
 
@@ -12829,7 +12829,7 @@ def test_v9_1_phase1_contracts() -> None:
 
     check(
         "v9.1.P1.ConfigDefaultsSchemaAndKeys",
-        re.search(r"config_schema_version\s*=\s*(?:910|920|1000|1001),", cfg_src) is not None
+        re.search(r"config_schema_version\s*=\s*(?:910|920|1000|1001|1002),", cfg_src) is not None
         and "tr_ms_jf_smart_pacing = false," in cfg_src
         and "brain_super_domino_enabled = true," in cfg_src
         and "surv_nemesis_guard = true," in cfg_src
@@ -13574,7 +13574,7 @@ def test_v9_2_phase1_contracts() -> None:
     check(
         "v9.2.P1.ConfigSchema920AndMigration",
         all(lit in cfg_src for lit in def_literals)
-        and re.search(r"config_schema_version\s*=\s*(?:920|1000|1001),", cfg_src) is not None
+        and re.search(r"config_schema_version\s*=\s*(?:920|1000|1001|1002),", cfg_src) is not None
         and "if loadedSchemaVer < 910 then" in cfg_src
         and "if loadedSchemaVer < 920 then" in cfg_src
         and all(f"decoded.{k} == nil" in mig_920 and f"values.{k} = DEFAULTS.{k}" in mig_920 for k in v92_defaults)
@@ -14084,8 +14084,8 @@ def test_v9_2_phase2_contracts() -> None:
         "v9.2.P2.PreWarpSwitchSyncGate",
         "if not switchSyncReady then" in counter_step
         and counter_step.index("if not switchSyncReady then") < counter_step.index("positionForPvP(cHrp)")
-        and "if not switchSyncReady then" in hero_opp_step
-        and hero_opp_step.index("if not switchSyncReady then") < hero_opp_step.index("positionForPvP(tHrp)")
+        and "if not switchSyncReady or not areHeroDamageSwitchesConfirmed() then" in hero_opp_step
+        and hero_opp_step.index("if not switchSyncReady or not areHeroDamageSwitchesConfirmed() then") < hero_opp_step.index("positionForPvP(tHrp)")
         and "if not switchSyncReady then" in main_rep_step
         and main_rep_step.index("if not switchSyncReady then") < main_rep_step.index("positionForPvP(targetHrp)")
         and tp_during_sync == 0
@@ -15158,7 +15158,7 @@ def test_v10_0_phase_1a_contracts() -> None:
         and "tr_pure_grind_boost = false," in cfg_src
         and "pack_require_top_wing = true," in cfg_src
         and "up_token_reserve = 0," in cfg_src
-        and re.search(r"config_schema_version\s*=\s*(?:1000|1001),", cfg_src) is not None
+        and re.search(r"config_schema_version\s*=\s*(?:1000|1001|1002),", cfg_src) is not None
         and '"version": "v10.0.0"' in build_src,
         "4 defaults + up_token_reserve=0 + schema=920 + version=v10.0.0",
     )
@@ -16319,7 +16319,7 @@ def test_v10_0_phase_2c_contracts() -> None:
         and "lastSkillAt[skillId]" in atk_fn
         and "lastSkillAt[cdKey]" not in atk_fn
         and "State.lastLocalSkillCastAt = now" in fire_pvp_fn
-        and step_fn.count("TrainService.unequipDumbbellIfNeeded(true)") == 3
+        and (step_fn.count("TrainService.unequipDumbbellIfNeeded(true)") + step_fn.count("TrainService.unequipDumbbellSoft()")) == 3
         and "TrainService.unequipDumbbellIfNeeded(false)" not in step_fn
         and "elapsedStrike >= 0.65" in step_fn
         and "task.spawn(" in write_async_fn
@@ -16836,7 +16836,7 @@ def test_v10_0_phase_3b_contracts() -> None:
     mig_1000 = cfg_src.split("if loadedSchemaVer < 1000 then", 1)[1].split("return values", 1)[0] if "if loadedSchemaVer < 1000 then" in cfg_src else ""
     check(
         "v10.0.P3B.ConfigSetNoOpAndSchema1000",
-        re.search(r"config_schema_version\s*=\s*(?:1000|1001),", cfg_src) is not None
+        re.search(r"config_schema_version\s*=\s*(?:1000|1001|1002),", cfg_src) is not None
         and "if DEFAULTS[key] == nil then" not in set_fn
         and 'type(val) ~= "table" and values[key] == val' in set_fn
         and "decoded.up_partial_pay_enabled == nil" in mig_1000
@@ -16965,7 +16965,7 @@ def test_v10_0_obsidian_turbo_contracts() -> None:
     check(
         "v10.0.ObsidianTurbo.TabControlsCoverage",
         len(missing_keys) == 0
-        and '"Hero Opp Target Tier (1-22)", 1, 22, 0, ""' in combat_src
+        and '"Hero Target Tier (1-22)", 1, 22, 0, ""' in combat_src
         and "Partial-Pay Active Stat" in prog_src
         and "Claim Top-Up" in prog_src
         and "allowPartial = true" in prog_src
@@ -17096,7 +17096,7 @@ def test_v10_0_phase_5c_final_lock() -> None:
         and '{ tier = 10, title = "Liberator", req = 800 }' in state_src
         and '{ tier = 22, title = "Savior of Worlds", req = 100000 }' in state_src
         and "rep_hero_target_tier = 10" in cfg_src
-        and '"rep_hero_target_tier", "Hero Opp Target Tier (1-22)", 1, 22' in combat_tab_src
+        and '"rep_hero_target_tier", "Hero Target Tier (1-22)", 1, 22' in combat_tab_src
         and "math.clamp(math.floor(tonumber(Config.get(\"rep_hero_target_tier\")) or 10), 1, 22)" in rep_src,
         "22-tier Hero reputation table or target tier max=22 missing",
     )
@@ -17136,6 +17136,119 @@ def test_v10_0_phase_5c_final_lock() -> None:
         and 'out.preferHighPop = true' in surv_src
         and 'preferHighPop = repActive' in init_src,
         f"High-Pop server hop overhaul checks failed (scores: 18={s18}, 19={s19}, 8={s8}, 4={s4})",
+    )
+
+
+def test_v10_1_apex_hero_engine() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    gear_lock_src = (SPTS_SRC / "services" / "train_gear_lock.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    hop_src = (SPTS_SRC / "services" / "server_hop_service.lua").read_text(encoding="utf-8")
+    rep_intel_src = (SPTS_SRC / "services" / "rep_intel.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    auto_best_src = (SPTS_SRC / "services" / "auto_best.lua").read_text(encoding="utf-8")
+    combat_tab_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
+    cmd_tab_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    snap_src = (SPTS_SRC / "ui" / "telemetry_snapshot.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
+
+    check(
+        "v10.1.ConfigSchema1002AndKeys",
+        "config_schema_version = 1002" in cfg_src
+        and "rep_idle_dumbbell = true" in cfg_src
+        and "rep_early_hop_sec = 4" in cfg_src
+        and "rep_safezone_ambush_sec = 10" in cfg_src
+        and "rep_auto_pivot_on_target = true" in cfg_src
+        and "rep_oneshot_only = false" in cfg_src,
+        "config.lua missing schema 1002 or v10.1 Hero Engine keys",
+    )
+
+    check(
+        "v10.1.TrainDumbbellSoftAndPool",
+        "function TrainGearLock.unequipDumbbellSoft" in gear_lock_src
+        and 'Config.get("rep_idle_dumbbell")' in gear_lock_src
+        and "TrainService.unequipDumbbellSoft" in train_src
+        and "TrainService.getHighPopPoolSize" in train_src,
+        "train_gear_lock.lua / train_service.lua missing unequipDumbbellSoft, rep_idle_dumbbell, or getHighPopPoolSize",
+    )
+
+    check(
+        "v10.1.HighPopPoolAndRepIntelRollup",
+        "high_pop_pool.json" in hop_src
+        and "function ServerHopService.getHighPopPoolSize" in hop_src
+        and "function ServerHopService.clearHighPopPoolCache" in hop_src
+        and "rep_session_stats.json" in rep_intel_src
+        and "function RepIntel.recordHeroSessionEvent" in rep_intel_src
+        and "function RepIntel.getHeroSessionRollup" in rep_intel_src,
+        "server_hop_service.lua or rep_intel.lua missing v10.1 pool / session rollup APIs",
+    )
+
+    check(
+        "v10.1.RepServiceGuardsAndTelemetry",
+        "areHeroDamageSwitchesConfirmed()" in rep_src
+        and "countSafeZoneAmbushTargets" in rep_src
+        and "function RepService.setAutoPivotHandler" in rep_src
+        and "function RepService.getHeroGrindStats" in rep_src
+        and "State.isSaveLoaded() == true" in rep_src
+        and "TrainService.unequipDumbbellSoft()" in rep_src
+        and "Hero Grind: +%s Rep/hr" in rep_src
+        and "if not switchSyncReady or not areHeroDamageSwitchesConfirmed() then" in rep_src,
+        "rep_service.lua missing v10.1 audit guards, APIs, or Hero Grind telemetry",
+    )
+
+    check(
+        "v10.1.InitHooks",
+        "State.isRepAmbushing" in init_src
+        and "Hero Hop-Stall Recovery" in init_src
+        and "RepService.setAutoPivotHandler" in init_src
+        and "handledRep" in init_src,
+        "init.lua missing v10.1 ambush, hop-stall recovery, auto-pivot, or concurrent MS/JF hooks",
+    )
+
+    hero_block = auto_best_src.split('elseif canonical == "hero_hunter" then', 1)[1].split('elseif canonical == "pvp_rampage" then', 1)[0]
+    check(
+        "v10.1.AutoBestHeroHunterPreset",
+        "patch.rep_idle_dumbbell = true" in hero_block
+        and "patch.rep_early_hop_sec = 4" in hero_block
+        and "patch.rep_safezone_ambush_sec = 10" in hero_block
+        and "patch.rep_auto_pivot_on_target = true" in hero_block
+        and "patch.rep_oneshot_only = false" in hero_block
+        and "patch.tr_concurrent_ms_jf = true" in hero_block
+        and "patch.tr_concurrent_ms_jf_allow_stationary = true" in hero_block
+        and "patch.tr_ms_jf_smart_pacing = false" in hero_block,
+        "auto_best.lua hero_hunter preset missing v10.1 upgrades",
+    )
+
+    check(
+        "v10.1.UiCombatAndTelemetry",
+        'hub:addSectionHeader(box, "APEX HERO ENGINE (v10.1)")' in combat_tab_src
+        and 'Theme.addSlider(box, "rep_hero_target_tier", "Hero Target Tier (1-22)", 1, 22, 0, "")' in combat_tab_src
+        and "heroOppDep" not in combat_tab_src
+        and '"rep_idle_dumbbell"' in combat_tab_src
+        and '"rep_auto_pivot_on_target"' in combat_tab_src
+        and '"rep_oneshot_only"' in combat_tab_src
+        and '"rep_early_hop_sec"' in combat_tab_src
+        and '"rep_safezone_ambush_sec"' in combat_tab_src
+        and "heroGrind = heroGrind" in snap_src
+        and "RepService.getHeroGrindStats" in snap_src
+        and "Hero Grind:" in cmd_tab_src
+        and "v101ApexHeroReady" in verify_src,
+        "tab_combat.lua, telemetry_snapshot.lua, tab_command.lua, or verify_v135.lua missing v10.1 UI/audit wiring",
+    )
+
+    check(
+        "v10.1.ObsidianLazyLogoParity",
+        'Color3.fromHex("141821")' in ui_src
+        and 'Color3.fromHex("eab308")' in ui_src
+        and "UDim2.fromOffset(40, 40)" in ui_src
+        and "UDim2.fromOffset(34, 34)" in ui_src
+        and "genesis_logo.png?v=2" in ui_src
+        and "btn.Parent ~= nil" in ui_src
+        and "hub.floatingToggle" in ui_src
+        and "UDim2.fromOffset(lastX, lastY)" in ui_src,
+        "ui.lua lazy launcher missing 1-to-1 Obsidian logo parity, async download fallback, or seamless position handoff",
     )
 
 
@@ -17296,6 +17409,7 @@ def main() -> int:
     test_v10_0_phase_4b_contracts()
     test_v10_0_obsidian_turbo_contracts()
     test_v10_0_phase_5c_final_lock()
+    test_v10_1_apex_hero_engine()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

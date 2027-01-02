@@ -1070,6 +1070,30 @@ function TabCommand.formatQuestEtaRichText(sharedSnap)
         end
     end
 
+    if Config.get("rep_enabled") == true and tostring(Config.get("rep_side") or "") == "Hero Farm" then
+        local hs = (type(sharedSnap) == "table" and type(sharedSnap.heroGrind) == "table") and sharedSnap.heroGrind or nil
+        if hs == nil then
+            local okRep, repSvc = pcall(require, "services/rep_service")
+            if okRep and type(repSvc) == "table" and type(repSvc.getHeroGrindStats) == "function" then
+                local okHs, fetched = pcall(repSvc.getHeroGrindStats)
+                if okHs and type(fetched) == "table" then
+                    hs = fetched
+                end
+            end
+        end
+        if type(hs) == "table" then
+            table.insert(lines, string.format(
+                '<font color="#38BDF8"><b>Hero Grind:</b></font> +%s Rep/hr | %d kills (1h) | ETA T%d: %s | Pool: %d | %s',
+                State.formatNumber(tonumber(hs.repPerHr) or 0),
+                tonumber(hs.kills1h) or 0,
+                tonumber(hs.targetTier) or 10,
+                Theme.escapeRichText(tostring(hs.etaText or "--")),
+                tonumber(hs.poolSize) or 0,
+                Theme.escapeRichText(tostring(hs.hopState or "IDLE"))
+            ))
+        end
+    end
+
     return table.concat(lines, "\n")
 end
 

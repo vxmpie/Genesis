@@ -10,6 +10,7 @@ local BrainService = require("services/brain_service")
 local CombatService = require("services/combat_service")
 local GearService = require("services/gear_service")
 local QuestService = require("services/quest_service")
+local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 
@@ -334,6 +335,11 @@ local function buildFull(now)
         brainDecision = nil
     end
 
+    local okHero, heroGrind = pcall(RepService.getHeroGrindStats)
+    if not okHero or type(heroGrind) ~= "table" then
+        heroGrind = nil
+    end
+
     local okPerf, perf = pcall(Watcher.getPerfSnapshot)
     if not okPerf or type(perf) ~= "table" then
         perf = { fps = getCheapFps(), ramMB = 0, workspaceChildren = 0, buckets = {} }
@@ -385,6 +391,7 @@ local function buildFull(now)
         pendingTokenGift = tonumber(pendingGift.amount) or 0,
         guardian = guardian,
         brainDecision = brainDecision,
+        heroGrind = heroGrind,
         perf = perf,
         fps = math.floor(tonumber(perf.fps) or getCheapFps()),
         rates = rates,

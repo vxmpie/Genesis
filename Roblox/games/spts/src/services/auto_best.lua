@@ -258,6 +258,14 @@ function AutoBest.computeBestPatch(profileName)
         patch.rep_hop_when_empty = true
         patch.rep_hop_cooldown = 12
         patch.rep_hero_target_tier = 10
+        patch.rep_idle_dumbbell = true
+        patch.rep_early_hop_sec = 4
+        patch.rep_safezone_ambush_sec = 10
+        patch.rep_auto_pivot_on_target = true
+        patch.rep_oneshot_only = false
+        patch.tr_concurrent_ms_jf = true
+        patch.tr_concurrent_ms_jf_allow_stationary = true
+        patch.tr_ms_jf_smart_pacing = false
         patch.rep_oneshot_mult = 5.0
         patch.rep_ghost_escape = true
         patch.rep_apex_bystander_veto = true

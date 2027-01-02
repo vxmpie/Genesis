@@ -45,8 +45,11 @@ local SLEEP_FLOAT_SEC = 1.5
 local SLEEP_HIDDEN_SEC = 2.5
 local LAZY = {
     FAB_NAME = "GenesisLazyObsidianFab",
-    SURFACE = Color3.fromHex("12151E"),
-    GOLD = Color3.fromHex("F5B82E"),
+    SURFACE = Color3.fromHex("141821"),
+    GOLD = Color3.fromHex("eab308"),
+    LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png?v=2",
+    LOGO_DIR = "GenesisHub/assets",
+    LOGO_SAVE_PATH = "GenesisHub/assets/genesis_logo_v2.png",
     LOGOS = {
         "GenesisHub/assets/genesis_logo_v2.png",
         "GenesisHub/assets/genesis_logo.png",
@@ -236,8 +239,8 @@ function LAZY.buildLauncher()
 
     local btn = Instance.new("TextButton")
     btn.Name = "LauncherButton"
-    btn.Size = UDim2.fromOffset(42, 42)
-    btn.Position = UDim2.new(0, 14, 0.5, -21)
+    btn.Size = UDim2.fromOffset(40, 40)
+    btn.Position = UDim2.new(0, 14, 0.5, -20)
     btn.BackgroundColor3 = LAZY.SURFACE
     btn.AutoButtonColor = false
     btn.BorderSizePixel = 0
@@ -245,39 +248,67 @@ function LAZY.buildLauncher()
     btn.Parent = gui
 
     local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 10)
+    corner.CornerRadius = UDim.new(0, 8)
     corner.Parent = btn
 
     local stroke = Instance.new("UIStroke")
     stroke.Color = LAZY.GOLD
-    stroke.Thickness = 1.5
-    stroke.Transparency = 0.15
+    stroke.Thickness = 1.8
+    stroke.Transparency = 0
+    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     stroke.Parent = btn
+
+    local logo = Instance.new("ImageLabel")
+    logo.Name = "Logo"
+    logo.Size = UDim2.fromOffset(34, 34)
+    logo.AnchorPoint = Vector2.new(0.5, 0.5)
+    logo.Position = UDim2.fromScale(0.5, 0.5)
+    logo.BackgroundTransparency = 1
+    logo.ScaleType = Enum.ScaleType.Fit
+    logo.Parent = btn
+
+    local logoCorner = Instance.new("UICorner")
+    logoCorner.CornerRadius = UDim.new(0, 6)
+    logoCorner.Parent = logo
 
     local asset = LAZY.resolveLogoAsset()
     if type(asset) == "string" and #asset > 0 then
         btn.Text = ""
-        local logo = Instance.new("ImageLabel")
-        logo.Name = "Logo"
-        logo.Size = UDim2.fromOffset(26, 26)
-        logo.AnchorPoint = Vector2.new(0.5, 0.5)
-        logo.Position = UDim2.fromScale(0.5, 0.5)
-        logo.BackgroundTransparency = 1
         logo.Image = asset
-        logo.ScaleType = Enum.ScaleType.Fit
-        logo.Parent = btn
     else
         btn.Text = "G"
         btn.Font = Enum.Font.GothamBold
         btn.TextSize = 18
         btn.TextColor3 = LAZY.GOLD
+        task.spawn(function()
+            if type(writefile) ~= "function" then
+                return
+            end
+            if type(makefolder) == "function" then
+                pcall(makefolder, "GenesisHub")
+                pcall(makefolder, LAZY.LOGO_DIR)
+            end
+            local okGet, bytes = pcall(function()
+                return game:HttpGet(LAZY.LOGO_URL)
+            end)
+            if okGet and type(bytes) == "string" and #bytes > 64 then
+                local okWrite = pcall(writefile, LAZY.LOGO_SAVE_PATH, bytes)
+                if okWrite and btn.Parent ~= nil then
+                    local freshAsset = LAZY.resolveLogoAsset()
+                    if type(freshAsset) == "string" and #freshAsset > 0 and btn.Parent ~= nil then
+                        logo.Image = freshAsset
+                        btn.Text = ""
+                    end
+                end
+            end
+        end)
     end
 
     local function clampPos(x, y)
         local cam = Workspace.CurrentCamera
         local vp = (cam and cam.ViewportSize) or Vector2.new(1280, 720)
-        local maxX = math.max(6, vp.X - 48)
-        local maxY = math.max(6, vp.Y - 48)
+        local maxX = math.max(6, vp.X - 46)
+        local maxY = math.max(6, vp.Y - 46)
         return math.clamp(math.floor(x + 0.5), 6, maxX), math.clamp(math.floor(y + 0.5), 6, maxY)
     end
 
@@ -1517,6 +1548,14 @@ function UI.mountNow()
         return UI.hub
     end
     UI._mounting = true
+    local lastX, lastY = nil, nil
+    if UI._lazyFab and typeof(UI._lazyFab) == "Instance" then
+        local fabBtn = UI._lazyFab:FindFirstChild("LauncherButton")
+        if fabBtn and fabBtn:IsA("GuiObject") then
+            lastX = math.floor(fabBtn.AbsolutePosition.X + 0.5)
+            lastY = math.floor(fabBtn.AbsolutePosition.Y + 0.5)
+        end
+    end
     LAZY.destroyLauncher()
 
     local hub = UIHub.create({
@@ -1529,6 +1568,15 @@ function UI.mountNow()
             Config.flushIfDirty(true)
         end,
     })
+    if lastX ~= nil and lastY ~= nil and hub and hub.floatingToggle then
+        local target = (typeof(hub.floatingToggle) == "Instance" and hub.floatingToggle:IsA("GuiObject") and hub.floatingToggle)
+            or (type(hub.floatingToggle) == "table" and (hub.floatingToggle.Button or hub.floatingToggle.Holder or hub.floatingToggle.Frame))
+        if target and typeof(target) == "Instance" and target:IsA("GuiObject") then
+            pcall(function()
+                target.Position = UDim2.fromOffset(lastX, lastY)
+            end)
+        end
+    end
     UI.hub = hub
     bindServices(hub)
 

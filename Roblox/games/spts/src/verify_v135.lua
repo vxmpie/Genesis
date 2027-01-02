@@ -479,6 +479,7 @@ local function buildSummaryChecks(report)
         record("v1000F2pBoardParsed", report.v1000.v1000F2pBoardParsed == true, report.v1000.v1000F2pBoardParsed)
         record("v1000PvpGhostStepReady", report.v1000.v1000PvpGhostStepReady == true, report.v1000.v1000PvpGhostStepReady)
         record("v1000ObsidianTurboReady", report.v1000.v1000ObsidianTurboReady == true, report.v1000.instanceCount)
+        record("v101ApexHeroReady", report.v1000.v101ApexHeroReady == true, report.v1000.v101ApexHeroReady)
     end
     if type(report.v920) == "table" then
         record("v920SchemaMigrated", report.v920.schemaMigrated == true, report.v920.schemaVersion)
@@ -2215,6 +2216,12 @@ verifyState.collectV1000Audit = function(svc, trainSvc, _upgradeSvc, _dodgeSvc, 
     local lazyBootKeyOk = (Config.get("ui_boot_collapsed") ~= nil)
     local hubReady = okHub and type(hubMod) == "table" and type(hubMod.create) == "function"
     local obsidianTurboReady = hubReady and lazyBootKeyOk
+    local v101ApexHeroReady = (okRep and type(repSvc) == "table"
+        and type(repSvc.getHeroGrindStats) == "function"
+        and type(repSvc.setAutoPivotHandler) == "function")
+        and (trainSvc and type(trainSvc.unequipDumbbellSoft) == "function"
+        and type(trainSvc.getHighPopPoolSize) == "function")
+        and ((tonumber(Config.get("config_schema_version")) or 0) >= 1002)
 
     return {
         v1000PartialPayReady = partialPayReady,
@@ -2223,6 +2230,7 @@ verifyState.collectV1000Audit = function(svc, trainSvc, _upgradeSvc, _dodgeSvc, 
         v1000F2pBoardParsed = f2pBoardParsed,
         v1000PvpGhostStepReady = pvpGhostStepReady,
         v1000ObsidianTurboReady = obsidianTurboReady,
+        v101ApexHeroReady = v101ApexHeroReady,
         footer = "SPTS - Genesis Hub",
         instanceCount = instCount,
     }
