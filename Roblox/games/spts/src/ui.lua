@@ -306,10 +306,63 @@ function LAZY.buildLauncher()
         end)
     end
 
+    local pauseBtn = Instance.new("TextButton")
+    pauseBtn.Name = "QuickPauseButton"
+    pauseBtn.Size = UDim2.fromOffset(30, 46)
+    pauseBtn.Position = UDim2.fromOffset(56, 6)
+    pauseBtn.BackgroundColor3 = LAZY.SURFACE
+    pauseBtn.AutoButtonColor = false
+    pauseBtn.BorderSizePixel = 0
+    pauseBtn.Active = true
+    pauseBtn.Font = Enum.Font.GothamBold
+    pauseBtn.TextSize = 12
+    pauseBtn.Parent = gui
+
+    local pauseCorner = Instance.new("UICorner")
+    pauseCorner.CornerRadius = UDim.new(0, 8)
+    pauseCorner.Parent = pauseBtn
+
+    local pauseStroke = Instance.new("UIStroke")
+    pauseStroke.Thickness = 1.8
+    pauseStroke.Transparency = 0
+    pauseStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    pauseStroke.Parent = pauseBtn
+
+    local function syncQuickPauseVisual(forceHold)
+        if not pauseBtn.Parent then
+            return
+        end
+        if forceHold == true or UI._mounting == true or State.uiHopHoldActive == true then
+            pauseBtn.Text = "HD"
+            local amber = Color3.fromHex("F5B82E")
+            pauseBtn.TextColor3 = amber
+            pauseStroke.Color = amber
+        elseif State.paused == true then
+            pauseBtn.Text = ">"
+            local red = Color3.fromHex("F87171")
+            pauseBtn.TextColor3 = red
+            pauseStroke.Color = red
+        else
+            pauseBtn.Text = "II"
+            local green = Color3.fromHex("34D399")
+            pauseBtn.TextColor3 = green
+            pauseStroke.Color = green
+        end
+    end
+    syncQuickPauseVisual(false)
+
+    local function toggleLazyPause()
+        local nextP = not (State.paused == true)
+        Config.set("pause_all", nextP)
+        State.setPaused(nextP or State.updateGuardPaused == true)
+        pcall(Config.flushIfDirty, true)
+        syncQuickPauseVisual(false)
+    end
+
     local function clampPos(x, y)
         local cam = Workspace.CurrentCamera
         local vp = (cam and cam.ViewportSize) or Vector2.new(1280, 720)
-        local maxX = math.max(6, vp.X - 52)
+        local maxX = math.max(6, vp.X - 92)
         local maxY = math.max(6, vp.Y - 88)
         return math.clamp(math.floor(x + 0.5), 6, maxX), math.clamp(math.floor(y + 0.5), 6, maxY)
     end
@@ -320,7 +373,12 @@ function LAZY.buildLauncher()
     local dragStart = nil
     local startOffX = 0
     local startOffY = 0
+    local pressSeq = 0
+    local longPressFired = false
 
+    table.insert(conns, pauseBtn.Activated:Connect(function()
+        toggleLazyPause()
+    end))
     table.insert(conns, btn.InputBegan:Connect(function(input)
         if dragInput ~= nil then
             return
@@ -328,9 +386,18 @@ function LAZY.buildLauncher()
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragInput = input
             dragMoved = false
+            longPressFired = false
+            pressSeq = pressSeq + 1
+            local mySeq = pressSeq
             dragStart = input.Position
             startOffX = btn.Position.X.Offset
             startOffY = btn.Position.Y.Offset
+            task.delay(0.45, function()
+                if dragInput ~= nil and pressSeq == mySeq and not dragMoved and btn.Parent then
+                    longPressFired = true
+                    toggleLazyPause()
+                end
+            end)
         end
     end))
     table.insert(conns, UserInputService.InputChanged:Connect(function(input)
@@ -349,14 +416,21 @@ function LAZY.buildLauncher()
             if dragMoved then
                 local nx, ny = clampPos(startOffX + dx, startOffY + dy)
                 btn.Position = UDim2.fromOffset(nx, ny)
+                if pauseBtn.Parent then
+                    pauseBtn.Position = UDim2.fromOffset(nx + 50, ny)
+                end
             end
         end
     end))
     table.insert(conns, UserInputService.InputEnded:Connect(function(input)
         if dragInput ~= nil and input == dragInput then
             local wasMoved = dragMoved
+            local wasLong = longPressFired
             dragInput = nil
-            if not wasMoved then
+            pressSeq = pressSeq + 1
+            if not wasMoved and not wasLong then
+                State.setUiHopHold(true)
+                syncQuickPauseVisual(true)
                 task.defer(UI.mountNow)
             end
         end
@@ -369,7 +443,15 @@ function LAZY.buildLauncher()
             return
         end
         if input.KeyCode == Enum.KeyCode.RightShift then
+            State.setUiHopHold(true)
+            syncQuickPauseVisual(true)
             task.defer(UI.mountNow)
+        end
+    end)
+    task.spawn(function()
+        while UI._lazyFab == gui and gui.Parent ~= nil do
+            syncQuickPauseVisual(false)
+            task.wait(0.3)
         end
     end)
 end
@@ -1346,6 +1428,7 @@ local function startLiveRefreshLoop(ctx)
         UI.tabChangedUnsub = ctx.hub:onTabChanged(function()
             lastRefreshAt = {}
             local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
+            State.isUiOpen = mainVisible == true
             local activeTab = (mainVisible and type(ctx.hub.getActiveTabName) == "function" and ctx.hub:getActiveTabName()) or ""
             KillLogService.setUiActive(mainVisible and activeTab == "Survival")
             pcall(refreshActiveTab, ctx, lastRefreshAt, nil)
@@ -1361,6 +1444,7 @@ local function startLiveRefreshLoop(ctx)
             local tStart = os.clock()
             local okTick, tickErr = xpcall(function()
                 local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
+                State.isUiOpen = mainVisible == true
                 local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
                 local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
                 local radarActive = ctx.tacticalRadar ~= nil
@@ -1586,6 +1670,8 @@ function UI.mountNow()
     if hub.isFallback then
         UI._mounted = true
         UI._mounting = false
+        State.isUiOpen = false
+        State.setUiHopHold(false)
         hub:notify("GENESIS", "Obsidian unavailable, running headless", 4)
         return hub
     end
@@ -1599,6 +1685,8 @@ function UI.mountNow()
     schedulePostBootDynamicRefresh(hub, ctx)
     UI._mounted = true
     UI._mounting = false
+    State.isUiOpen = (type(hub.isVisible) == "function" and hub:isVisible() == true)
+    State.setUiHopHold(false)
     return hub
 end
 
@@ -1621,6 +1709,8 @@ function UI.destroy()
     UI.running = false
     UI._mounted = false
     UI._mounting = false
+    State.isUiOpen = false
+    State.setUiHopHold(false)
     KillLogService.setUiActive(false)
     LAZY.destroyLauncher()
     if UI.refreshThread then

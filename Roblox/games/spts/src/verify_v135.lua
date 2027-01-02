@@ -480,6 +480,7 @@ local function buildSummaryChecks(report)
         record("v1000PvpGhostStepReady", report.v1000.v1000PvpGhostStepReady == true, report.v1000.v1000PvpGhostStepReady)
         record("v1000ObsidianTurboReady", report.v1000.v1000ObsidianTurboReady == true, report.v1000.instanceCount)
         record("v101ApexHeroReady", report.v1000.v101ApexHeroReady == true, report.v1000.v101ApexHeroReady)
+        record("v102MasterHardeningReady", report.v1000.v102MasterHardeningReady == true, report.v1000.v102MasterHardeningReady)
     end
     if type(report.v920) == "table" then
         record("v920SchemaMigrated", report.v920.schemaMigrated == true, report.v920.schemaVersion)
@@ -2223,6 +2224,14 @@ verifyState.collectV1000Audit = function(svc, trainSvc, _upgradeSvc, _dodgeSvc, 
         and type(trainSvc.getHighPopPoolSize) == "function")
         and ((tonumber(Config.get("config_schema_version")) or 0) >= 1002)
 
+    local okQuest, questSvc = pcall(require, "services/quest_service")
+    local v102MasterHardeningReady = (type(State.isUiHopHoldActive) == "function")
+        and (type(State.getHeroRepBreakdown) == "function")
+        and (type(State.setDeltaKeyRemainingHours) == "function")
+        and (okQuest and type(questSvc) == "table" and type(questSvc.hasActionablePeriodicQuest) == "function")
+        and (trainSvc and type(trainSvc.hasDeadlyApexInServer) == "function")
+        and ((tonumber(Config.get("config_schema_version")) or 0) >= 1003)
+
     return {
         v1000PartialPayReady = partialPayReady,
         v1000Guardian3ArgFixed = guardian3ArgFixed,
@@ -2231,6 +2240,7 @@ verifyState.collectV1000Audit = function(svc, trainSvc, _upgradeSvc, _dodgeSvc, 
         v1000PvpGhostStepReady = pvpGhostStepReady,
         v1000ObsidianTurboReady = obsidianTurboReady,
         v101ApexHeroReady = v101ApexHeroReady,
+        v102MasterHardeningReady = v102MasterHardeningReady,
         footer = "SPTS - Genesis Hub",
         instanceCount = instCount,
     }

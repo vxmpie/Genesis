@@ -253,7 +253,7 @@ function AutoBest.computeBestPatch(profileName)
         patch.rep_prioritize_revenge = true
         patch.rep_safe_only = true
         patch.rep_fs_safety_mult = 1.5
-        patch.rep_position_mode = "Stick Behind"
+        patch.rep_position_mode = "Natural Sniper"
         patch.rep_train_when_empty = false
         patch.rep_hop_when_empty = true
         patch.rep_hop_cooldown = 12
@@ -263,13 +263,16 @@ function AutoBest.computeBestPatch(profileName)
         patch.rep_safezone_ambush_sec = 10
         patch.rep_auto_pivot_on_target = true
         patch.rep_oneshot_only = false
+        patch.rep_yield_to_periodic_quests = true
+        patch.rep_predator_shield = true
+        patch.rep_safezone_staging = true
         patch.tr_concurrent_ms_jf = true
         patch.tr_concurrent_ms_jf_allow_stationary = true
         patch.tr_ms_jf_smart_pacing = false
         patch.rep_oneshot_mult = 5.0
         patch.rep_ghost_escape = true
         patch.rep_apex_bystander_veto = true
-        patch.rep_bystander_radius = 300
+        patch.rep_bystander_radius = 500
         patch.rep_abort_hp_pct = 55
         patch.surv_prox_train_enabled = false
         patch.surv_prox_farm_enabled = false

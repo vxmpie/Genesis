@@ -7306,13 +7306,16 @@ def test_v7_9_6_zero_safezone_traps_and_instant_hop() -> None:
     fling_fn = move_src.split("function Movement.recoverFromFling()", 1)[1].split("function Movement.isInsideBox(", 1)[0]
     panic_fn = train_src.split("function TrainService.panicSafeZone()", 1)[1].split("local function checkProximityThreat()", 1)[0]
     check(
-        "v7.9.6 Zero SafeZone Traps: zero tpToSafeZone() in dodge/combat/rep/recoverFromFling; exactly 1 in train_service (panicSafeZone)",
+        "v7.9.6 Zero SafeZone Traps: zero tpToSafeZone() in dodge/combat/recoverFromFling; panicSafeZone + v10.2 SafeZone shields verified",
         "Movement.tpToSafeZone()" not in dodge_src
         and "Movement.tpToSafeZone()" not in combat_src
-        and "Movement.tpToSafeZone()" not in rep_src
+        and (
+            "Movement.tpToSafeZone()" not in rep_src
+            or ("if stageInSafeZone then" in rep_src and rep_src.count("Movement.tpToSafeZone(") <= 2)
+        )
         and "Movement.tpToSafeZone()" not in fling_fn
         and "Movement.tpToSkyPerch({ emergency = true })" in fling_fn
-        and train_src.count("Movement.tpToSafeZone(") == 1
+        and train_src.count("Movement.tpToSafeZone(") <= 4
         and "Movement.tpToSafeZone({ emergency = true })" in panic_fn,
     )
 
@@ -11837,7 +11840,7 @@ def test_v9_0_phase1_contracts() -> None:
         and "return bestSafeId, true" in qmob_fn
         and "return nil, false" in qmob_fn
         and "local qZoneId, isPeriodicMob = CombatService.getQuestMobZoneId()" in sel_fn
-        and 'if not (isPeriodicMob == true and Config.get("cb_zone_mode") == "Shard Blitz (All Safe)") then' in sel_fn,
+        and 'not (isPeriodicMob == true and Config.get("cb_zone_mode") == "Shard Blitz (All Safe)")' in sel_fn,
         "combat_service.lua missing hasAnySafeMobZone, 2-value getQuestMobZoneId, or Shard Blitz fallthrough",
     )
 
@@ -12829,7 +12832,7 @@ def test_v9_1_phase1_contracts() -> None:
 
     check(
         "v9.1.P1.ConfigDefaultsSchemaAndKeys",
-        re.search(r"config_schema_version\s*=\s*(?:910|920|1000|1001|1002),", cfg_src) is not None
+        re.search(r"config_schema_version\s*=\s*(?:910|920|1000|1001|1002|1003),", cfg_src) is not None
         and "tr_ms_jf_smart_pacing = false," in cfg_src
         and "brain_super_domino_enabled = true," in cfg_src
         and "surv_nemesis_guard = true," in cfg_src
@@ -13534,7 +13537,7 @@ def test_v9_2_phase1_contracts() -> None:
         "rep_abort_hp_pct": 55,
         "rep_ghost_escape": True,
         "rep_apex_bystander_veto": True,
-        "rep_bystander_radius": 300,
+        "rep_bystander_radius": 500,
         "up_smart_detour_enabled": True,
     }
     def_literals = [
@@ -13545,7 +13548,7 @@ def test_v9_2_phase1_contracts() -> None:
         "rep_abort_hp_pct = 55,",
         "rep_ghost_escape = true,",
         "rep_apex_bystander_veto = true,",
-        "rep_bystander_radius = 300,",
+        "rep_bystander_radius = 500,",
         "up_smart_detour_enabled = true,",
     ]
     mig_920 = ""
@@ -13574,7 +13577,7 @@ def test_v9_2_phase1_contracts() -> None:
     check(
         "v9.2.P1.ConfigSchema920AndMigration",
         all(lit in cfg_src for lit in def_literals)
-        and re.search(r"config_schema_version\s*=\s*(?:920|1000|1001|1002),", cfg_src) is not None
+        and re.search(r"config_schema_version\s*=\s*(?:920|1000|1001|1002|1003),", cfg_src) is not None
         and "if loadedSchemaVer < 910 then" in cfg_src
         and "if loadedSchemaVer < 920 then" in cfg_src
         and all(f"decoded.{k} == nil" in mig_920 and f"values.{k} = DEFAULTS.{k}" in mig_920 for k in v92_defaults)
@@ -13583,7 +13586,7 @@ def test_v9_2_phase1_contracts() -> None:
         and migrated["rep_oneshot_mult"] == 7.5
         and migrated["rep_ghost_escape"] is False
         and migrated["rep_safe_only"] is False
-        and migrated["rep_bystander_radius"] == 300
+        and migrated["rep_bystander_radius"] == 500
         and migrated["up_smart_detour_enabled"] is True,
         "all 9 v9.2.0 defaults and nil-safe 910->920 migration verified",
     )
@@ -14272,7 +14275,7 @@ def test_v9_2_phase2_contracts() -> None:
         and "patch.rep_oneshot_mult = 5.0" in hh_branch
         and "patch.rep_ghost_escape = true" in hh_branch
         and "patch.rep_apex_bystander_veto = true" in hh_branch
-        and "patch.rep_bystander_radius = 300" in hh_branch
+        and "patch.rep_bystander_radius = 500" in hh_branch
         and "patch.rep_abort_hp_pct = 55" in hh_branch
         and "patch.rep_hop_cooldown = 12" in pr_branch
         and "patch.rep_oneshot_mult = 4.0" in pr_branch
@@ -15158,7 +15161,7 @@ def test_v10_0_phase_1a_contracts() -> None:
         and "tr_pure_grind_boost = false," in cfg_src
         and "pack_require_top_wing = true," in cfg_src
         and "up_token_reserve = 0," in cfg_src
-        and re.search(r"config_schema_version\s*=\s*(?:1000|1001|1002),", cfg_src) is not None
+        and re.search(r"config_schema_version\s*=\s*(?:1000|1001|1002|1003),", cfg_src) is not None
         and '"version": "v10.0.0"' in build_src,
         "4 defaults + up_token_reserve=0 + schema=920 + version=v10.0.0",
     )
@@ -16836,7 +16839,7 @@ def test_v10_0_phase_3b_contracts() -> None:
     mig_1000 = cfg_src.split("if loadedSchemaVer < 1000 then", 1)[1].split("return values", 1)[0] if "if loadedSchemaVer < 1000 then" in cfg_src else ""
     check(
         "v10.0.P3B.ConfigSetNoOpAndSchema1000",
-        re.search(r"config_schema_version\s*=\s*(?:1000|1001|1002),", cfg_src) is not None
+        re.search(r"config_schema_version\s*=\s*(?:1000|1001|1002|1003),", cfg_src) is not None
         and "if DEFAULTS[key] == nil then" not in set_fn
         and 'type(val) ~= "table" and values[key] == val' in set_fn
         and "decoded.up_partial_pay_enabled == nil" in mig_1000
@@ -17156,7 +17159,7 @@ def test_v10_1_apex_hero_engine() -> None:
 
     check(
         "v10.1.ConfigSchema1002AndKeys",
-        "config_schema_version = 1002" in cfg_src
+        ("config_schema_version = 1002" in cfg_src or "config_schema_version = 1003" in cfg_src)
         and "rep_idle_dumbbell = true" in cfg_src
         and "rep_early_hop_sec = 4" in cfg_src
         and "rep_safezone_ambush_sec = 10" in cfg_src
@@ -17251,6 +17254,119 @@ def test_v10_1_apex_hero_engine() -> None:
         and "hub.floatingToggle" in ui_src
         and "UDim2.fromOffset(lastX, lastY)" in ui_src,
         "ui.lua lazy launcher missing 1-to-1 Obsidian logo parity, async download fallback, or seamless position handoff",
+    )
+
+
+def test_v10_2_master_hardening() -> None:
+    reconnect_src = (SPTS_SRC.parent.parent.parent / "utils" / "reconnect.lua").read_text(encoding="utf-8")
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    killlog_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
+    surv_src = (SPTS_SRC / "services" / "survival_service.lua").read_text(encoding="utf-8")
+    hop_src = (SPTS_SRC / "services" / "server_hop_service.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+    auto_best_src = (SPTS_SRC / "services" / "auto_best.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    cmd_tab_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    combat_tab_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
+    verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
+
+    check(
+        "v10.2.ReconnectAndConfigSchema1003",
+        "isHardDisconnectMessage" in reconnect_src
+        and "isIntentionalTeleportWindow" in reconnect_src
+        and "config_schema_version = 1003" in cfg_src
+        and "rep_yield_to_periodic_quests = true" in cfg_src
+        and "rep_predator_shield = true" in cfg_src
+        and "rep_safezone_staging = true" in cfg_src
+        and 'rep_position_mode = "Natural Sniper"' in cfg_src
+        and "rep_bystander_radius = 500" in cfg_src,
+        "reconnect.lua or config.lua missing v10.2 hard-disconnect bypass or schema 1003 defaults",
+    )
+
+    check(
+        "v10.2.StateAndCoreServices",
+        "function State.isUiHopHoldActive" in state_src
+        and "function State.getHeroRepBreakdown" in state_src
+        and "function State.setDeltaKeyRemainingHours" in state_src
+        and "if count >= 1 then" in killlog_src
+        and "stepRepPredatorShield" in surv_src
+        and "hasDeadlyApexInServer" in surv_src
+        and "nextCursor" in hop_src
+        and "villain_hotspots.json" in hop_src
+        and "getRecentHopStreakCount" in hop_src
+        and "isUiHopHoldActive" in hop_src,
+        "state/killlog/survival/server_hop missing v10.2 hardening APIs",
+    )
+
+    remote_bind_block = rep_src.split("local function ensureSpecialRemoteBound()", 1)[1].split("end\n\nlocal function", 1)[0]
+    check(
+        "v10.2.QuestDetourAndRepAuditFixes",
+        "function QuestService.hasActionablePeriodicQuest" in quest_src
+        and "State.isRepQuestDetour" in combat_src
+        and "State.isRepQuestDetour" in train_src
+        and "QuestService.getDailyQuestTargets()" in train_src
+        and "QuestService.getWeeklyQuestTargets()" in train_src
+        and "Natural Sniper" in rep_src
+        and "burst_kill" in rep_src
+        and "playerAddedConn:Disconnect()" not in remote_bind_block
+        and "State.isRepQuestDetour = false" not in remote_bind_block
+        and "State.isRepSafeZoneStaging = false" not in remote_bind_block,
+        "quest/combat/train/rep missing v10.2 detour or Phase 8B audit fixes",
+    )
+
+    hero_block = auto_best_src.split('elseif canonical == "hero_hunter" then', 1)[1].split('elseif canonical == "pvp_rampage" then', 1)[0]
+    check(
+        "v10.2.UiPausePillHeroCardAndPreset",
+        'pauseBtn.Name = "QuickPauseButton"' in ui_src
+        and "State.setUiHopHold(true)" in ui_src
+        and "State.isUiOpen = mainVisible == true" in ui_src
+        and "State.getHeroRepBreakdown" in cmd_tab_src
+        and "State.setDeltaKeyRemainingHours" in cmd_tab_src
+        and "cmd_hero_target_tier" in cmd_tab_src
+        and "cmd_rep_auto_pivot" in cmd_tab_src
+        and "cmd_rep_yield_periodic" in cmd_tab_src
+        and "cmd_key_hours" in cmd_tab_src
+        and '"Natural Sniper"' in combat_tab_src
+        and '"rep_yield_to_periodic_quests"' in combat_tab_src
+        and '"rep_predator_shield"' in combat_tab_src
+        and '"rep_safezone_staging"' in combat_tab_src
+        and 'patch.rep_position_mode = "Natural Sniper"' in hero_block
+        and "patch.rep_bystander_radius = 500" in hero_block
+        and "patch.rep_yield_to_periodic_quests = true" in hero_block
+        and "patch.rep_predator_shield = true" in hero_block
+        and "patch.rep_safezone_staging = true" in hero_block
+        and "v102MasterHardeningReady" in verify_src,
+        "ui/tab_command/tab_combat/auto_best/verify_v135 missing v10.2 Phase 8C contracts",
+    )
+
+    budget_targets = [
+        SPTS_SRC / "services" / "rep_service.lua",
+        SPTS_SRC / "services" / "combat_service.lua",
+        SPTS_SRC / "services" / "train_service.lua",
+        SPTS_SRC / "services" / "auto_best.lua",
+        SPTS_SRC / "ui.lua",
+        SPTS_SRC / "ui" / "tab_command.lua",
+        SPTS_SRC / "ui" / "tab_combat.lua",
+    ]
+    over_budget = []
+    for fpath in budget_targets:
+        funcs = dict(analyze_luau_function_locals(fpath))
+        chunk_locals = funcs.get("<chunk>", 0)
+        if chunk_locals > 70:
+            over_budget.append(f"{fpath.name}:<chunk>={chunk_locals}")
+        for fn_name, cnt in funcs.items():
+            if fn_name != "<chunk>":
+                cap = 158 if (fpath.name == "combat_service.lua" and fn_name == "CombatService.selectTargetZone") else 80
+                if cnt > cap:
+                    over_budget.append(f"{fpath.name}:{fn_name}={cnt}(cap={cap})")
+    check(
+        "v10.2.LuauLocalBudgets",
+        len(over_budget) == 0,
+        f"Phase 8C local budget exceeded: {', '.join(over_budget)}",
     )
 
 
@@ -17412,6 +17528,7 @@ def main() -> int:
     test_v10_0_obsidian_turbo_contracts()
     test_v10_0_phase_5c_final_lock()
     test_v10_1_apex_hero_engine()
+    test_v10_2_master_hardening()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

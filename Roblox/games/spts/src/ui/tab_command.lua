@@ -1491,6 +1491,51 @@ local function buildHeroAndControls(ctx, tab)
         end,
     })
 
+    hub:addSectionHeader(ctrlBox, "HERO & DELTA KEY")
+    ctrlBox:AddSlider("cmd_hero_target_tier", {
+        Text = "Hero Target Tier (1-22)",
+        Default = math.clamp(math.floor(tonumber(Config.get("rep_hero_target_tier")) or 10), 1, 22),
+        Min = 1,
+        Max = 22,
+        Rounding = 0,
+        Suffix = "",
+        Compact = true,
+        Callback = function(val)
+            local tier = math.clamp(math.floor(tonumber(val) or 10 + 0.5), 1, 22)
+            Config.set("rep_hero_target_tier", tier)
+            local mainOpt = hub.Options and hub.Options.rep_hero_target_tier
+            if mainOpt and tonumber(mainOpt.Value) ~= tier and type(mainOpt.SetValue) == "function" then
+                pcall(mainOpt.SetValue, mainOpt, tier)
+            end
+        end,
+    })
+    ctrlBox:AddToggle("cmd_rep_auto_pivot", {
+        Text = "Auto-Pivot at Target Tier",
+        Default = Config.get("rep_auto_pivot_on_target") == true,
+        Tooltip = "Synced toggle for Auto-Pivot to Best AFK when Hero Rep target tier is reached",
+        Callback = function(val)
+            local flag = val == true
+            Config.set("rep_auto_pivot_on_target", flag)
+            local mainTog = hub.Toggles and hub.Toggles.rep_auto_pivot_on_target
+            if mainTog and mainTog.Value ~= flag and type(mainTog.SetValue) == "function" then
+                pcall(mainTog.SetValue, mainTog, flag)
+            end
+        end,
+    })
+    ctrlBox:AddToggle("cmd_rep_yield_periodic", {
+        Text = "Yield Hero to Periodic Quests",
+        Default = Config.get("rep_yield_to_periodic_quests") ~= false,
+        Tooltip = "Synced toggle to detour Hero Farm for actionable Daily and Weekly quests",
+        Callback = function(val)
+            local flag = val == true
+            Config.set("rep_yield_to_periodic_quests", flag)
+            local mainTog = hub.Toggles and hub.Toggles.rep_yield_to_periodic_quests
+            if mainTog and mainTog.Value ~= flag and type(mainTog.SetValue) == "function" then
+                pcall(mainTog.SetValue, mainTog, flag)
+            end
+        end,
+    })
+
     hub:addPairedButtons(ctrlBox, {
         Text = "Reset Key",
         Tooltip = "Mark Delta key renewed now (saves 24h timer to delta_key_state.json)",
@@ -1517,6 +1562,53 @@ local function buildHeroAndControls(ctx, tab)
                 string.format("[%s] %s (%s)", tostring(status.state), tostring(status.shortText), tostring(status.source)),
                 3,
                 status.locked and "alert-triangle" or "check"
+            )
+        end,
+    })
+
+    ctrlBox:AddInput("cmd_key_hours", {
+        Default = "24",
+        Numeric = true,
+        Finished = false,
+        Text = "Set Key Remaining Hours",
+        Tooltip = "Remaining Delta Key duration in hours (0.1 to 168)",
+        Placeholder = "e.g. 24",
+    })
+    hub:addPairedButtons(ctrlBox, {
+        Text = "Apply Hours",
+        Tooltip = "Set Delta Key remaining hours from the input box above",
+        Func = function()
+            local raw = hub.Options and hub.Options.cmd_key_hours and hub.Options.cmd_key_hours.Value
+            local hrs = tonumber(raw)
+            if not hrs or hrs <= 0 then
+                hub:notify("Delta Key Armor", "Enter a valid number of hours (> 0)", 3, "alert-triangle")
+                return
+            end
+            local ok, status = State.setDeltaKeyRemainingHours(hrs)
+            local freshSnap = TabCommand.getLiveGoalSnapshot()
+            updateKpiGrid(ctx, freshSnap)
+            hub:notify(
+                "Delta Key Armor",
+                ok and ("Key hours set (" .. tostring(status and status.shortText or (tostring(hrs) .. "h")) .. ")") or "Failed to write delta_key_state.json",
+                3,
+                ok and "shield" or "alert-triangle"
+            )
+        end,
+    }, {
+        Text = "Preset 12h",
+        Tooltip = "Quick-set Delta Key remaining timer to 12 hours",
+        Func = function()
+            local ok, status = State.setDeltaKeyRemainingHours(12)
+            if hub.Options and hub.Options.cmd_key_hours and type(hub.Options.cmd_key_hours.SetValue) == "function" then
+                pcall(hub.Options.cmd_key_hours.SetValue, hub.Options.cmd_key_hours, "12")
+            end
+            local freshSnap = TabCommand.getLiveGoalSnapshot()
+            updateKpiGrid(ctx, freshSnap)
+            hub:notify(
+                "Delta Key Armor",
+                ok and ("Key preset 12h (" .. tostring(status and status.shortText or "12h left") .. ")") or "Failed to write delta_key_state.json",
+                3,
+                ok and "shield" or "alert-triangle"
             )
         end,
     })
@@ -1838,6 +1930,70 @@ local function syncGoalBarThreshold(ctx, snap)
     end
 end
 
+function TabCommand.formatHeroRepCardRichText(sharedSnap)
+    local bd = (type(State.getHeroRepBreakdown) == "function") and State.getHeroRepBreakdown() or nil
+    local tier = (bd and tonumber(bd.tier)) or 0
+    local maxTier = (bd and tonumber(bd.maxTier)) or 22
+    local title = tostring((bd and bd.title) or "None")
+    local bonusPct = (bd and tonumber(bd.bonusPct)) or 0
+    local curRep = (bd and tonumber(bd.curRep)) or 0
+    local nextTitle = bd and bd.nextTitle or nil
+    local nextRepReq = bd and tonumber(bd.nextRepReq) or nil
+    local repNeeded = (bd and tonumber(bd.repNeeded)) or 0
+    local estKills = (bd and tonumber(bd.estKillsToNext)) or math.ceil(repNeeded)
+    local nextBonusPct = (bd and tonumber(bd.nextBonusPct)) or bonusPct
+    local hs = (type(sharedSnap) == "table" and type(sharedSnap.heroGrind) == "table") and sharedSnap.heroGrind or nil
+    if hs == nil then
+        local okRep, repSvc = pcall(require, "services/rep_service")
+        if okRep and type(repSvc) == "table" and type(repSvc.getHeroGrindStats) == "function" then
+            local okHs, fetched = pcall(repSvc.getHeroGrindStats)
+            if okHs and type(fetched) == "table" then
+                hs = fetched
+            end
+        end
+    end
+    local kills1h = (hs and tonumber(hs.kills1h)) or 0
+    local sessionKills = tonumber(State.repKills) or 0
+    local totalVillains = tonumber(State.getStat("VillainKilled")) or 0
+    local etaText = tostring((hs and hs.etaText) or "--")
+    local repPerHr = (hs and tonumber(hs.repPerHr)) or 0
+    local lines = {
+        string.format(
+            '<font color="#38BDF8"><b>%s - Tier %d/%d | +%d%% Tokens/min</b></font>',
+            Theme.escapeRichText(title),
+            tier,
+            maxTier,
+            bonusPct
+        ),
+        string.format(
+            'Kills: 1h: <b>%d</b> | Session: <b>%d</b> | Total Villains: <b>%s</b> | +%s/hr',
+            kills1h,
+            sessionKills,
+            State.formatNumber(totalVillains),
+            State.formatNumber(repPerHr)
+        ),
+    }
+    if nextTitle and nextRepReq then
+        table.insert(lines, string.format(
+            '<font color="#F5B82E">Next:</font> %s/%s Rep | ~%d kills left -> <b>%s</b> +%d%% | ETA: %s',
+            State.formatNumber(curRep),
+            State.formatNumber(nextRepReq),
+            estKills,
+            Theme.escapeRichText(tostring(nextTitle)),
+            nextBonusPct,
+            Theme.escapeRichText(etaText)
+        ))
+    else
+        table.insert(lines, string.format(
+            '<font color="#34D399">MAX TIER REACHED:</font> %s Rep | +%d%% Tokens/min',
+            State.formatNumber(curRep),
+            bonusPct
+        ))
+    end
+    table.insert(lines, '<font color="#94A3B8">T5 Lightbringer +25% | T10 Liberator +50% | T15 Morningstar +75% | T22 Savior of Worlds +110%</font>')
+    return table.concat(lines, "\n")
+end
+
 local function buildGoalAndTelemetry(ctx, tab)
     local hub = ctx.hub
     local initSnap = TabCommand.getLiveGoalSnapshot()
@@ -1878,6 +2034,16 @@ local function buildGoalAndTelemetry(ctx, tab)
     end
     ctx.cmdQuestLabel = Theme.enableRichText(goalBox:AddLabel({
         Text = questInitText,
+        DoesWrap = true,
+    }))
+
+    local heroRepBox = hub:addRightGroupbox(tab, "Hero Rep Progression (22-Tier)", "shield")
+    local heroRepInitText = TabCommand.formatHeroRepCardRichText(initSnap)
+    if type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
+    ctx.cmdHeroRepLabel = Theme.enableRichText(heroRepBox:AddLabel({
+        Text = heroRepInitText,
         DoesWrap = true,
     }))
 
@@ -1985,6 +2151,12 @@ function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
             local ok, txt = pcall(TabCommand.formatQuestEtaRichText, snap)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("cmdQuest", ctx.cmdQuestLabel, txt)
+            end
+        end
+        if ctx.cmdHeroRepLabel and Theme.isLabelVisible(ctx.cmdHeroRepLabel) then
+            local ok, txt = pcall(TabCommand.formatHeroRepCardRichText, snap)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("cmdHeroRep", ctx.cmdHeroRepLabel, txt)
             end
         end
         if ctx.cmdCharLabel and Theme.isLabelVisible(ctx.cmdCharLabel) then

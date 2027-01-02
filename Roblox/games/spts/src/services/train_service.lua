@@ -1079,12 +1079,35 @@ function TrainService.resolveTargetStat()
         end
     end
     local preTarget = nil
-    if State.isRepQuestDetour == true and type(QuestService.hasActionablePeriodicQuest) == "function" then
-        local qHas, qKind, _, qStat = QuestService.hasActionablePeriodicQuest()
-        if qHas == true and qKind == "Stat" and qStat then
-            zonePushState.activeInfo = nil
-            tsState.breakpointSnipe = nil
-            return qStat, "rep_quest_detour"
+    if State.isRepQuestDetour == true then
+        local qBuckets = {
+            { enabled = Config.get("q_auto_daily") ~= false, list = QuestService.getDailyQuestTargets() },
+            { enabled = Config.get("q_auto_weekly") ~= false, list = QuestService.getWeeklyQuestTargets() },
+        }
+        for _, bucket in ipairs(qBuckets) do
+            if bucket.enabled and type(bucket.list) == "table" then
+                for _, row in ipairs(bucket.list) do
+                    if type(row) == "table" and row.eligible == true and row.met ~= true and row.kind ~= "alive" then
+                        local keyLow = string.lower(tostring(row.questKey or row.name or ""))
+                        local isIgnored = string.find(keyLow, "alive", 1, true) ~= nil
+                            or string.find(keyLow, "playtime", 1, true) ~= nil
+                            or string.find(keyLow, "pvp", 1, true) ~= nil
+                            or string.find(keyLow, "killplayer", 1, true) ~= nil
+                            or string.find(keyLow, "reputation", 1, true) ~= nil
+                        if not isIgnored then
+                            if (row.kind == "extra" or row.isPeriodicMob == true) and Config.get("q_auto_periodic_mob") ~= false then
+                                zonePushState.activeInfo = nil
+                                tsState.breakpointSnipe = nil
+                                return nil, "quest_mob"
+                            elseif row.kind == "stat" and type(row.statCode) == "string" and #row.statCode > 0 then
+                                zonePushState.activeInfo = nil
+                                tsState.breakpointSnipe = nil
+                                return row.statCode, "rep_quest_detour"
+                            end
+                        end
+                    end
+                end
+            end
         end
     end
     if mode == "Quest Priority Auto" or mode == "Main Quest Auto" then

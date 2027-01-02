@@ -157,14 +157,6 @@ local function ensureSpecialRemoteBound()
         end)
         pvpNetState.remoteConn = nil
     end
-    if assassinState.playerAddedConn then
-        pcall(function()
-            assassinState.playerAddedConn:Disconnect()
-        end)
-        assassinState.playerAddedConn = nil
-    end
-    State.isRepQuestDetour = false
-    State.isRepSafeZoneStaging = false
     pvpNetState.boundRemote = remote
     local ok, conn = pcall(function()
         return remote.OnClientEvent:Connect(function(arg1, arg2, arg3, arg4)

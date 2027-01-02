@@ -239,7 +239,7 @@ local function buildPvpRepSubTab(ctx, box)
     Theme.bindDependency(hub, safeDep, { { safeTog or "rep_safe_only", true } })
 
     box:AddDropdown("rep_position_mode", {
-        Values = { "Stick Behind", "Hover Above" },
+        Values = { "Natural Sniper", "Stick Behind", "Hover Above" },
         Default = Config.get("rep_position_mode"),
         Text = "PvP Positioning Mode",
         Callback = function(val)
@@ -260,6 +260,9 @@ local function buildPvpRepSubTab(ctx, box)
     Theme.addToggle(box, "rep_idle_dumbbell", "Idle Dumbbell Lift While Scanning/Ambush", "Lift your best Dumbbell safely while scanning or waiting on SafeZone ambush")
     Theme.addToggle(box, "rep_auto_pivot_on_target", "Auto-Pivot to Best AFK at Target Tier", "Automatically switch back to Best AFK once target Hero Rep Tier is reached")
     Theme.addToggle(box, "rep_oneshot_only", "One-Shot Only (Zero-Risk)", "Only engage guaranteed one-shot PvP targets and skip burst probes")
+    Theme.addToggle(box, "rep_yield_to_periodic_quests", "Yield Hero Farm to Daily & Weekly Quests", "Temporarily detour Hero Farm to complete actionable Daily and Weekly quests")
+    Theme.addToggle(box, "rep_predator_shield", "APEX Chaser Predator Shield (450m/700m)", "Evade to SafeZone and hop if a deadly APEX chaser approaches within 450m/700m")
+    Theme.addToggle(box, "rep_safezone_staging", "SafeZone Staging When APEX In Server", "Stage inside SafeZone while monitoring villains when a deadly APEX player is present")
     hub:addSectionHeader(box, "PHANTOM ASSASSIN (v9.2)")
     Theme.addToggle(box, "rep_ghost_escape", "Ghost Escape After Kill / Abort", "Instantly warp to a randomized safe decoy point and re-cloak after 1-shot kills or tank aborts")
     local apexVetoTog = Theme.addToggle(box, "rep_apex_bystander_veto", "APEX Bystander Veto", "Skip PvP targets when a dangerous APEX player is within bystander radius")

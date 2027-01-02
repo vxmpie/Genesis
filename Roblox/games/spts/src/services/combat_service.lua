@@ -819,9 +819,10 @@ function CombatService.hasActiveWork()
         end
     end
     local trMode = Config.get("tr_mode")
-    if Config.get("tr_enabled") == true
-        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
-        and Config.get("cb_quest_override") == true
+    if State.isRepQuestDetour == true
+        or (Config.get("tr_enabled") == true
+            and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
+            and Config.get("cb_quest_override") == true)
     then
         local qZoneId = CombatService.getQuestMobZoneId()
         if qZoneId then
@@ -904,15 +905,18 @@ function CombatService.selectTargetZone(readOnly)
     end
 
     local trMode = Config.get("tr_mode")
-    if Config.get("tr_enabled") == true
-        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
-        and Config.get("cb_quest_override") == true
+    if State.isRepQuestDetour == true
+        or (Config.get("tr_enabled") == true
+            and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
+            and Config.get("cb_quest_override") == true)
     then
         local qZoneId, isPeriodicMob = CombatService.getQuestMobZoneId()
         if qZoneId then
             local qz = CombatModes.findZoneById(zones, qZoneId)
             if qz and CombatService.isZoneSafe(qz) then
-                if not (isPeriodicMob == true and Config.get("cb_zone_mode") == "Shard Blitz (All Safe)") then
+                if State.isRepQuestDetour == true
+                    or not (isPeriodicMob == true and Config.get("cb_zone_mode") == "Shard Blitz (All Safe)")
+                then
                     return qz, "quest"
                 end
             end
