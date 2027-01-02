@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v10.0.0",
-    commit = "a8218dd",
-    builtAt = "2027-01-02 11:22",
+    commit = "b338217",
+    builtAt = "2027-01-02 11:37",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "b338217", date = "2027-01-02", message = "feat(spts): add headless boot toggle and floating Sovereign launcher icon" },
+        { hash = "07eb6a3", date = "2027-01-02", message = "build(spts): bundle clean v10.0.0 Sovereign Apex main.lua from a8218dd" },
         { hash = "a8218dd", date = "2027-01-02", message = "fix(spts): v10.0 Phase 5C Wave 5 blockers, always-fast MS/JF, 22-tier Hero & true High-Pop server hop" },
         { hash = "b936fa6", date = "2027-01-02", message = "build(spts): bundle v10.0.0 main.lua from adc8f54" },
         { hash = "adc8f54", date = "2027-01-02", message = "feat(spts): ship SPTS v10.0.0 Sovereign Apex (v1.41 + Native Sovereign OS)" },
         { hash = "51659f3", date = "2027-01-02", message = "feat(spts): v10.0 Phase 5A build Command, Farm & Defense Sovereign OS workspaces" },
         { hash = "f08ccb1", date = "2027-01-01", message = "feat(spts): v10.0 Phase 4B single-pass TelemetrySnapshot, touch Radar & v1.41 Oracle" },
         { hash = "88323b8", date = "2027-01-01", message = "feat(ui): v10.0 Phase 4A build Genesis Sovereign OS headless native UI kernel" },
-        { hash = "faa296d", date = "2027-01-01", message = "build(spts): bundle Wave 3 (Phase 3A-3C, 42 modules) main.lua from 89646f5" },
-        { hash = "89646f5", date = "2027-01-01", message = "fix(spts): v10.0 Phase 3C Wave 3 polish (Workspace local, in-place Dodge conns, fast Upgrade gate & clean Milestone filter)" },
     },
 }
 end
@@ -4082,9 +4082,15 @@ function MiniHud.build(kernel, opts)
     function pill:isDrawerOpen()
         return expanded == true
     end
+    function pill:isVisible()
+        return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true and bar ~= nil and bar.Visible == true
+    end
     function pill:setVisible(vis)
         H.elevateIdentity()
         bar.Visible = (vis == true)
+        if type(kernel._syncLauncherVisibility) == "function" then
+            kernel:_syncLauncherVisibility()
+        end
     end
     function pill:destroy()
         H.disconnectAll(conns)
@@ -4269,6 +4275,9 @@ function AfkScreen.build(kernel, opts)
     function ctrl:setVisible(vis)
         H.elevateIdentity()
         gui.Enabled = (vis == true)
+        if type(kernel._syncLauncherVisibility) == "function" then
+            kernel:_syncLauncherVisibility()
+        end
     end
     function ctrl:isVisible()
         return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true
@@ -4371,6 +4380,143 @@ function AfkScreen.build(kernel, opts)
     table.insert(conns, { Disconnect = unsubAccent })
 
     return ctrl
+end
+
+-- --- Floating Launcher Icon (4-5 Instances) ---
+local Launcher = {}
+
+function Launcher.build(kernel, opts)
+    local uiRoot = H.getUiRoot()
+    H.destroyOldGui(uiRoot, "GenesisSovereignFab")
+    H.elevateIdentity()
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "GenesisSovereignFab"
+    gui.DisplayOrder = 52
+    gui.IgnoreGuiInset = true
+    gui.ResetOnSpawn = false
+    gui.Enabled = false
+    gui.Parent = uiRoot
+
+    local btn = Instance.new("TextButton")
+    btn.Name = "FabButton"
+    btn.Size = UDim2.fromOffset(42, 42)
+    btn.Position = UDim2.new(0, 14, 0.5, -21)
+    btn.BackgroundColor3 = TOKENS.SURFACE
+    btn.AutoButtonColor = false
+    btn.BorderSizePixel = 0
+    btn.Active = true
+    btn.Parent = gui
+    H.corner(btn, 10)
+    local btnStroke = H.stroke(btn, kernel:getAccentColor(), 1.5, 0.15)
+
+    local asset = H.resolveLogoAsset()
+    local hasLogo = (type(asset) == "string" and #asset > 0)
+    if hasLogo then
+        btn.Text = ""
+        local logo = Instance.new("ImageLabel")
+        logo.Name = "Logo"
+        logo.Size = UDim2.fromOffset(26, 26)
+        logo.AnchorPoint = Vector2.new(0.5, 0.5)
+        logo.Position = UDim2.fromScale(0.5, 0.5)
+        logo.BackgroundTransparency = 1
+        logo.Image = asset
+        logo.ScaleType = Enum.ScaleType.Fit
+        logo.Parent = btn
+    else
+        btn.Text = "G"
+        btn.FontFace = TOKENS.FONT_BOLD
+        btn.TextSize = 18
+        btn.TextColor3 = kernel:getAccentColor()
+    end
+
+    local function clampPos(x, y)
+        local vp = H.getViewportSize()
+        local maxX = math.max(6, vp.X - 48)
+        local maxY = math.max(6, vp.Y - 48)
+        return math.clamp(math.floor(x + 0.5), 6, maxX), math.clamp(math.floor(y + 0.5), 6, maxY)
+    end
+
+    local conns = {}
+    local dragInput = nil
+    local dragMoved = false
+    local dragStart = nil
+    local startAbsX = 0
+    local startAbsY = 0
+
+    table.insert(conns, btn.InputBegan:Connect(function(input)
+        if dragInput ~= nil then
+            return
+        end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+            dragMoved = false
+            dragStart = input.Position
+            startAbsX = btn.AbsolutePosition.X
+            startAbsY = btn.AbsolutePosition.Y
+        end
+    end))
+    table.insert(conns, UserInputService.InputChanged:Connect(function(input)
+        if dragInput == nil then
+            return
+        end
+        if not btn.Parent or not gui.Enabled then
+            dragInput = nil
+            return
+        end
+        local isMatchingMouse = (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
+        local isMatchingTouch = (dragInput.UserInputType == Enum.UserInputType.Touch and input == dragInput)
+        if isMatchingMouse or isMatchingTouch then
+            local dx = input.Position.X - dragStart.X
+            local dy = input.Position.Y - dragStart.Y
+            if math.abs(dx) >= 6 or math.abs(dy) >= 6 then
+                dragMoved = true
+            end
+            if dragMoved then
+                local nextX, nextY = clampPos(startAbsX + dx, startAbsY + dy)
+                btn.Position = UDim2.fromOffset(nextX, nextY)
+            end
+        end
+    end))
+    table.insert(conns, UserInputService.InputEnded:Connect(function(input)
+        if dragInput ~= nil and input == dragInput then
+            local wasMoved = dragMoved
+            dragInput = nil
+            if not wasMoved and gui.Enabled then
+                kernel:toggleDeck()
+            end
+        end
+    end))
+
+    local cam = Workspace and Workspace.CurrentCamera
+    if cam then
+        table.insert(conns, cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+            local nextX, nextY = clampPos(btn.AbsolutePosition.X, btn.AbsolutePosition.Y)
+            btn.Position = UDim2.fromOffset(nextX, nextY)
+        end))
+    end
+
+    local unsubAccent = kernel:onThemeAccentChanged(function(acc)
+        btnStroke.Color = acc
+        if not hasLogo then
+            btn.TextColor3 = acc
+        end
+    end)
+    table.insert(conns, { Disconnect = unsubAccent })
+
+    local fab = { screenGui = gui }
+    function fab:setVisible(vis)
+        H.elevateIdentity()
+        gui.Enabled = (vis == true)
+    end
+    function fab:isVisible()
+        return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true
+    end
+    function fab:destroy()
+        H.disconnectAll(conns)
+        H.safeDestroy(gui)
+    end
+    return fab
 end
 
 -- --- Lazy Overlays (Command Palette, Fail-Closed Confirm, Pooled Toast) ---
@@ -5562,6 +5708,18 @@ function SovereignOS.create(opts)
         return true
     end
 
+    function kernel:_syncLauncherVisibility()
+        if not self.launcher or type(self.launcher.setVisible) ~= "function" then
+            return
+        end
+        local shouldShow = (not self._destroyed)
+            and (not self._panicHidden)
+            and (not self:isDeckVisible())
+            and (not (self.miniHud and type(self.miniHud.isVisible) == "function" and self.miniHud:isVisible()))
+            and (not (self.afk and type(self.afk.isVisible) == "function" and self.afk:isVisible()))
+        self.launcher:setVisible(shouldShow)
+    end
+
     function kernel:openDeck(workspaceId)
         if self._destroyed or self._panicHidden then
             return false
@@ -5575,6 +5733,7 @@ function SovereignOS.create(opts)
         if targetId then
             self:selectWorkspace(targetId)
         end
+        self:_syncLauncherVisibility()
         return true
     end
 
@@ -5584,6 +5743,7 @@ function SovereignOS.create(opts)
         end
         H.elevateIdentity()
         self._deck.screenGui.Enabled = false
+        self:_syncLauncherVisibility()
         return true
     end
 
@@ -5696,6 +5856,9 @@ function SovereignOS.create(opts)
         if self.afk and self.afk.screenGui then
             total = total + H.countTree(self.afk.screenGui)
         end
+        if self.launcher and self.launcher.screenGui then
+            total = total + H.countTree(self.launcher.screenGui)
+        end
         if self._deck and self._deck.screenGui then
             total = total + H.countTree(self._deck.screenGui)
         end
@@ -5721,6 +5884,7 @@ function SovereignOS.create(opts)
         local guis = {
             mini = self.miniHud and self.miniHud.screenGui or nil,
             afk = self.afk and self.afk.screenGui or nil,
+            launcher = self.launcher and self.launcher.screenGui or nil,
             deck = self._deck and self._deck.screenGui or nil,
             palette = self._palette and self._palette.screenGui or nil,
             confirm = self._confirm and self._confirm.screenGui or nil,
@@ -5742,6 +5906,7 @@ function SovereignOS.create(opts)
             end
             self._prePanicState = {}
         end
+        self:_syncLauncherVisibility()
     end
 
     function kernel:destroy()
@@ -5779,6 +5944,10 @@ function SovereignOS.create(opts)
             self.afk:destroy()
             self.afk = nil
         end
+        if self.launcher then
+            self.launcher:destroy()
+            self.launcher = nil
+        end
         self._accentListeners = {}
         self._accentTargets = {}
         self._visibilityWatchers = {}
@@ -5792,6 +5961,7 @@ function SovereignOS.create(opts)
 
     kernel.miniHud = MiniHud.build(kernel, opts)
     kernel.afk = AfkScreen.build(kernel, opts)
+    kernel.launcher = Launcher.build(kernel, opts)
 
     local cmdKey = opts.commandKey or Enum.KeyCode.K
     table.insert(kernel._globalConns, UserInputService.InputBegan:Connect(function(input, gameProcessed)
@@ -5814,6 +5984,8 @@ function SovereignOS.create(opts)
             kernel:toggleDeck()
         end
     end))
+
+    kernel:_syncLauncherVisibility()
 
     return kernel
 end
@@ -8864,6 +9036,7 @@ local DEFAULTS = {
     ui_expert_mode = false,
     pause_all = false,
     ui_mini_hud = true,
+    ui_boot_collapsed = true,
     ui_tactical_radar = true,
     ui_ar_beacons = false,
 }
@@ -53433,6 +53606,7 @@ local function mountConfigPanel(v, p, ctx)
     local host = type(ctx) == "table" and (ctx.os or ctx.kernel) or nil
     local cfgCard = p:addCard("SPTS Config (spts.json)", {})
     cfgCard:addToggle("perf_auto_save", { label = "Auto-Save spts.json" })
+    cfgCard:addToggle("ui_boot_collapsed", { label = "Start Collapsed (Headless Boot)" })
     cfgCard:addToggle("ui_mini_hud", {
         label = "Show Mini-HUD Pill",
         onChange = function(val)
@@ -53890,6 +54064,7 @@ local function registerCommands(host, ctx)
         { id = "act_pause", title = "Pause / Resume All", subtitle = "Toggle all automation loops", category = "Action", keywords = "pause resume stop", run = togglePauseAll },
         { id = "act_panic", title = "Panic SafeZone", subtitle = "Warp SafeZone and pause loops", category = "Action", keywords = "panic safezone", run = triggerPanic },
         { id = "act_hop", title = "Low-Pop Server Hop", subtitle = "Delta Key-Lock safe server hop", category = "Action", keywords = "server hop low pop", run = function() TrainService.triggerServerHop("Command Palette Hop", { isCrowdHop = false, fallbackMode = "Any Low-Pop" }) end },
+        { id = "act_toggle_deck", title = "Toggle / Minimize Deck", subtitle = "Hide or open Control Deck (keeps automation running)", category = "Action", keywords = "toggle minimize hide close deck icon", run = function() host:toggleDeck() end },
         { id = "act_afk", title = "Toggle OLED AFK Screen", subtitle = "Show or hide ultra-low overhead overlay", category = "Action", keywords = "oled afk screen", run = function() if host.afk then host.afk:setVisible(not host.afk:isVisible()) end end },
         { id = "act_3d", title = "Toggle 3D Rendering", subtitle = "Disable or restore 3D viewport", category = "Action", keywords = "3d render disable", run = function() local nextVal = not (Config.get("perf_3d_disabled") == true); Config.set("perf_3d_disabled", nextVal); PerfService.set3dRenderDisabled(nextVal); if host.afk then host.afk:setVisible(nextVal) end end },
         { id = "act_radar", title = "Toggle 2D Tactical Radar", subtitle = "Show or hide spatial radar overlay", category = "Action", keywords = "radar minimap", run = function() local nextVal = not (Config.get("ui_tactical_radar") == true); Config.set("ui_tactical_radar", nextVal); if ctx.tacticalRadar then ctx.tacticalRadar:setVisible(nextVal) end end },
@@ -54083,6 +54258,13 @@ function UI.init(onUnload)
     host:registerWorkspace("defense", "Defense", wrapWorkspaceMount("defense", ViewDefense.mount, ctx))
     host:registerWorkspace("economy", "Economy", wrapWorkspaceMount("economy", ViewEconomy.mount, ctx))
     host:registerWorkspace("system", "System", wrapWorkspaceMount("system", ViewSystem.mount, ctx))
+
+    if type(host._syncLauncherVisibility) == "function" then
+        host:_syncLauncherVisibility()
+    end
+    if Config.get("ui_boot_collapsed") == false then
+        host:openDeck("command")
+    end
 
     UI._wsUnsub = host:onWorkspaceChanged(function(wsId)
         local snap = TelemetrySnapshot.get({ compact = false })
