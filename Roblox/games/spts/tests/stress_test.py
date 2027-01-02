@@ -17015,6 +17015,136 @@ def test_v10_0_phase_4b_contracts() -> None:
     )
 
 
+def test_v10_0_phase_5a_views_part1() -> None:
+    view_files = {
+        "command": SPTS_SRC / "ui" / "view_command.lua",
+        "farm": SPTS_SRC / "ui" / "view_farm.lua",
+        "defense": SPTS_SRC / "ui" / "view_defense.lua",
+    }
+    missing = [name for name, path in view_files.items() if not path.is_file()]
+    check("v10.0.P5A.ViewsExist", len(missing) == 0, f"Missing views: {missing}")
+    if missing:
+        return
+
+    obsidian_markers = (
+        "AddLeftGroupbox",
+        "AddRightGroupbox",
+        "AddLeftTabbox",
+        "AddRightTabbox",
+        "AddToggle(",
+        "AddSlider(",
+        "AddDropdown(",
+        "AddLabel(",
+        "addDependencyBox",
+        "bindDependency",
+        "hub.Toggles",
+        "hub.Options",
+        "Obsidian",
+    )
+
+    local_violations = []
+    obsidian_violations = []
+    sources = {}
+    for name, path in view_files.items():
+        src = path.read_text(encoding="utf-8")
+        sources[name] = src
+        for fname, count in analyze_luau_function_locals(path):
+            if count > 80:
+                local_violations.append(f"view_{name}.lua:{fname}={count}")
+        for marker in obsidian_markers:
+            if marker in src:
+                obsidian_violations.append(f"view_{name}.lua:{marker}")
+
+    check(
+        "v10.0.P5A.LocalBudget80",
+        len(local_violations) == 0,
+        ", ".join(local_violations),
+    )
+    check(
+        "v10.0.P5A.ZeroObsidianDependency",
+        len(obsidian_violations) == 0,
+        ", ".join(obsidian_violations),
+    )
+
+    cmd_src = sources["command"]
+    check(
+        "v10.0.P5A.CommandContracts",
+        "function ViewCommand.mount(ws, ctx)" in cmd_src
+        and "function ViewCommand.refresh(snap, ctx)" in cmd_src
+        and "stages[#stages].value =" in cmd_src
+        and "stages[#stages].text" not in cmd_src
+        and "addPipelineBar" in cmd_src
+        and "addKpiGrid" in cmd_src
+        and "addPresetGrid" in cmd_src
+        and "addAccordion" in cmd_src
+        and "addStatusChips" in cmd_src
+        and "addSegmentedTabs" in cmd_src
+        and "addSparkChart" in cmd_src
+        and "Oracle.getRecommendations" in cmd_src
+        and "Reset Key" in cmd_src
+        and "Sync Key" in cmd_src,
+        "view_command.lua missing required Flight Deck components or PipelineBar .value fix",
+    )
+
+    farm_src = sources["farm"]
+    required_farm_keys = (
+        "brain_domino_enabled",
+        "brain_super_domino_enabled",
+        "tr_bt_thermal_governor",
+        "tr_pure_grind_boost",
+        "tr_ms_jf_smart_pacing",
+        "tr_concurrent_ms_jf_allow_stationary",
+        "tr_auto_push_next_zone",
+        "tr_bt_same_chain_oscillator",
+        "cb_auto_finish_max_missing",
+        "cb_ki_passive_blitz",
+        "cb_blitz_sniper_weave",
+        "cb_glass_cannon_sniper",
+        "surv_nemesis_auto_bounty",
+        "rep_ghost_escape",
+        "rep_apex_bystander_veto",
+    )
+    missing_farm_keys = [k for k in required_farm_keys if f'"{k}"' not in farm_src]
+    check(
+        "v10.0.P5A.FarmHiddenKeysAndPvpBadge",
+        len(missing_farm_keys) == 0
+        and "function ViewFarm.mount(ws, ctx)" in farm_src
+        and "function ViewFarm.refresh(snap, ctx)" in farm_src
+        and "PvP Ghost-Step: ACTIVE (JK = 0)" in farm_src
+        and "addSkillCdStrip" in farm_src
+        and "RepService.getTelemetryText" in farm_src,
+        f"view_farm.lua missing keys/contracts: {missing_farm_keys}",
+    )
+
+    def_src = sources["defense"]
+    required_def_keys = (
+        "surv_alive_insurance",
+        "surv_threat_tiered_prox",
+        "surv_hop_yield_memory",
+        "surv_nemesis_guard",
+        "surv_private_auto_fortress",
+        "surv_auto_guard_squad",
+        "surv_auto_power_sense",
+        "surv_f2p_guard",
+        "surv_travel_mode",
+    )
+    missing_def_keys = [k for k in required_def_keys if f'"{k}"' not in def_src]
+    check(
+        "v10.0.P5A.DefenseContractsAndBugfixes",
+        len(missing_def_keys) == 0
+        and "function ViewDefense.mount(ws, ctx)" in def_src
+        and "function ViewDefense.refresh(snap, ctx)" in def_src
+        and "pcall(Registry.canUseTrainingArea, area, statKey)" in def_src
+        and 'elseif activeSubView == "radar" then' in def_src
+        and "data.Settings.AcceptGifts == false" in def_src
+        and '"[F2P]"' in def_src
+        and '"[PG]"' in def_src
+        and "addThreatList" in def_src
+        and "addPresetGrid" in def_src,
+        f"view_defense.lua missing keys, 2-arg canUseTrainingArea, or radar gating: {missing_def_keys}",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v9.2.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -17171,6 +17301,7 @@ def main() -> int:
     test_v10_0_phase_3c_polish()
     test_v10_0_phase_4a_sovereign_os_kernel()
     test_v10_0_phase_4b_contracts()
+    test_v10_0_phase_5a_views_part1()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
