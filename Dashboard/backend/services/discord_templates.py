@@ -3,7 +3,12 @@ import socket
 import time
 from datetime import datetime, timezone
 
-from backend.services.discord_roblox import build_ansi_bar, format_pct, format_remaining_short
+from backend.services.discord_roblox import (
+    build_ansi_bar,
+    format_pct,
+    format_remaining_short,
+    format_short_num,
+)
 from backend.services.intel_feeds import (
     VALID_FEED_CATEGORIES,
     lang_button_label,
@@ -770,6 +775,26 @@ def build_spts_board_payload(
             rem_txt = format_remaining_short(nr_rem_min * 60)
             quest_bp_lines.append(f"Next Rank: `{nr_nick}` ({nr_pct_str} | Alive `{rem_txt}` left)")
 
+    partial_multi = s.get("partial_multi") if isinstance(s.get("partial_multi"), dict) else {}
+    if partial_multi:
+        try:
+            pm_pct = max(0.0, min(100.0, float(partial_multi.get("paid_pct") or 0.0)))
+        except (TypeError, ValueError):
+            pm_pct = 0.0
+        try:
+            pm_paid = float(partial_multi.get("paid") or 0.0)
+        except (TypeError, ValueError):
+            pm_paid = 0.0
+        try:
+            pm_eff = float(partial_multi.get("effective_multi") or 0.0)
+        except (TypeError, ValueError):
+            pm_eff = 0.0
+        if pm_pct > 0 or (pm_eff > 0 and pm_paid > 0):
+            pm_stat = str(partial_multi.get("stat") or "STAT").strip()[:8] or "STAT"
+            quest_bp_lines.append(
+                f"Partial-Pay ({pm_stat}): `{pm_pct:.1f}% paid -> x{format_short_num(pm_eff)}`"
+            )
+
     badges_lines = [
         f"Guardian: `M1 {s.get('guardian_m1', 'Off')}` / `M2 {s.get('guardian_m2', 'Off')}`",
         f"PowerSense: `{s.get('power_sense', 'Off')}` | Deaths: `{s.get('deaths', 0)}`",
@@ -814,6 +839,31 @@ def build_spts_board_payload(
         else:
             hero_badge = "OFF"
         badges_lines.append(f"Hero Opp: `{hero_badge}`")
+    hero_grind = s.get("hero_grind") if isinstance(s.get("hero_grind"), dict) else {}
+    if hero_grind:
+        try:
+            hg_rep_hr = max(0, int(hero_grind.get("rep_per_hr") or 0))
+        except (TypeError, ValueError):
+            hg_rep_hr = 0
+        try:
+            hg_kills_1h = max(0, int(hero_grind.get("kills_1h") or 0))
+        except (TypeError, ValueError):
+            hg_kills_1h = 0
+        hg_hop = str(hero_grind.get("hop_state") or "").strip().upper()[:20]
+        if hg_rep_hr > 0 or hg_kills_1h > 0 or hg_hop not in ("", "IDLE"):
+            try:
+                hg_target = max(0, int(hero_grind.get("target_tier") or 0))
+            except (TypeError, ValueError):
+                hg_target = 0
+            try:
+                hg_pool = max(0, int(hero_grind.get("pool_size") or 0))
+            except (TypeError, ValueError):
+                hg_pool = 0
+            hg_eta = str(hero_grind.get("eta_text") or "").strip()[:24] or "-"
+            hg_db = " [DB]" if hero_grind.get("idle_dumbbell") else ""
+            badges_lines.append(
+                f"Hero Grind: `+{hg_rep_hr}/h | {hg_kills_1h}k(1h) | ETA T{hg_target}: {hg_eta} | Pool:{hg_pool}{hg_db}`"
+            )
     badges_lines.append(f"Delta Key: {key_line}")
     alive_ins = s.get("alive_insurance") if isinstance(s.get("alive_insurance"), dict) else {}
     if alive_ins.get("defcon") == 1:

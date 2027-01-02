@@ -2713,6 +2713,101 @@ class TestDeltaKeyHashAndFastPathWatchdog(unittest.TestCase):
         self.assertEqual(res_fast, "recovered_modal")
         self.assertNotIn(serial, mumu_monitor._bot_heartbeats)
 
+    def test_v102_hero_grind_rep_breakdown_and_partial_multi_telemetry(self) -> None:
+        diag = {
+            "version": "10.2.0",
+            "rankName": "Overlord",
+            "stats": {"tp": 1e9, "fs": 1e8, "bt": 1e8, "pp": 1e8, "tokens": 5000, "shards": 100},
+            "heroGrind": {
+                "kills1h": 14,
+                "repPerHr": 420,
+                "curTier": 5,
+                "targetTier": 8,
+                "repNeeded": 630,
+                "etaText": "1h 30m",
+                "hopState": "SCANNING",
+                "poolSize": 6,
+                "idleDumbbellActive": True,
+            },
+            "heroRepBreakdown": {
+                "tier": 5,
+                "bonusPct": 25,
+                "title": "Lightbringer",
+                "nextTitle": "Peacekeeper",
+                "repNeeded": 630,
+            },
+            "partialMulti": {
+                "stat": "FS",
+                "base": 16.0,
+                "nextMulti": 32.0,
+                "paid": 4500.0,
+                "cost": 10000.0,
+                "paidPct": 125.44,
+                "effectiveMulti": 23.2,
+            },
+        }
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
+            discord_roblox, "_ensure_adb_connected"
+        ), patch.object(discord_roblox, "read_adb_json_file", return_value=diag):
+            sp = discord_roblox.get_live_spts_snapshot()
+
+        self.assertEqual(sp["rep_tier"], 5)
+        self.assertEqual(sp["rep_bonus_pct"], 25)
+        self.assertEqual(sp["rep_title"], "Lightbringer")
+        self.assertEqual(sp["rep_next_title"], "Peacekeeper")
+        self.assertEqual(sp["rep_needed"], 630)
+        self.assertEqual(
+            sp["hero_grind"],
+            {
+                "kills_1h": 14,
+                "rep_per_hr": 420,
+                "cur_tier": 5,
+                "target_tier": 8,
+                "rep_needed": 630,
+                "eta_text": "1h 30m",
+                "hop_state": "SCANNING",
+                "pool_size": 6,
+                "idle_dumbbell": True,
+            },
+        )
+        self.assertEqual(
+            sp["partial_multi"],
+            {
+                "stat": "FS",
+                "base": 16.0,
+                "next_multi": 32.0,
+                "paid": 4500.0,
+                "cost": 10000.0,
+                "paid_pct": 100.0,
+                "effective_multi": 23.2,
+            },
+        )
+
+        sp_board = copy.deepcopy(sp)
+        sp_board["partial_multi"]["paid_pct"] = 45.0
+        dumped = json.dumps(discord_templates.build_spts_board_payload(sp_board, "dual"))
+        self.assertIn("Partial-Pay (FS): `45.0% paid -> x23.2`", dumped)
+        self.assertIn("Hero Grind: `+420/h | 14k(1h) | ETA T8: 1h 30m | Pool:6 [DB]`", dumped)
+
+        sp_empty = copy.deepcopy(sp)
+        sp_empty["hero_grind"] = {"rep_per_hr": 0, "kills_1h": 0, "hop_state": "IDLE"}
+        sp_empty["partial_multi"] = {"stat": "FS", "paid_pct": 0.0, "paid": 0.0, "effective_multi": 0.0}
+        dumped_empty = json.dumps(discord_templates.build_spts_board_payload(sp_empty, "dual"))
+        self.assertNotIn("Partial-Pay (", dumped_empty)
+        self.assertNotIn("Hero Grind:", dumped_empty)
+
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(None, None)):
+            offline_no_adb = discord_roblox.get_live_spts_snapshot()
+        self.assertEqual(offline_no_adb["hero_grind"], {})
+        self.assertEqual(offline_no_adb["partial_multi"], {})
+
+        with patch.object(discord_roblox, "_resolve_adb_serial", return_value=(Path("adb.exe"), "127.0.0.1:16416")), patch.object(
+            discord_roblox, "_ensure_adb_connected"
+        ), patch.object(discord_roblox, "read_adb_json_file", return_value=None):
+            offline_no_diag = discord_roblox.get_live_spts_snapshot()
+        self.assertEqual(offline_no_diag["hero_grind"], {})
+        self.assertEqual(offline_no_diag["partial_multi"], {})
+
 
 if __name__ == "__main__":
     unittest.main()

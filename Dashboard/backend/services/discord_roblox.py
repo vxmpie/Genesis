@@ -698,6 +698,8 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "rep_title": "",
             "rep_next_title": "",
             "rep_needed": 0,
+            "hero_grind": {},
+            "partial_multi": {},
             "last_death_report": {},
             "milestones": {},
             "updated_at": "",
@@ -775,6 +777,8 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
             "rep_title": "",
             "rep_next_title": "",
             "rep_needed": 0,
+            "hero_grind": {},
+            "partial_multi": {},
             "last_death_report": {},
             "milestones": {},
             "updated_at": "",
@@ -1170,11 +1174,57 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
     adaptive_fps_mode = str(perf_stats_raw.get("adaptiveFpsMode") or "").strip()[:16]
 
     rep_bonus = _as_dict(v138.get("repBonus"))
-    rep_tier = _safe_int(rep_bonus.get("tier"), 0) or _safe_int(hero_opp.get("tier"), 0)
-    rep_bonus_pct = _safe_int(rep_bonus.get("bonusPct"), 0) or _safe_int(hero_opp.get("bonus_pct"), 0)
-    rep_title = str(rep_bonus.get("title") or stats.get("Status") or "").strip()[:32]
-    rep_next_title = str(rep_bonus.get("nextTitle") or "").strip()[:32]
-    rep_needed = max(0, _safe_int(rep_bonus.get("repNeeded"), 0))
+    hero_rep_bd = _as_dict(diag.get("heroRepBreakdown"))
+    rep_tier = (
+        _safe_int(rep_bonus.get("tier"), 0)
+        or _safe_int(hero_rep_bd.get("tier"), 0)
+        or _safe_int(hero_opp.get("tier"), 0)
+    )
+    rep_bonus_pct = (
+        _safe_int(rep_bonus.get("bonusPct"), 0)
+        or _safe_int(hero_rep_bd.get("bonusPct"), 0)
+        or _safe_int(hero_opp.get("bonus_pct"), 0)
+    )
+    rep_title = str(
+        rep_bonus.get("title") or hero_rep_bd.get("title") or stats.get("Status") or ""
+    ).strip()[:32]
+    rep_next_title = str(
+        rep_bonus.get("nextTitle") or hero_rep_bd.get("nextTitle") or ""
+    ).strip()[:32]
+    rep_needed = max(
+        0,
+        _safe_int(rep_bonus.get("repNeeded"), 0)
+        or _safe_int(hero_rep_bd.get("repNeeded"), 0),
+    )
+
+    hero_grind_raw = _as_dict(diag.get("heroGrind"))
+    hero_grind: dict = {}
+    if hero_grind_raw:
+        hero_grind = {
+            "kills_1h": max(0, _safe_int(hero_grind_raw.get("kills1h"), 0)),
+            "rep_per_hr": max(0, _safe_int(hero_grind_raw.get("repPerHr"), 0)),
+            "cur_tier": max(0, _safe_int(hero_grind_raw.get("curTier"), 0)),
+            "target_tier": max(0, _safe_int(hero_grind_raw.get("targetTier"), 0)),
+            "rep_needed": max(0, _safe_int(hero_grind_raw.get("repNeeded"), 0)),
+            "eta_text": str(hero_grind_raw.get("etaText") or "").strip()[:24],
+            "hop_state": str(hero_grind_raw.get("hopState") or "").strip()[:20],
+            "pool_size": max(0, _safe_int(hero_grind_raw.get("poolSize"), 0)),
+            "idle_dumbbell": bool(hero_grind_raw.get("idleDumbbellActive")),
+        }
+
+    partial_multi_raw = _as_dict(diag.get("partialMulti"))
+    partial_multi: dict = {}
+    if partial_multi_raw:
+        partial_multi = {
+            "stat": str(partial_multi_raw.get("stat") or "").strip()[:8],
+            "base": _safe_float(partial_multi_raw.get("base"), 0.0),
+            "next_multi": _safe_float(partial_multi_raw.get("nextMulti"), 0.0),
+            "paid": _safe_float(partial_multi_raw.get("paid"), 0.0),
+            "cost": _safe_float(partial_multi_raw.get("cost"), 0.0),
+            "paid_pct": round(max(0.0, min(100.0, _safe_float(partial_multi_raw.get("paidPct"), 0.0))), 1),
+            "effective_multi": _safe_float(partial_multi_raw.get("effectiveMulti"), 0.0),
+        }
+
     last_death_report = _as_dict(diag.get("lastDeathReport"))
     token_roi = _as_dict(diag.get("tokenRoi"))
     milestones = _extract_milestones(
@@ -1265,6 +1315,8 @@ def get_live_spts_snapshot(instance_idx: int | None = None) -> dict:
         "rep_title": rep_title,
         "rep_next_title": rep_next_title,
         "rep_needed": rep_needed,
+        "hero_grind": hero_grind,
+        "partial_multi": partial_multi,
         "last_death_report": last_death_report,
         "milestones": milestones,
         "updated_at": str(diag.get("timestamp") or "")[:32],
