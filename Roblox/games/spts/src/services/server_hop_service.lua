@@ -46,6 +46,7 @@ local privateServerState = {
     lastSavedCode = "",
     cachedInfo = nil,
     cachedAt = 0,
+    pvpOffFired = false,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -53,7 +54,7 @@ local highPopPoolState = {
     path = "GenesisHub/cache/high_pop_pool.json",
     dryPath = "GenesisHub/cache/dry_servers.json",
     hotspotPath = "GenesisHub/cache/villain_hotspots.json",
-    ttlSec = 90,
+    ttlSec = 300,
     dryTtlSec = 900,
     hotspotTtlSec = 2700,
     maxSave = 40,
@@ -62,6 +63,12 @@ local highPopPoolState = {
     hotspotLoaded = false,
     hotspots = {},
     recentHopTimes = {},
+    cachedRaw = nil,
+    cachedExpiresAt = 0,
+    cachedNextCursor = nil,
+    cachedLoaded = false,
+    cachedPoolSize = 0,
+    cachedPoolSizeAt = 0,
 }
 
 ServerHopService.badServerState = badServerState
@@ -179,13 +186,15 @@ function highPopPoolState.isHotspotServer(jobId)
     return true
 end
 
-function ServerHopService.markServerVillainOutcome(jobId, villainCount)
+function ServerHopService.markServerVillainOutcome(jobId, engageableCount, killsInServer)
     if type(jobId) ~= "string" or #jobId == 0 then
         return false
     end
-    local count = tonumber(villainCount) or 0
+    local engageable = tonumber(engageableCount) or 0
+    local kills = tonumber(killsInServer) or 0
     local nowSec = os.time()
-    if count <= 0 then
+    highPopPoolState.cachedPoolSizeAt = 0
+    if kills <= 0 and engageable <= 0 then
         local dryMap = highPopPoolState.ensureDryLoaded()
         dryMap[jobId] = nowSec + highPopPoolState.dryTtlSec
         for sid, exp in pairs(dryMap) do
@@ -200,12 +209,30 @@ function ServerHopService.markServerVillainOutcome(jobId, villainCount)
                 writefile(highPopPoolState.dryPath, HttpService:JSONEncode(dryMap))
             end)
         end
+        local hsMap = highPopPoolState.ensureHotspotsLoaded()
+        if hsMap[jobId] ~= nil then
+            hsMap[jobId] = nil
+            for sid, row in pairs(hsMap) do
+                local exp = type(row) == "table" and (tonumber(row.expiresAt) or 0) or 0
+                if exp <= nowSec then
+                    hsMap[sid] = nil
+                end
+            end
+            if type(writefile) == "function" then
+                pcall(function()
+                    highPopPoolState.ensureDir()
+                    writefile(highPopPoolState.hotspotPath, HttpService:JSONEncode(hsMap))
+                end)
+            end
+        end
         return true
-    elseif count >= 2 then
+    elseif kills >= 2 or engageable >= 2 then
         local map = highPopPoolState.ensureHotspotsLoaded()
         map[jobId] = {
             jobId = jobId,
-            villainCount = count,
+            villainCount = math.max(kills, engageable),
+            engageableCount = engageable,
+            kills = kills,
             expiresAt = nowSec + highPopPoolState.hotspotTtlSec,
             updatedAt = nowSec,
         }
@@ -279,14 +306,16 @@ function ServerHopService.getRecentHopStreakCount(windowSec)
 end
 
 function highPopPoolState.save(servers, expiresAtOverride, nextCursorOverride)
-    if type(writefile) ~= "function" then
-        return false
-    end
     local clean = {}
     local limit = math.min(#servers, highPopPoolState.maxSave)
     for i = 1, limit do
         local srv = servers[i]
-        if type(srv) == "table" and type(srv.id) == "string" and #srv.id > 0 and (tonumber(srv.playing) or 0) >= 6 then
+        if type(srv) == "table"
+            and type(srv.id) == "string"
+            and #srv.id > 0
+            and (tonumber(srv.playing) or 0) >= 6
+            and (tonumber(srv.badExpiresAt) or 0) <= 0
+        then
             table.insert(clean, {
                 id = srv.id,
                 playing = tonumber(srv.playing) or 0,
@@ -295,10 +324,20 @@ function highPopPoolState.save(servers, expiresAtOverride, nextCursorOverride)
             })
         end
     end
+    local expAt = tonumber(expiresAtOverride) or (os.time() + highPopPoolState.ttlSec)
+    local nextCur = (type(nextCursorOverride) == "string" and #nextCursorOverride > 0) and nextCursorOverride or nil
+    highPopPoolState.cachedLoaded = true
+    highPopPoolState.cachedExpiresAt = expAt
+    highPopPoolState.cachedRaw = (expAt > os.time()) and clean or nil
+    highPopPoolState.cachedNextCursor = (expAt > os.time()) and nextCur or nil
+    highPopPoolState.cachedPoolSizeAt = 0
+    if type(writefile) ~= "function" then
+        return false
+    end
     local payload = {
-        expiresAt = tonumber(expiresAtOverride) or (os.time() + highPopPoolState.ttlSec),
+        expiresAt = expAt,
         servers = clean,
-        nextCursor = (type(nextCursorOverride) == "string" and #nextCursorOverride > 0) and nextCursorOverride or nil,
+        nextCursor = nextCur,
     }
     return pcall(function()
         highPopPoolState.ensureDir()
@@ -307,8 +346,18 @@ function highPopPoolState.save(servers, expiresAtOverride, nextCursorOverride)
 end
 
 function highPopPoolState.loadRaw()
+    local nowSec = os.time()
+    if highPopPoolState.cachedLoaded then
+        if nowSec >= (tonumber(highPopPoolState.cachedExpiresAt) or 0) then
+            highPopPoolState.cachedRaw = nil
+            highPopPoolState.cachedNextCursor = nil
+            return nil, nil
+        end
+        return highPopPoolState.cachedRaw, highPopPoolState.cachedExpiresAt, highPopPoolState.cachedNextCursor
+    end
+    highPopPoolState.cachedLoaded = true
     if type(isfile) ~= "function" or type(readfile) ~= "function" then
-        return nil, 0, nil
+        return nil, nil
     end
     local servers = nil
     local expiresAt = 0
@@ -326,24 +375,53 @@ function highPopPoolState.loadRaw()
             return HttpService:JSONDecode(raw)
         end)
         if okDec and type(decoded) == "table" then
-            if type(decoded.nextCursor) == "string" and #decoded.nextCursor > 0 then
-                nextCursor = decoded.nextCursor
-            end
-            if type(decoded.servers) == "table" then
-                expiresAt = tonumber(decoded.expiresAt) or 0
-                if os.time() < expiresAt then
-                    servers = decoded.servers
+            expiresAt = tonumber(decoded.expiresAt) or 0
+            if nowSec < expiresAt and type(decoded.servers) == "table" then
+                servers = decoded.servers
+                if type(decoded.nextCursor) == "string" and #decoded.nextCursor > 0 then
+                    nextCursor = decoded.nextCursor
                 end
             end
         end
     end)
+    if servers == nil or nowSec >= expiresAt then
+        highPopPoolState.cachedRaw = nil
+        highPopPoolState.cachedExpiresAt = 0
+        highPopPoolState.cachedNextCursor = nil
+        return nil, nil
+    end
+    highPopPoolState.cachedRaw = servers
+    highPopPoolState.cachedExpiresAt = expiresAt
+    highPopPoolState.cachedNextCursor = nextCursor
     return servers, expiresAt, nextCursor
+end
+
+function highPopPoolState.popServer(jobId)
+    if type(jobId) ~= "string" or #jobId == 0 then
+        return
+    end
+    local raw, expAt, nextCur = highPopPoolState.loadRaw()
+    if type(raw) ~= "table" then
+        return
+    end
+    local kept = {}
+    local removed = false
+    for _, srv in ipairs(raw) do
+        if type(srv) == "table" and srv.id == jobId then
+            removed = true
+        else
+            table.insert(kept, srv)
+        end
+    end
+    if removed then
+        highPopPoolState.save(kept, expAt, nextCur)
+    end
 end
 
 function highPopPoolState.loadFiltered(visitedTtl, badMap)
     local raw, expiresAt, nextCursor = highPopPoolState.loadRaw()
     if type(raw) ~= "table" then
-        return {}, 0, nextCursor
+        return {}, 0, nil
     end
     local out = {}
     for _, srv in ipairs(raw) do
@@ -369,19 +447,50 @@ function highPopPoolState.loadFiltered(visitedTtl, badMap)
     return out, expiresAt, nextCursor
 end
 
-function ServerHopService.getHighPopPoolSize()
-    local raw = highPopPoolState.loadRaw()
-    if type(raw) ~= "table" then
-        return 0
-    end
-    local count = 0
-    for _, srv in ipairs(raw) do
-        local sid = type(srv) == "table" and srv.id or nil
-        local playing = type(srv) == "table" and (tonumber(srv.playing) or 0) or 0
-        if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and playing >= 6 and not State.isServerVisited(sid, 300) then
-            count = count + 1
+function badServerState.getExpiryMap()
+    if not badServerState.loaded then
+        badServerState.loaded = true
+        badServerState.entries = {}
+        if type(isfile) == "function" and type(readfile) == "function" then
+            pcall(function()
+                local okEx, exists = pcall(isfile, badServerState.path)
+                if okEx and exists then
+                    local okRd, raw = pcall(readfile, badServerState.path)
+                    if okRd and type(raw) == "string" and #raw > 0 then
+                        local okDec, decoded = pcall(function()
+                            return HttpService:JSONDecode(raw)
+                        end)
+                        if okDec and type(decoded) == "table" then
+                            badServerState.entries = decoded
+                        end
+                    end
+                end
+            end)
         end
     end
+    local nowSec = os.time()
+    local map = {}
+    for _, item in ipairs(badServerState.entries) do
+        if type(item) == "table" and type(item.jobId) == "string" then
+            local exp = tonumber(item.expiresAt) or 0
+            if exp > nowSec then
+                map[item.jobId] = exp
+            end
+        end
+    end
+    return map
+end
+
+function ServerHopService.getHighPopPoolSize()
+    local nowClock = os.clock()
+    if highPopPoolState.cachedPoolSizeAt > 0 and (nowClock - highPopPoolState.cachedPoolSizeAt) < 2.0 then
+        return highPopPoolState.cachedPoolSize
+    end
+    local badMap = badServerState.getExpiryMap()
+    local filtered = highPopPoolState.loadFiltered(900, badMap)
+    local count = #filtered
+    highPopPoolState.cachedPoolSize = count
+    highPopPoolState.cachedPoolSizeAt = nowClock
     return count
 end
 
@@ -402,6 +511,7 @@ function ServerHopService.clearHopState()
     isHopping = false
     hopShieldUntil = 0
     State.isHopShieldActive = false
+    highPopPoolState.cachedPoolSizeAt = 0
     if tsState then
         tsState.activeHopSafeZoneStage = false
     end
@@ -529,6 +639,7 @@ local function ensureHopInitFailedListener()
                 tsState.activeHopFallbackAttempted = false
                 tsState.activeHopFallbackUntil = 0
                 tsState.activeHopFallbackJobId = ""
+                tsState.activeHopSafeZoneStage = false
                 hopShieldUntil = 0
                 State.isHopShieldActive = false
                 Watcher.recordAction("HOP", State.isDeltaKeyLocked() and "Aborted hop retry (Delta Key-Lock active)" or "Aborted stale hop retry (>15s TTL)")
@@ -541,6 +652,7 @@ local function ensureHopInitFailedListener()
                 tsState.activeHopCandidates = nil
                 tsState.activeHopIndex = 0
                 tsState.activeHopCreatedAt = 0
+                tsState.activeHopSafeZoneStage = false
                 hopShieldUntil = 0
                 State.isHopShieldActive = false
                 if ctx and ctx.survival and type(ctx.survival.resetProxDodgeOnHopFail) == "function" then
@@ -556,6 +668,7 @@ local function ensureHopInitFailedListener()
             local failedSrv = tsState.activeHopCandidates[tsState.activeHopIndex]
             if failedSrv and failedSrv.id then
                 State.markServerVisited(failedSrv.id)
+                highPopPoolState.popServer(failedSrv.id)
                 Watcher.recordAction("HOP", "Teleport failed (" .. tostring(result) .. "), retrying next")
             end
             if tsState.activeHopIndex < math.min(#tsState.activeHopCandidates, 4) then
@@ -589,6 +702,7 @@ local function ensureHopInitFailedListener()
                 return
             end
             tsState.activeHopPreferHighPop = false
+            tsState.activeHopSafeZoneStage = false
             hopShieldUntil = 0
             State.isHopShieldActive = false
             if errMsg and #errMsg > 0 then
@@ -634,6 +748,16 @@ local function isBadServerReason(reason)
         or string.find(r, "ui dodge", 1, true) ~= nil
         or string.find(r, "grief", 1, true) ~= nil
         or string.find(r, "nemesis", 1, true) ~= nil
+        or string.find(r, "apex", 1, true) ~= nil
+        or string.find(r, "chaser", 1, true) ~= nil
+        or string.find(r, "predator", 1, true) ~= nil
+        or string.find(r, "evade", 1, true) ~= nil
+        or string.find(r, "admin", 1, true) ~= nil
+        or string.find(r, "mod", 1, true) ~= nil
+        or string.find(r, "stall", 1, true) ~= nil
+        or string.find(r, "no targets", 1, true) ~= nil
+        or string.find(r, "occupied", 1, true) ~= nil
+        or string.find(r, "intrusion", 1, true) ~= nil
 end
 
 local function recordBadServer(jobId, reason)
@@ -657,6 +781,7 @@ local function recordBadServer(jobId, reason)
         table.remove(kept, 1)
     end
     badServerState.entries = kept
+    highPopPoolState.cachedPoolSizeAt = 0
     if type(writefile) == "function" then
         pcall(function()
             if type(makefolder) == "function" and (type(isfolder) ~= "function" or not isfolder("GenesisHub")) then
@@ -668,18 +793,7 @@ local function recordBadServer(jobId, reason)
 end
 
 local function getBadServerExpiryMap()
-    local entries = ensureBadServersLoaded()
-    local nowSec = os.time()
-    local map = {}
-    for _, item in ipairs(entries) do
-        if type(item) == "table" and type(item.jobId) == "string" then
-            local exp = tonumber(item.expiresAt) or 0
-            if exp > nowSec then
-                map[item.jobId] = exp
-            end
-        end
-    end
-    return map
+    return badServerState.getExpiryMap()
 end
 
 function badServerState.ensureYieldMemLoaded()
@@ -1045,7 +1159,7 @@ function ServerHopService.getPrivateServerInfo(forceRefresh)
         end
     end)
     if prevId ~= nil and type(setId) == "function" then
-        pcall(setId, math.max(8, prevId))
+        pcall(setId, prevId)
     end
     if info.isReserved and #info.joinCode > 0 then
         savePrivateServerCode(info.joinCode)
@@ -1057,7 +1171,8 @@ end
 
 function ServerHopService.activatePrivateFortress()
     local info = ServerHopService.getPrivateServerInfo(true)
-    if not info.isReserved or not info.isOwner then
+    local isServerOwner = info.isOwner or (LocalPlayer and LocalPlayer:GetAttribute("ServerOwner") == true)
+    if not info.isReserved or not isServerOwner then
         return false, "not_reserved_owner"
     end
     local actions = 0
@@ -1066,8 +1181,11 @@ function ServerHopService.activatePrivateFortress()
             actions = actions + 1
         end
     end
-    if State.fireRemote({ "TogglePVP_Request", false }) then
-        actions = actions + 1
+    if Config.get("surv_private_pvp_off") ~= false then
+        if State.fireRemote({ "TogglePVP_Request", false }) then
+            privateServerState.pvpOffFired = true
+            actions = actions + 1
+        end
     end
     privateServerState.lastFortressAt = os.clock()
     Watcher.recordAction("PRIVATE", string.format("Private Fortress activated (code=%s, locked=%s)", info.joinCode, tostring(info.isLocked or actions > 0)))
@@ -1077,7 +1195,14 @@ end
 local function stepPrivateServerFortress()
     local info = ServerHopService.getPrivateServerInfo()
     if info.isReserved then
-        if Config.get("surv_private_auto_fortress") == true and info.isOwner then
+        local isServerOwner = info.isOwner or (LocalPlayer and LocalPlayer:GetAttribute("ServerOwner") == true)
+        if isServerOwner and Config.get("surv_private_pvp_off") ~= false and not privateServerState.pvpOffFired then
+            if State.fireRemote({ "TogglePVP_Request", false }) then
+                privateServerState.pvpOffFired = true
+                Watcher.recordAction("PRIVATE", "Private Server PvP disabled (TogglePVP_Request=false)")
+            end
+        end
+        if Config.get("surv_private_auto_fortress") == true and isServerOwner then
             local now = os.clock()
             if (not info.isLocked or privateServerState.lastFortressAt == 0) and (now - privateServerState.lastFortressAt) >= 30 then
                 ServerHopService.activatePrivateFortress()
@@ -1085,9 +1210,10 @@ local function stepPrivateServerFortress()
         end
         return info
     end
+    local fromTeleportBoot = (_G.GenesisWasTeleportBoot == true) or (_G.GenesisFromTeleport == true)
     if not privateServerState.rejoinAttempted
         and not State.isDeltaKeyLocked()
-        and _G.GenesisFromTeleport == true
+        and fromTeleportBoot
         and Config.get("surv_private_auto_rejoin") == true
         and State.isSaveLoaded()
         and (os.clock() - (tonumber(State.startedAt) or 0)) >= 6.0
@@ -1097,7 +1223,7 @@ local function stepPrivateServerFortress()
         local saved = readSavedPrivateServer()
         if saved then
             local ageSec = os.time() - (tonumber(saved.savedAt) or 0)
-            if ageSec >= 0 and ageSec < 7200 and string.match(saved.JoinCode, "^%d%d%d%d%d%d$") then
+            if ageSec >= 0 and ageSec < 7200 and string.match(saved.JoinCode, "^[%w%-]+$") then
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 State.fireRemote({ "PrivateServerRequest", "Join", saved.JoinCode })
                 Watcher.recordAction("PRIVATE", "Auto-rejoining Reserved Private Server " .. saved.JoinCode)
@@ -1114,12 +1240,20 @@ ServerHopService.stepPrivateServerFortress = stepPrivateServerFortress
 -- --- Server Hop Execution ---
 function ServerHopService.triggerServerHop(reason, opts)
     opts = type(opts) == "table" and opts or {}
-    if opts.emergency ~= true and opts.forceBypassKeyLock ~= true and type(State.isUiHopHoldActive) == "function" and State.isUiHopHoldActive() == true then
-        return false
-    end
     local label = tostring(reason or "Server Hop")
     local lowerLabel = string.lower(label)
     local isAdminHop = string.find(lowerLabel, "admin", 1, true) ~= nil
+    local isEmergencyEscape = opts.emergency == true
+        or isAdminHop
+        or string.find(lowerLabel, "dodge", 1, true) ~= nil
+        or string.find(lowerLabel, "nemesis", 1, true) ~= nil
+        or string.find(lowerLabel, "apex", 1, true) ~= nil
+        or string.find(lowerLabel, "predator", 1, true) ~= nil
+        or string.find(lowerLabel, "intrusion", 1, true) ~= nil
+        or string.find(lowerLabel, "desync", 1, true) ~= nil
+    if (not isEmergencyEscape) and opts.forceBypassKeyLock ~= true and type(State.isUiHopHoldActive) == "function" and State.isUiHopHoldActive() == true then
+        return false
+    end
     local isManualHop = (opts.forceBypassKeyLock == true) or (string.find(lowerLabel, "manual", 1, true) ~= nil)
     if (not isAdminHop) and Config.get("surv_private_suppress_hops") == true then
         local psInfo = ServerHopService.getPrivateServerInfo()
@@ -1138,6 +1272,9 @@ function ServerHopService.triggerServerHop(reason, opts)
         return false
     end
     local now = os.clock()
+    if isHopping or (tsState.lastHopAt > 0 and (now - tsState.lastHopAt) < 15) then
+        return false
+    end
     local isUnknownUiHop = string.find(lowerLabel, "ui dodge hop (unknown)", 1, true) ~= nil
     if isUnknownUiHop then
         if now < (tsState.unknownHopCircuitUntil or 0) then
@@ -1147,30 +1284,25 @@ function ServerHopService.triggerServerHop(reason, opts)
             ctx.survival.setProxDodgeHold(10.0, "HOP_CIRCUIT_BREAKER: Sky Perch hold")
             return false
         end
-        if not isHopping then
-            tsState.unknownHopTimestamps = tsState.unknownHopTimestamps or {}
-            local pruned = {}
-            for _, ts in ipairs(tsState.unknownHopTimestamps) do
-                if (now - ts) <= 300 then
-                    table.insert(pruned, ts)
-                end
-            end
-            table.insert(pruned, now)
-            tsState.unknownHopTimestamps = pruned
-            if #pruned >= 5 then
-                tsState.unknownHopCircuitUntil = now + 180.0
-                tsState.unknownHopTimestamps = {}
-                Watcher.recordAction("HOP_CIRCUIT_BREAKER", "Blocked UI Dodge (Unknown) hop loop (>=5 in 5m); holding Sky Perch 180s")
-                if not State.isDead and not Movement.isAtSkyPerch(80) then
-                    Movement.tpToSkyPerch({ emergency = true })
-                end
-                ctx.survival.setProxDodgeHold(10.0)
-                return false
+        tsState.unknownHopTimestamps = tsState.unknownHopTimestamps or {}
+        local pruned = {}
+        for _, ts in ipairs(tsState.unknownHopTimestamps) do
+            if (now - ts) <= 300 then
+                table.insert(pruned, ts)
             end
         end
-    end
-    if isHopping or (tsState.lastHopAt > 0 and (now - tsState.lastHopAt) < 15) then
-        return false
+        table.insert(pruned, now)
+        tsState.unknownHopTimestamps = pruned
+        if #pruned >= 5 then
+            tsState.unknownHopCircuitUntil = now + 180.0
+            tsState.unknownHopTimestamps = {}
+            Watcher.recordAction("HOP_CIRCUIT_BREAKER", "Blocked UI Dodge (Unknown) hop loop (>=5 in 5m); holding Sky Perch 180s")
+            if not State.isDead and not Movement.isAtSkyPerch(80) then
+                Movement.tpToSkyPerch({ emergency = true })
+            end
+            ctx.survival.setProxDodgeHold(10.0)
+            return false
+        end
     end
     if opts.isCrowdHop and now < tsState.hopScanCooldownUntil then
         return false
@@ -1185,7 +1317,7 @@ function ServerHopService.triggerServerHop(reason, opts)
     isHopping = true
     Watcher.recordAction("HOP", label .. " triggered")
     ctx.notify("Server Hop", label .. ": scanning servers...", 4, "shield-alert")
-    local useSafeZoneStage = (opts.safeZoneStage == true) or (opts.preferHighPop == true) or (opts.emergency == true)
+    local useSafeZoneStage = (opts.safeZoneStage ~= false) and ((opts.safeZoneStage == true) or (opts.preferHighPop == true) or (opts.emergency == true))
     tsState.activeHopSafeZoneStage = useSafeZoneStage
     if useSafeZoneStage and not State.isDead then
         if not Movement.isInSafeZone() then
@@ -1203,7 +1335,7 @@ function ServerHopService.triggerServerHop(reason, opts)
             local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
             local fallbackMode = preferHighPop and "High-Pop" or (opts.fallbackMode or Config.get("surv_crowd_hop_fallback") or "Smart (Lower Only)")
             local currentPlayerCount = #Players:GetPlayers()
-            local visitedTtl = preferHighPop and 300 or nil
+            local visitedTtl = preferHighPop and 900 or nil
             local maxScanPages = preferHighPop and 6 or 4
 
             local badMap = getBadServerExpiryMap()
@@ -1211,6 +1343,7 @@ function ServerHopService.triggerServerHop(reason, opts)
             local candidates = {}
             local selectedList = {}
             local usedPoolCache = false
+            local usedExcludedBadFallback = false
             local cachedPoolExpiresAt = 0
             local savedNextCursor = nil
 
@@ -1253,7 +1386,15 @@ function ServerHopService.triggerServerHop(reason, opts)
                             local sid = srv.id
                             local playing = tonumber(srv.playing) or 0
                             local maxP = tonumber(srv.maxPlayers) or 20
-                            if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid, visitedTtl) and not highPopPoolState.isDryServer(sid) and playing > 0 and playing < maxP then
+                            if type(sid) == "string"
+                                and #sid > 0
+                                and sid ~= game.JobId
+                                and not State.isServerVisited(sid, visitedTtl)
+                                and not highPopPoolState.isDryServer(sid)
+                                and playing > 0
+                                and playing < maxP
+                                and ((not preferHighPop) or playing >= 6)
+                            then
                                 local item = {
                                     id = sid,
                                     playing = playing,
@@ -1290,6 +1431,7 @@ function ServerHopService.triggerServerHop(reason, opts)
                         return a.badExpiresAt < b.badExpiresAt
                     end)
                     candidates = excludedBad
+                    usedExcludedBadFallback = true
                 end
 
                 if preferHighPop then
@@ -1366,11 +1508,11 @@ function ServerHopService.triggerServerHop(reason, opts)
 
             if #selectedList > 0 then
                 local best = selectedList[1]
-                if preferHighPop then
+                if preferHighPop and not usedExcludedBadFallback then
                     local remaining = {}
                     local sourceList = usedPoolCache and selectedList or candidates
                     for _, srv in ipairs(sourceList) do
-                        if srv.id ~= best.id and (tonumber(srv.playing) or 0) >= 6 then
+                        if srv.id ~= best.id and (tonumber(srv.playing) or 0) >= 6 and (tonumber(srv.badExpiresAt) or 0) <= 0 then
                             table.insert(remaining, srv)
                             if #remaining >= highPopPoolState.maxSave then
                                 break
@@ -1380,13 +1522,6 @@ function ServerHopService.triggerServerHop(reason, opts)
                     highPopPoolState.save(remaining, usedPoolCache and cachedPoolExpiresAt or nil, savedNextCursor)
                 end
                 State.markServerVisited(best.id)
-                appendHopHistory({
-                    source = "SPTS_HOP",
-                    reason = label,
-                    targetJobId = best.id,
-                    targetPlaying = best.playing,
-                    currentPlaying = currentPlayerCount,
-                })
                 tsState.activeHopCandidates = selectedList
                 tsState.activeHopIndex = 1
                 tsState.activeHopCreatedAt = os.clock()
@@ -1402,21 +1537,29 @@ function ServerHopService.triggerServerHop(reason, opts)
                 State.isHopShieldActive = true
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 badServerState.flushCurrentServerYield({ isHopDeparture = true })
-                State.recordHop()
-                pcall(function()
+                local okTp = pcall(function()
                     TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
                 end)
+                if okTp then
+                    State.recordHop()
+                    appendHopHistory({
+                        source = "SPTS_HOP",
+                        reason = label,
+                        targetJobId = best.id,
+                        targetPlaying = best.playing,
+                        currentPlaying = currentPlayerCount,
+                    })
+                else
+                    highPopPoolState.popServer(best.id)
+                    initiatedTeleport = false
+                    hopShieldUntil = 0
+                    State.isHopShieldActive = false
+                    tsState.activeHopSafeZoneStage = false
+                end
                 return
             end
 
             if (not opts.isCrowdHop) and (not preferHighPop) then
-                appendHopHistory({
-                    source = "SPTS_HOP",
-                    reason = label .. " (Empty API Fallback)",
-                    targetJobId = "random",
-                    targetPlaying = 0,
-                    currentPlaying = currentPlayerCount,
-                })
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 initiatedTeleport = true
                 tsState.lastHopAt = os.clock()
@@ -1428,10 +1571,24 @@ function ServerHopService.triggerServerHop(reason, opts)
                 hopShieldUntil = os.clock() + 6.0
                 tsState.activeHopCreatedAt = os.clock()
                 State.isHopShieldActive = true
-                State.recordHop()
-                pcall(function()
+                local okTp = pcall(function()
                     TeleportService:Teleport(game.PlaceId, LocalPlayer)
                 end)
+                if okTp then
+                    State.recordHop()
+                    appendHopHistory({
+                        source = "SPTS_HOP",
+                        reason = label .. " (Empty API Fallback)",
+                        targetJobId = "random",
+                        targetPlaying = 0,
+                        currentPlaying = currentPlayerCount,
+                    })
+                else
+                    initiatedTeleport = false
+                    hopShieldUntil = 0
+                    State.isHopShieldActive = false
+                    tsState.activeHopSafeZoneStage = false
+                end
                 return
             end
 
@@ -1441,6 +1598,8 @@ function ServerHopService.triggerServerHop(reason, opts)
         isHopping = false
         if not initiatedTeleport then
             hopShieldUntil = 0
+            State.isHopShieldActive = false
+            tsState.activeHopSafeZoneStage = false
         end
     end)
     return true
@@ -1470,6 +1629,8 @@ function ServerHopService.destroy()
     isHopping = false
     hopShieldUntil = 0
     State.isHopShieldActive = false
+    privateServerState.pvpOffFired = false
+    highPopPoolState.cachedPoolSizeAt = 0
     badServerState.yieldMem.sessionStartAt = 0
     badServerState.yieldMem.sessionStartShards = 0
     badServerState.yieldMem.sessionStartKills = 0

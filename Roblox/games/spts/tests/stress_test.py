@@ -4536,7 +4536,7 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
         and "if not switchSyncReady then" in atk_block
         and "MAX_REMOTES_PER_SEC = 12" in rep_src
         and "dist <= 600" in atk_block
-        and "dist <= 13" in atk_block
+        and ("dist <= 10" in atk_block or "dist <= 13" in atk_block)
         and "SpecialCastOk" in rep_src
         and "SpecialCooldownWarn" in rep_src
         and re.search(r"if (?:handledRep and )?not wasHandlingRep then\s+(?:pcall\(function\(\)\s+)?CombatService\.resetTransientState\(\)", init_src) is not None
@@ -6942,7 +6942,7 @@ def test_v8_1_0_wave1_universal_and_ghost_step() -> None:
     check(
         "v8.1.0 W1: Skill_Punch <= 13 reach lock, zero-JK settle guard, and v1.38 cooldowns",
         "mobDist <= 13" in combat_src
-        and "dist <= 13" in rep_src
+        and ("dist <= 10" in rep_src or "dist <= 13" in rep_src)
         and "State.recordPunchReachBlocked()" in combat_src
         and "State.recordPunchReachBlocked()" in rep_src
         and "< 0.18" in combat_src
@@ -7313,7 +7313,7 @@ def test_v7_9_6_zero_safezone_traps_and_instant_hop() -> None:
         and "Movement.tpToSafeZone()" not in combat_src
         and (
             "Movement.tpToSafeZone()" not in rep_src
-            or ("if stageInSafeZone then" in rep_src and rep_src.count("Movement.tpToSafeZone(") <= 2)
+            or ("if stageInSafeZone then" in rep_src and rep_src.count("Movement.tpToSafeZone(") <= 4)
         )
         and "Movement.tpToSafeZone()" not in fling_fn
         and "Movement.tpToSkyPerch({ emergency = true })" in fling_fn
@@ -13830,8 +13830,8 @@ def test_v9_2_phase2_contracts() -> None:
     ab_src = ab_path.read_text(encoding="utf-8")
 
     atk_block = rs_src.split("local function attackPlayer(", 1)[1].split("-- --- Telemetry", 1)[0]
-    oneshot_block = atk_block.split('if tier == "ONE_SHOT" then', 1)[1].split("local maxSkills = 6", 1)[0]
-    burst_block = atk_block.split("local maxSkills = 6", 1)[1]
+    oneshot_block = atk_block.split('if tier == "ONE_SHOT" then', 1)[1].split("local maxSkills = 3", 1)[0]
+    burst_block = atk_block.split("local maxSkills = 3", 1)[1]
     ghost_block = rs_src.split("assassinState.performGhostEscape = function(fromPos, reason)", 1)[1].split("-- --- Alignment", 1)[0]
     step_block = rs_src.split("function RepService.step()", 1)[1].split("function RepService.destroy()", 1)[0]
     counter_step = step_block.split("if counter.target ~= nil then", 1)[1].split("if counter.target == nil", 1)[0]
@@ -14069,13 +14069,11 @@ def test_v9_2_phase2_contracts() -> None:
     }
     forbidden_oneshot = {
         "Skill_KillingIntent_Start",
-        "Skill_SwordRain",
         "Skill_SlamHammer",
         "Skill_SoulReap",
         "Skill_Hellfire",
         "Skill_DragonBreath",
         "Skill_PoisonBubble",
-        "Skill_Special",
     }
 
     # --- Test 1: Pre-Warp switchSyncReady Gate ---
@@ -14172,7 +14170,7 @@ def test_v9_2_phase2_contracts() -> None:
         and "if hpDropRatio >= 0.35 then" in main_rep_step
         and 'assassinState.activeTier = "FULL_BURST"' in main_rep_step
         and 'RepService.recordTankPlayer(activeTarget, "oneshot_failed_tank")' in main_rep_step
-        and "local maxSkills = 6" in atk_block
+        and "local maxSkills = 3" in atk_block
         and "skillsFired < maxSkills" in burst_block
         and eng3_esc.active_tier == "FULL_BURST"
         and len(fired_esc) > 2
@@ -17136,7 +17134,7 @@ def test_v10_0_phase_5c_final_lock() -> None:
         and s19 > s4
         and s4 == -10000.0
         and 'excludeFullGames=true' in hop_src
-        and "local visitedTtl = preferHighPop and 300 or nil" in hop_src
+        and "local visitedTtl = preferHighPop and 900 or nil" in hop_src
         and "local maxScanPages = preferHighPop and 6 or 4" in hop_src
         and "if (not opts.isCrowdHop) and (not preferHighPop) then" in hop_src
         and "if (not tsState.activeHopIsCrowd) and (not tsState.activeHopPreferHighPop) then" in hop_src
@@ -17454,11 +17452,13 @@ def test_v10_2_1_rep_freeze_hotfix() -> None:
         "assassinState.lastRepositionAt" in pos_block
         and "curDist >= 30 and curDist <= 105" in pos_block
         and "0.45" in pos_block
-        and "curDist > 550 and engagedStartAt > 0 and (now - engagedStartAt) >= 1.2" in pos_block
+        and "if curDist > 900 then" in pos_block
+        and "curDist > 550" not in pos_block
+        and "assassinState.lastCframeMoveAt = now" in pos_block
         and "assassinState.lastRepositionAt = now" in pos_block,
-        "positionForPvP missing lastRepositionAt throttle or >550 stud non-ghost-step fallback",
+        "positionForPvP missing lastRepositionAt throttle, >900 unreachable skip, or zero-JK Ghost-Step guard",
     )
-    atk_block = rep_src.split("local function attackPlayer(", 1)[1].split("local maxSkills = 6", 1)[0]
+    atk_block = rep_src.split("local function attackPlayer(", 1)[1].split("local maxSkills = 3", 1)[0]
     check(
         "v10.2.1.RepPpFastNoZeroReturnTrap",
         "if skillsFired > 0 then\n                return skillsFired\n            end" in atk_block,
@@ -17948,6 +17948,172 @@ def test_v11_phase4_body_chain_and_training() -> None:
     )
 
 
+def test_v11_phase5_hero_engine_and_hop_pool() -> None:
+    hop_src = (SPTS_SRC / "services" / "server_hop_service.lua").read_text(encoding="utf-8")
+    intel_src = (SPTS_SRC / "services" / "rep_intel.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+
+    outcome_fn = hop_src.split("function ServerHopService.markServerVillainOutcome(", 1)[1].split(
+        "function ServerHopService.getRecentHopStreakCount(", 1
+    )[0]
+    load_raw_fn = hop_src.split("function highPopPoolState.loadRaw()", 1)[1].split(
+        "function highPopPoolState.popServer(", 1
+    )[0]
+    hop_fn = hop_src.split("function ServerHopService.triggerServerHop(", 1)[1].split(
+        "function ServerHopService.destroy()", 1
+    )[0]
+    fortress_fn = hop_src.split("local function stepPrivateServerFortress()", 1)[1].split(
+        "ServerHopService.stepPrivateServerFortress", 1
+    )[0]
+    ps_info_fn = hop_src.split("function ServerHopService.getPrivateServerInfo(", 1)[1].split(
+        "function ServerHopService.activatePrivateFortress()", 1
+    )[0]
+    bad_reason_fn = hop_src.split("local function isBadServerReason(", 1)[1].split(
+        "local function recordBadServer(", 1
+    )[0]
+    init_fail_fn = hop_src.split("local function ensureHopInitFailedListener()", 1)[1].split(
+        "local function ensureBadServersLoaded()", 1
+    )[0]
+
+    check(
+        "v11.P5.HopPoolDryHotspotAndCursorDeadlockFix",
+        "kills <= 0 and engageable <= 0" in outcome_fn
+        and "hsMap[jobId] = nil" in outcome_fn
+        and "kills >= 2 or engageable >= 2" in outcome_fn
+        and "ttlSec = 300" in hop_src
+        and "local visitedTtl = preferHighPop and 900 or nil" in hop_fn
+        and "return nil, nil" in load_raw_fn
+        and "((not preferHighPop) or playing >= 6)" in hop_fn
+        and "usedExcludedBadFallback" in hop_fn
+        and "if preferHighPop and not usedExcludedBadFallback then" in hop_fn
+        and "cachedPoolSizeAt" in hop_src,
+        "server_hop_service.lua dry/hotspot fix, visitedTtl=900, ttlSec=300, cursor clear, playing>=6 wrap, or excludedBad guard failed",
+    )
+
+    check(
+        "v11.P5.HopSafetyReasonsCooldownAndPrivateFortress",
+        all(
+            f'"{kw}"' in bad_reason_fn
+            for kw in ("apex", "chaser", "predator", "evade", "admin", "mod", "stall", "no targets", "occupied", "intrusion")
+        )
+        and "opts.emergency == true" in hop_fn
+        and hop_fn.index("(now - tsState.lastHopAt) < 15") < hop_fn.index("unknownHopTimestamps")
+        and hop_fn.index("TeleportService:TeleportToPlaceInstance(") < hop_fn.index("appendHopHistory({")
+        and "highPopPoolState.popServer(failedSrv.id)" in init_fail_fn
+        and "tsState.activeHopSafeZoneStage = false" in init_fail_fn
+        and "_G.GenesisWasTeleportBoot == true" in fortress_fn
+        and '"^[%w%-]+$"' in fortress_fn
+        and 'Config.get("surv_private_pvp_off") ~= false' in fortress_fn
+        and '{ "TogglePVP_Request", false }' in fortress_fn
+        and "pcall(setId, prevId)" in ps_info_fn
+        and "math.max(8, prevId)" not in ps_info_fn,
+        "server_hop_service.lua isBadServerReason, cooldown ordering, TeleportInitFailed pop/reset, Private Fortress, or exact prevId failed",
+    )
+
+    cls_fn = intel_src.split("function RepIntel.classifyPvpTarget(", 1)[1].split(
+        "function RepIntel.isSafeToEngage(", 1
+    )[0]
+    byst_fn = intel_src.split("function RepIntel.hasApexBystander(", 1)[1].split(
+        "function RepIntel.isGuardianTrap(", 1
+    )[0]
+    opp_fn = intel_src.split("function RepIntel.findHeroOppCandidate(", 1)[1].split(
+        "function RepIntel.findNemesisBountyCandidate(", 1
+    )[0]
+    write_fn = intel_src.split("local function writeJsonAsync(", 1)[1].split(
+        "local function loadExpiryMap(", 1
+    )[0]
+
+    check(
+        "v11.P5.RepIntelPowerIntelBystanderAndSerializedWrite",
+        "State.getPlayerPowerIntel(plr)" in cls_fn
+        and 'reason = "glass_cannon"' in cls_fn
+        and 'reason = "observed_dmg"' in cls_fn
+        and 'reason = "nemesis"' in cls_fn
+        and "and (not fsOneShot)" not in cls_fn
+        and "intel.pp" in cls_fn
+        and "math.min(cfgRad, 240)" in byst_fn
+        and "Movement.isInsideBox(oHrp.Position, safePart, 1.5)" in byst_fn
+        and "oMaxHp >= (myMaxHp * 1.50)" in byst_fn
+        and "oMaxHp >= (myFS * 0.85)" in byst_fn
+        and "(not RepIntel.isGuardianTrap(plr))" in opp_fn
+        and "State.isFriendCached(plr, false)" in opp_fn
+        and "slot.gen" in write_fn
+        and "slot.inFlight" in write_fn,
+        "rep_intel.lua classifyPvpTarget, hasApexBystander, findHeroOppCandidate, or serialized writeJsonAsync failed",
+    )
+
+    atk_fn = rep_src.split("local function attackPlayer(", 1)[1].split("-- --- Telemetry", 1)[0]
+    oneshot_part = atk_fn.split('if tier == "ONE_SHOT" then', 1)[1].split("local maxSkills = 3", 1)[0]
+    burst_part = atk_fn.split("local maxSkills = 3", 1)[1]
+    init_fn = rep_src.split("function RepService.init()", 1)[1].split("function RepService.step()", 1)[0]
+    step_fn = rep_src.split("function RepService.step()", 1)[1].split("function RepService.destroy()", 1)[0]
+    dest_fn = rep_src.split("function RepService.destroy()", 1)[1]
+    shield_fn = rep_src.split("assassinState.verifySafeZoneShield = function(", 1)[1].split(
+        "assassinState.ensurePlayerAddedWatcher = function()", 1
+    )[0]
+    ghost_fn = rep_src.split("assassinState.performGhostEscape = function(", 1)[1].split(
+        "-- --- Alignment", 1
+    )[0]
+
+    check(
+        "v11.P5.RepServicePpMeltSpecialBlockAnd0msResistanceAbort",
+        'local isPpOnlyMode = (attackMode == "PP_MELT" or attackMode == "PP_FAST")' in atk_fn
+        and "if isPpOnlyMode then\n            return skillsFired\n        end" in oneshot_part
+        and "(not isPpOnlyMode)" in burst_part
+        and "meta.selfTeleports ~= true" in atk_fn
+        and 'meta.mode == "Cookie"' in atk_fn
+        and 'meta.mode == "Nutcracker"' in atk_fn
+        and "meta.faceTarget == true" in atk_fn
+        and "meta.powerStat" in atk_fn
+        and "meta.ratio" in atk_fn
+        and "dist > 30 and counter.killingIntentActive" in burst_part
+        and "dist <= 10" in oneshot_part
+        and "dist <= 10" in burst_part
+        and "dist <= 13" not in atk_fn
+        and "State.setResistanceHandler(" in init_fn
+        and "Warning_EnemyTooStrong_Handler" in init_fn
+        and "SkillResistance_Handler" in init_fn
+        and 'assassinState.performGhostEscape(escapeFrom, "server_resisted")' in init_fn
+        and "State.setResistanceHandler(nil)" in dest_fn,
+        "rep_service.lua PP_MELT FS block, SpecialSkill guards, maxSkills=3, dist<=10, or 0ms setResistanceHandler abort failed",
+    )
+
+    check(
+        "v11.P5.RepServiceSafeZoneShieldWatchlistChainKillAndSmartTank",
+        'Config.get("rep_first_kill_min_sec")' in step_fn
+        and "assassinState.joinedAt = os.clock()" in init_fn
+        and "(now - (assassinState.lastCframeMoveAt or 0)) < 0.18" in step_fn
+        and 'local stageInSafeZone = (Config.get("rep_safezone_staging") ~= false)' in step_fn
+        and 'local useSafeZoneEscape = (Config.get("rep_safezone_staging") ~= false)' in ghost_fn
+        and "SafeZoneShield" in shield_fn
+        and "(curNow - assassinState.safeZoneUnshieldedSince) > 0.6" in shield_fn
+        and "(curNow - (assassinState.lastSafeZoneRecenterAt or 0)) >= 1.5" in shield_fn
+        and "<= 120" in shield_fn
+        and "Movement.tpToSkyPerch({ emergency = true })" in shield_fn
+        and '"SafeZone Shield Desync"' in shield_fn
+        and "safeZoneStage = false" in shield_fn
+        and "REP_CHAIN" in rep_src
+        and "canChainNextOneShot" in step_fn
+        and "markEmptyServerOutcome" in step_fn
+        and "if (hpDropRatio > 0 and hpDropRatio < 0.35) or attempts >= 2 then" in step_fn
+        and "assassinState.sessionServerKills" in rep_src
+        and "State.getHpPercent() < 65" in step_fn
+        and "RepIntel.hasApexBystander(tPlr, tHrp.Position)" in step_fn
+        and "assassinState.switchSyncConfirmed" in step_fn
+        and "math.min(os.clock(), emptySinceAt + 2.0)" in rep_src,
+        "rep_service.lua unconditional SafeZone staging, SafeZoneShield guard, Watchlist guard, chain-kill, or smart tank cache failed",
+    )
+
+    hop_top = sum(1 for ln in hop_src.splitlines() if ln.startswith("local "))
+    rep_top = sum(1 for ln in rep_src.splitlines() if ln.startswith("local "))
+    intel_top = sum(1 for ln in intel_src.splitlines() if ln.startswith("local "))
+    check(
+        "v11.P5.LocalBudgetsPreserved",
+        hop_top <= 30 and rep_top <= 62 and intel_top <= 20,
+        f"server_hop_service={hop_top} (<=30), rep_service={rep_top} (<=62), rep_intel={intel_top} (<=20)",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v10.0.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -18113,6 +18279,7 @@ def main() -> int:
     test_v11_phase2_movement_and_init()
     test_v11_phase3_immortal_survival_and_reconnect()
     test_v11_phase4_body_chain_and_training()
+    test_v11_phase5_hero_engine_and_hop_pool()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

@@ -18,6 +18,7 @@ local RepIntel = {}
 
 local ctx = {
     blacklistUntil = {},
+    writeState = {},
 }
 
 local repKillCd = {
@@ -53,18 +54,48 @@ local function writeJsonAsync(path, tbl)
     if type(writefile) ~= "function" then
         return
     end
+    local ws = ctx.writeState
+    if type(ws) ~= "table" then
+        ws = {}
+        ctx.writeState = ws
+    end
+    local slot = ws[path]
+    if type(slot) ~= "table" then
+        slot = { gen = 0, inFlight = false, pendingJson = nil }
+        ws[path] = slot
+    end
+    local okEnc, json = pcall(function()
+        return HttpService:JSONEncode(tbl)
+    end)
+    if not okEnc or type(json) ~= "string" then
+        return
+    end
+    slot.gen = slot.gen + 1
+    slot.pendingJson = json
+    if slot.inFlight then
+        return
+    end
+    slot.inFlight = true
     task.spawn(function()
-        pcall(function()
-            if type(makefolder) == "function" then
-                if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
-                    makefolder("GenesisHub")
+        while slot.pendingJson ~= nil do
+            local myGen = slot.gen
+            local payload = slot.pendingJson
+            slot.pendingJson = nil
+            pcall(function()
+                if type(makefolder) == "function" then
+                    if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+                        makefolder("GenesisHub")
+                    end
+                    if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
+                        makefolder("GenesisHub/cache")
+                    end
                 end
-                if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
-                    makefolder("GenesisHub/cache")
+                if slot.gen == myGen then
+                    writefile(path, payload)
                 end
-            end
-            writefile(path, HttpService:JSONEncode(tbl))
-        end)
+            end)
+        end
+        slot.inFlight = false
     end)
 end
 
@@ -283,11 +314,14 @@ function RepIntel.hasApexBystander(targetPlr, targetPos, radius)
     if Config.get("rep_apex_bystander_veto") == false or typeof(targetPos) ~= "Vector3" then
         return false, nil
     end
-    local rad = tonumber(radius) or tonumber(Config.get("rep_bystander_radius")) or 300
+    local cfgRad = tonumber(Config.get("rep_bystander_radius")) or 240
+    local rad = tonumber(radius) or math.min(cfgRad, 240)
     local skipFriends = Config.get("rep_skip_friends") ~= false
     local skipAllies = Config.get("rep_skip_allies") ~= false
     local rawPP = tonumber(State.getStat("PP")) or 0
+    local myFS = (tonumber(State.getStat("FS")) or 0) * (tonumber(State.getDamageMultiplier()) or 1)
     local myMaxHp = tonumber(State.getEffectiveMaxHp()) or 0
+    local safePart = Registry.getSafeZonePart()
     for _, other in ipairs(Players:GetPlayers()) do
         if other ~= LocalPlayer and other ~= targetPlr then
             local skipO = (skipFriends and State.isFriendCached(other, false))
@@ -296,16 +330,27 @@ function RepIntel.hasApexBystander(targetPlr, targetPos, radius)
                 local oChar = other.Character
                 local oHum = oChar and oChar:FindFirstChildOfClass("Humanoid")
                 local oHrp = oChar and oChar:FindFirstChild("HumanoidRootPart")
-                local oSafe = oChar ~= nil and (oChar:FindFirstChild("SafeZoneShield") ~= nil or oChar:FindFirstChildOfClass("ForceField") ~= nil)
+                local oSafe = oChar ~= nil and (
+                    oChar:FindFirstChild("SafeZoneShield") ~= nil
+                    or oChar:FindFirstChildOfClass("ForceField") ~= nil
+                    or (safePart ~= nil and oHrp ~= nil and Movement.isInsideBox(oHrp.Position, safePart, 1.5))
+                )
                 if oChar and oHum and oHrp and oHum.Health > 0 and (not oSafe) and (oHrp.Position - targetPos).Magnitude <= rad then
-                    local oRatio = State.getPlayerPowerRatio(other)
+                    local oIntel = (type(State.getPlayerPowerIntel) == "function") and State.getPlayerPowerIntel(other) or nil
+                    local oRatio = (type(oIntel) == "table" and oIntel.powerRatio ~= nil) and oIntel.powerRatio or State.getPlayerPowerRatio(other)
                     local oInvis = tonumber(other:GetAttribute("SPTS_Invisible")) or 0
+                    local oIntelPP = (type(oIntel) == "table" and tonumber(oIntel.pp) and tonumber(oIntel.pp) > 0) and tonumber(oIntel.pp) or 0
+                    local oKnownPP = math.max(oInvis, oIntelPP)
                     local oLb = State.getPlayerLeaderboardTag(other)
+                    local oLbPlace = (type(oIntel) == "table" and tonumber(oIntel.lbPlace)) or (type(oLb) == "table" and tonumber(oLb.place)) or 9999
+                    local oLbPower = (type(oIntel) == "table" and oIntel.lbPlace ~= nil) and (oIntel.isPowerBoard ~= false) or (type(oLb) == "table" and oLb.isPowerBoard ~= false)
                     local oMaxHp = State.getPlayerRealMaxHp(oHum)
                     if (oRatio ~= nil and oRatio >= 1.25)
-                        or (rawPP > 0 and oInvis >= (rawPP * 10))
-                        or (oLb ~= nil and (tonumber(oLb.place) or 9999) <= 100)
-                        or (myMaxHp > 0 and oMaxHp >= (myMaxHp * 0.85))
+                        or (type(oIntel) == "table" and oIntel.isGlassCannon == true)
+                        or (rawPP > 0 and oKnownPP >= (rawPP * 10))
+                        or (oLbPlace <= 100 and oLbPower)
+                        or (myMaxHp > 0 and oMaxHp >= (myMaxHp * 1.50))
+                        or (myFS > 0 and oMaxHp >= (myFS * 0.85))
                     then
                         return true, other
                     end
@@ -330,18 +375,27 @@ function RepIntel.isGuardianTrap(plr)
         return false
     end
     local rawPP = tonumber(State.getStat("PP")) or 0
+    local gIntel = (type(State.getPlayerPowerIntel) == "function") and State.getPlayerPowerIntel(guardianPlr) or nil
+    if type(gIntel) == "table" and (gIntel.isGlassCannon == true or (tonumber(gIntel.observedDmg) or 0) > 0) then
+        return true
+    end
     local gInvisAttr = guardianPlr:GetAttribute("SPTS_Invisible")
     local gInvisPP = (type(gInvisAttr) == "number" and gInvisAttr > 0) and gInvisAttr or nil
-    local enemyCanMeltUs = (gInvisPP ~= nil and rawPP > 0 and gInvisPP >= (rawPP * 10))
+    local gIntelPP = (type(gIntel) == "table" and tonumber(gIntel.pp) and tonumber(gIntel.pp) > 0) and tonumber(gIntel.pp) or nil
+    local gKnownPP = (gInvisPP and gIntelPP) and math.max(gInvisPP, gIntelPP) or (gInvisPP or gIntelPP)
+    local enemyCanMeltUs = (gKnownPP ~= nil and rawPP > 0 and gKnownPP >= (rawPP * 10))
     if enemyCanMeltUs then
         return true
     end
-    local gPowerRatio = State.getPlayerPowerRatio(guardianPlr)
+    local gPowerRatio = (type(gIntel) == "table" and gIntel.powerRatio ~= nil) and gIntel.powerRatio or State.getPlayerPowerRatio(guardianPlr)
     if gPowerRatio ~= nil and gPowerRatio >= 1.25 then
         return true
     end
     local gLbTag = State.getPlayerLeaderboardTag(guardianPlr)
     if type(gLbTag) == "table" and gLbTag.isPowerBoard ~= false and (tonumber(gLbTag.place) or 9999) <= 100 then
+        return true
+    end
+    if type(gIntel) == "table" and gIntel.lbPlace ~= nil and gIntel.isPowerBoard ~= false and (tonumber(gIntel.lbPlace) or 9999) <= 100 then
         return true
     end
     local gMaxHp = State.getPlayerRealMaxHp(gHum)
@@ -374,6 +428,7 @@ function RepIntel.classifyPvpTarget(plr, unlocked, opts)
         return { tier = "HARD_SKIP", reason = "dead_or_missing", canOneShot = false, attackMode = "NONE", maxHp = 0 }
     end
 
+    local intel = (type(State.getPlayerPowerIntel) == "function") and State.getPlayerPowerIntel(plr) or nil
     local maxHp = State.getPlayerRealMaxHp(hum)
     local myFS = (tonumber(State.getStat("FS")) or 0) * (tonumber(State.getDamageMultiplier()) or 1)
     local rawPP = tonumber(State.getStat("PP")) or 0
@@ -381,17 +436,23 @@ function RepIntel.classifyPvpTarget(plr, unlocked, opts)
     local hasSwordOrSoul = type(unlocked) == "table" and (unlocked.SwordRain == true or unlocked.SoulAttack == true)
     local invisAttr = plr:GetAttribute("SPTS_Invisible")
     local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
-    local enemyCanMeltUs = (enemyInvisPP ~= nil and rawPP > 0 and enemyInvisPP >= (rawPP * 10))
-    local pRatio = State.getPlayerPowerRatio(plr)
+    local intelPP = (type(intel) == "table" and tonumber(intel.pp) and tonumber(intel.pp) > 0) and tonumber(intel.pp) or nil
+    local enemyKnownPP = (enemyInvisPP and intelPP) and math.max(enemyInvisPP, intelPP) or (enemyInvisPP or intelPP)
+    local enemyCanMeltUs = (enemyKnownPP ~= nil and rawPP > 0 and enemyKnownPP >= (rawPP * 10))
+    local pRatio = (type(intel) == "table" and intel.powerRatio ~= nil) and intel.powerRatio or State.getPlayerPowerRatio(plr)
     local lbTag = State.getPlayerLeaderboardTag(plr)
-    local lbPlace = (type(lbTag) == "table" and tonumber(lbTag.place)) or 9999
+    local lbPlace = (type(intel) == "table" and tonumber(intel.lbPlace)) or (type(lbTag) == "table" and tonumber(lbTag.place)) or 9999
+    local lbIsPower = (type(intel) == "table" and intel.lbPlace ~= nil) and (intel.isPowerBoard ~= false) or (type(lbTag) == "table" and lbTag.isPowerBoard ~= false)
+    local isGlassCannon = (type(intel) == "table" and intel.isGlassCannon == true)
+    local observedDmg = (type(intel) == "table" and tonumber(intel.observedDmg)) or 0
+    local isNemesis = (type(KillLogService.isNemesis) == "function") and (select(1, KillLogService.isNemesis(plr)) == true) or false
     local safeOnly = (Config.get("rep_safe_only") == true)
     local safetyMult = math.max(1.0, tonumber(Config.get("rep_fs_safety_mult")) or 1.5)
     local oneShotMult = math.max(safetyMult, tonumber(Config.get("rep_oneshot_mult")) or 5.0)
     local fsOneShot = (maxHp > 0) and (myFS >= (maxHp * oneShotMult))
-    local ppOneShot = hasSoul and (enemyInvisPP ~= nil) and (rawPP >= (enemyInvisPP * 250))
+    local ppOneShot = hasSoul and (enemyKnownPP ~= nil) and (rawPP >= (enemyKnownPP * 250))
     local fsSafe = (maxHp > 0) and (myFS >= (maxHp * safetyMult))
-    local ppMelt = hasSwordOrSoul and (enemyInvisPP ~= nil) and (rawPP >= (enemyInvisPP * 111))
+    local ppMelt = hasSwordOrSoul and (enemyKnownPP ~= nil) and (rawPP >= (enemyKnownPP * 111))
     local senseAlpha = hasSoul and State.getPowerSenseAlpha(plr) or nil
     local senseWeak = (senseAlpha ~= nil and senseAlpha > 0 and not enemyCanMeltUs)
 
@@ -399,14 +460,23 @@ function RepIntel.classifyPvpTarget(plr, unlocked, opts)
         if enemyCanMeltUs then
             return { tier = "HARD_SKIP", reason = "enemy_soul_melt", canOneShot = false, attackMode = "NONE", maxHp = maxHp }
         end
-        if maxHp <= 0 and (not senseWeak) then
-            return { tier = "HARD_SKIP", reason = "unknown_hp", canOneShot = false, attackMode = "NONE", maxHp = maxHp }
+        if isGlassCannon then
+            return { tier = "HARD_SKIP", reason = "glass_cannon", canOneShot = false, attackMode = "NONE", maxHp = maxHp }
         end
-        if pRatio ~= nil and pRatio >= 1.25 and (not fsOneShot) and (not ppOneShot) then
+        if observedDmg > 0 then
+            return { tier = "HARD_SKIP", reason = "observed_dmg", canOneShot = false, attackMode = "NONE", maxHp = maxHp }
+        end
+        if isNemesis then
+            return { tier = "HARD_SKIP", reason = "nemesis", canOneShot = false, attackMode = "NONE", maxHp = maxHp }
+        end
+        if pRatio ~= nil and pRatio >= 1.25 then
             return { tier = "HARD_SKIP", reason = "high_power_ratio", canOneShot = false, attackMode = "NONE", maxHp = maxHp }
         end
-        if lbPlace <= 100 and (not fsOneShot) and (not ppOneShot) then
+        if lbPlace <= 100 and lbIsPower then
             return { tier = "HARD_SKIP", reason = "top100_lb", canOneShot = false, attackMode = "NONE", maxHp = maxHp }
+        end
+        if maxHp <= 0 and (not senseWeak) then
+            return { tier = "HARD_SKIP", reason = "unknown_hp", canOneShot = false, attackMode = "NONE", maxHp = maxHp }
         end
         if (not fsSafe) and (not ppMelt) and (not senseWeak) then
             return { tier = "HARD_SKIP", reason = "unsafe_reflect", canOneShot = false, attackMode = "NONE", maxHp = maxHp }
@@ -471,6 +541,7 @@ function RepIntel.findHeroOppCandidate(unlocked)
     local rawPP = State.getStat("PP")
     local myMaxHp = State.getEffectiveMaxHp()
     local hasSoul = unlocked and unlocked.SoulAttack == true
+    local safePart = Registry.getSafeZonePart()
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
             local blUntil = blacklistUntil[plr.UserId]
@@ -478,9 +549,9 @@ function RepIntel.findHeroOppCandidate(unlocked)
             if (not blUntil or now >= blUntil)
                 and (not RepIntel.isOnTankCache(plr.UserId))
                 and (not RepIntel.isOnRepKillCooldown(plr.UserId))
-                and (not skipFriends or not State.isFriendCached(plr, true))
+                and (not skipFriends or not State.isFriendCached(plr, false))
                 and (not isAlly)
-                and State.getPlayerGuardian(plr) == nil
+                and (not RepIntel.isGuardianTrap(plr))
                 and State.getPlayerReputation(plr) < 0
                 and not RepIntel.isProtectedTarget(plr)
             then
@@ -488,18 +559,23 @@ function RepIntel.findHeroOppCandidate(unlocked)
                 local hum = char and char:FindFirstChildOfClass("Humanoid")
                 local hrp = char and char:FindFirstChild("HumanoidRootPart")
                 if hum and hrp and hum.Health > 0 then
+                    local intel = (type(State.getPlayerPowerIntel) == "function") and State.getPlayerPowerIntel(plr) or nil
                     local maxHp = State.getPlayerRealMaxHp(hum)
                     local invisAttr = plr:GetAttribute("SPTS_Invisible")
                     local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
-                    local enemyCanMeltUs = (enemyInvisPP ~= nil and rawPP > 0 and enemyInvisPP >= rawPP * 10)
-                    local pRatio = State.getPlayerPowerRatio(plr)
+                    local intelPP = (type(intel) == "table" and tonumber(intel.pp) and tonumber(intel.pp) > 0) and tonumber(intel.pp) or nil
+                    local enemyKnownPP = (enemyInvisPP and intelPP) and math.max(enemyInvisPP, intelPP) or (enemyInvisPP or intelPP)
+                    local enemyCanMeltUs = (enemyKnownPP ~= nil and rawPP > 0 and enemyKnownPP >= rawPP * 10)
+                    local pRatio = (type(intel) == "table" and intel.powerRatio ~= nil) and intel.powerRatio or State.getPlayerPowerRatio(plr)
                     local lbTag = State.getPlayerLeaderboardTag(plr)
+                    local blockedByIntel = (type(intel) == "table" and (intel.isGlassCannon == true or (tonumber(intel.observedDmg) or 0) > 0))
+                        or ((type(KillLogService.isNemesis) == "function") and (select(1, KillLogService.isNemesis(plr)) == true))
                     local blockedByPower = (pRatio ~= nil and pRatio >= 1.25)
-                    local blockedByLb = (lbTag ~= nil and (tonumber(lbTag.place) or 9999) <= 100 and not (maxHp > 0 and myFS >= maxHp * 3))
-                    if (not enemyCanMeltUs) and (not blockedByPower) and (not blockedByLb) then
+                    local blockedByLb = (lbTag ~= nil and (tonumber(lbTag.place) or 9999) <= 100 and (lbTag.isPowerBoard ~= false or not (maxHp > 0 and myFS >= maxHp * 3)))
+                    if (not enemyCanMeltUs) and (not blockedByIntel) and (not blockedByPower) and (not blockedByLb) then
                         local fsOneShot = (maxHp > 0 and myFS >= maxHp * 5)
                         local ppMelt = hasSoul and (
-                            (enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111))
+                            (enemyKnownPP ~= nil and rawPP >= (enemyKnownPP * 111))
                             or ((State.getPowerSenseAlpha(plr) or 0) > 0 and not enemyCanMeltUs)
                         )
                         if fsOneShot or ppMelt then
@@ -512,15 +588,23 @@ function RepIntel.findHeroOppCandidate(unlocked)
                                         local oChar = other.Character
                                         local oHum = oChar and oChar:FindFirstChildOfClass("Humanoid")
                                         local oHrp = oChar and oChar:FindFirstChild("HumanoidRootPart")
-                                        local oSafe = oChar ~= nil and (oChar:FindFirstChild("SafeZoneShield") ~= nil or oChar:FindFirstChildOfClass("ForceField") ~= nil)
+                                        local oSafe = oChar ~= nil and (
+                                            oChar:FindFirstChild("SafeZoneShield") ~= nil
+                                            or oChar:FindFirstChildOfClass("ForceField") ~= nil
+                                            or (safePart ~= nil and oHrp ~= nil and Movement.isInsideBox(oHrp.Position, safePart, 1.5))
+                                        )
                                         if oChar and oHum and oHrp and oHum.Health > 0 and (not oSafe) and (oHrp.Position - hrp.Position).Magnitude <= 450 then
-                                            local oRatio = State.getPlayerPowerRatio(other)
+                                            local oIntel = (type(State.getPlayerPowerIntel) == "function") and State.getPlayerPowerIntel(other) or nil
+                                            local oRatio = (type(oIntel) == "table" and oIntel.powerRatio ~= nil) and oIntel.powerRatio or State.getPlayerPowerRatio(other)
                                             local oInvis = tonumber(other:GetAttribute("SPTS_Invisible")) or 0
+                                            local oIntelPP = (type(oIntel) == "table" and tonumber(oIntel.pp) and tonumber(oIntel.pp) > 0) and tonumber(oIntel.pp) or 0
+                                            local oKnownPP = math.max(oInvis, oIntelPP)
                                             local oLb = State.getPlayerLeaderboardTag(other)
                                             local oMaxHp = State.getPlayerRealMaxHp(oHum)
                                             if (oRatio ~= nil and oRatio >= 0.5)
-                                                or (rawPP > 0 and oInvis >= rawPP * 5)
-                                                or (oLb ~= nil and (tonumber(oLb.place) or 9999) <= 100)
+                                                or (type(oIntel) == "table" and oIntel.isGlassCannon == true)
+                                                or (rawPP > 0 and oKnownPP >= rawPP * 5)
+                                                or (oLb ~= nil and (tonumber(oLb.place) or 9999) <= 100 and oLb.isPowerBoard ~= false)
                                                 or (oMaxHp <= 0)
                                                 or (myMaxHp > 0 and oMaxHp >= myMaxHp * 0.5)
                                             then
