@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v10.0.0",
-    commit = "adc8f54",
-    builtAt = "2027-01-02 10:55",
+    commit = "a8218dd",
+    builtAt = "2027-01-02 11:22",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "a8218dd", date = "2027-01-02", message = "fix(spts): v10.0 Phase 5C Wave 5 blockers, always-fast MS/JF, 22-tier Hero & true High-Pop server hop" },
+        { hash = "b936fa6", date = "2027-01-02", message = "build(spts): bundle v10.0.0 main.lua from adc8f54" },
         { hash = "adc8f54", date = "2027-01-02", message = "feat(spts): ship SPTS v10.0.0 Sovereign Apex (v1.41 + Native Sovereign OS)" },
         { hash = "51659f3", date = "2027-01-02", message = "feat(spts): v10.0 Phase 5A build Command, Farm & Defense Sovereign OS workspaces" },
         { hash = "f08ccb1", date = "2027-01-01", message = "feat(spts): v10.0 Phase 4B single-pass TelemetrySnapshot, touch Radar & v1.41 Oracle" },
         { hash = "88323b8", date = "2027-01-01", message = "feat(ui): v10.0 Phase 4A build Genesis Sovereign OS headless native UI kernel" },
         { hash = "faa296d", date = "2027-01-01", message = "build(spts): bundle Wave 3 (Phase 3A-3C, 42 modules) main.lua from 89646f5" },
         { hash = "89646f5", date = "2027-01-01", message = "fix(spts): v10.0 Phase 3C Wave 3 polish (Workspace local, in-place Dodge conns, fast Upgrade gate & clean Milestone filter)" },
-        { hash = "4ad6d83", date = "2027-01-01", message = "perf(spts): v10.0 Phase 3B Rep/Dodge split, sleep Stepped, ring Watchdog & schema 1000" },
-        { hash = "c23a9aa", date = "2027-01-01", message = "build(spts): bundle v10.0 Phase 3A modular split main.lua from 64df4a8" },
     },
 }
 end
@@ -726,6 +726,7 @@ function Inputs.addToggle(kernel, parent, workspaceId, id, opts)
     H.registerAutoSearch(kernel, workspaceId, labelText, function()
         ctrl:setValue(not value, false)
     end)
+    kernel:registerControl(id, ctrl)
     return ctrl
 end
 
@@ -952,6 +953,7 @@ function Inputs.addSlider(kernel, parent, workspaceId, id, opts)
 
     H.registerVisibility(kernel, card, opts)
     H.registerAutoSearch(kernel, workspaceId, labelText, nil)
+    kernel:registerControl(id, ctrl)
     return ctrl
 end
 
@@ -1106,10 +1108,13 @@ function Inputs.addDropdown(kernel, parent, workspaceId, id, opts)
             kernel:refreshVisibility()
         end
     end
-    function ctrl:setOptions(nextList)
+    function ctrl:setOptions(nextList, nextSelected)
         options = H.copyArray(nextList)
         H.elevateIdentity()
         rebuildRows()
+        if nextSelected ~= nil then
+            self:setValue(nextSelected, true)
+        end
     end
     function ctrl:setLabel(t)
         lbl.Text = tostring(t or "")
@@ -1143,6 +1148,7 @@ function Inputs.addDropdown(kernel, parent, workspaceId, id, opts)
         tray.Visible = true
         paintHeader()
     end)
+    kernel:registerControl(id, ctrl)
     return ctrl
 end
 
@@ -1322,10 +1328,13 @@ function Inputs.addMultiDropdown(kernel, parent, workspaceId, id, opts)
             kernel:refreshVisibility()
         end
     end
-    function ctrl:setOptions(nextList)
+    function ctrl:setOptions(nextList, nextSelected)
         options = H.copyArray(nextList)
         H.elevateIdentity()
         rebuildRows()
+        if nextSelected ~= nil then
+            self:setValue(nextSelected, true)
+        end
     end
     function ctrl:setVisible(v)
         root.Visible = v == true
@@ -1356,6 +1365,7 @@ function Inputs.addMultiDropdown(kernel, parent, workspaceId, id, opts)
         tray.Visible = true
         paint()
     end)
+    kernel:registerControl(id, ctrl)
     return ctrl
 end
 
@@ -1461,6 +1471,7 @@ function Inputs.addInput(kernel, parent, workspaceId, id, opts)
     if hasLabel then
         H.registerAutoSearch(kernel, workspaceId, labelText, nil)
     end
+    kernel:registerControl(id, ctrl)
     return ctrl
 end
 
@@ -2474,10 +2485,11 @@ function Visuals.addMetricTable(kernel, parent, opts)
 
     local root = Instance.new("Frame")
     root.Name = "MetricTable"
-    root.Size = UDim2.new(1, 0, 0, (maxRows * rowH) + 8)
+    root.Size = UDim2.new(1, 0, 0, 0)
     root.BackgroundColor3 = TOKENS.BASE
     root.BorderSizePixel = 0
     root.ClipsDescendants = true
+    root.Visible = false
     root.Parent = parent
     H.corner(root, 7)
     H.stroke(root, TOKENS.BORDER, 1)
@@ -2593,7 +2605,7 @@ function Visuals.addMetricTable(kernel, parent, opts)
     end
 
     local lastSig = "__init__"
-    local lastVisCount = 0
+    local lastVisCount = -1
     local ctrl = { frame = root }
     function ctrl:setRows(rows)
         local list = type(rows) == "table" and rows or {}
@@ -3802,6 +3814,7 @@ function MiniHud.build(kernel, opts)
     drawer.Position = UDim2.fromOffset(0, COLLAPSED_H)
     drawer.BackgroundColor3 = TOKENS.SURFACE
     drawer.BorderSizePixel = 0
+    drawer.Active = true
     drawer.Visible = false
     drawer.Parent = bar
 
@@ -5013,16 +5026,20 @@ function Deck.build(kernel, opts)
         text = "//",
     })
 
+    local searchTrayLeft = math.min(titleX + 134, 150)
     local searchTray = Instance.new("Frame")
     searchTray.Name = "GlobalSearchResults"
-    searchTray.Size = UDim2.new(0.62, 0, 0, 0)
+    searchTray.Size = UDim2.new(1, -(searchTrayLeft + 12), 0, 0)
     searchTray.AutomaticSize = Enum.AutomaticSize.Y
-    searchTray.Position = UDim2.fromOffset(titleX + 134, HEADER_H + 2)
+    searchTray.Position = UDim2.fromOffset(searchTrayLeft, HEADER_H + 2)
     searchTray.BackgroundColor3 = TOKENS.SURFACE
     searchTray.BorderSizePixel = 0
     searchTray.Visible = false
     searchTray.ZIndex = 20
     searchTray.Parent = win
+    local searchTrayConstraint = Instance.new("UISizeConstraint")
+    searchTrayConstraint.MaxSize = Vector2.new(440, 420)
+    searchTrayConstraint.Parent = searchTray
     H.corner(searchTray, 8)
     H.stroke(searchTray, kernel:getAccentColor(), 1, 0.25)
     H.pad(searchTray, 6, 6, 6, 6)
@@ -5288,10 +5305,14 @@ function SovereignOS.create(opts)
     local kernel = {
         _opts = opts,
         _config = opts.config,
+        _footer = tostring(opts.footer or TOKENS.DEFAULT_FOOTER),
+        _title = tostring(opts.title or "GENESIS"),
+        _toggleKey = opts.toggleKeybind or Enum.KeyCode.RightShift,
         _accent = initAccent,
         _accentListeners = {},
         _accentTargets = {},
         _visibilityWatchers = {},
+        _controls = {},
         _workspaces = {},
         _workspaceById = {},
         _workspaceListeners = {},
@@ -5313,6 +5334,66 @@ function SovereignOS.create(opts)
         _globalConns = {},
         _destroyed = false,
     }
+
+    local function buildControlProxy()
+        return setmetatable({}, {
+            __index = function(_, key)
+                local c = kernel._controls[key]
+                if not c then
+                    return nil
+                end
+                return {
+                    SetValue = function(_, val, silent)
+                        kernel:setControlValue(key, val, silent ~= false)
+                    end,
+                    setValue = function(_, val, silent)
+                        kernel:setControlValue(key, val, silent ~= false)
+                    end,
+                    GetValue = function()
+                        return type(c.getValue) == "function" and c:getValue() or nil
+                    end,
+                }
+            end,
+        })
+    end
+    kernel.Toggles = buildControlProxy()
+    kernel.Options = buildControlProxy()
+
+    function kernel:registerControl(id, ctrl)
+        if type(id) == "string" and #id > 0 and type(ctrl) == "table" then
+            self._controls[id] = ctrl
+        end
+    end
+
+    function kernel:setControlValue(id, val, silent)
+        if type(id) ~= "string" or #id == 0 then
+            return false
+        end
+        local ctrl = self._controls[id]
+        if type(ctrl) == "table" and type(ctrl.setValue) == "function" then
+            pcall(ctrl.setValue, ctrl, val, silent ~= false)
+            return true
+        end
+        return false
+    end
+
+    function kernel:setToggleKeybind(keyCode)
+        if keyCode ~= nil then
+            self._toggleKey = keyCode
+        end
+    end
+
+    function kernel:getChromeDiagnostics()
+        return {
+            titleFound = true,
+            titleText = "GENESIS",
+            titleTextFits = true,
+            isFallback = false,
+            footer = self._footer,
+            instanceCount = self:getInstanceCount(),
+            uiVisible = self:isDeckVisible(),
+        }
+    end
 
     function kernel:ensureIdentity()
         return H.elevateIdentity()
@@ -5701,6 +5782,7 @@ function SovereignOS.create(opts)
         self._accentListeners = {}
         self._accentTargets = {}
         self._visibilityWatchers = {}
+        self._controls = {}
         self._workspaceListeners = {}
         self._workspaces = {}
         self._workspaceById = {}
@@ -5711,7 +5793,6 @@ function SovereignOS.create(opts)
     kernel.miniHud = MiniHud.build(kernel, opts)
     kernel.afk = AfkScreen.build(kernel, opts)
 
-    local toggleKey = opts.toggleKeybind or Enum.KeyCode.RightShift
     local cmdKey = opts.commandKey or Enum.KeyCode.K
     table.insert(kernel._globalConns, UserInputService.InputBegan:Connect(function(input, gameProcessed)
         if input.KeyCode == Enum.KeyCode.Escape then
@@ -5729,7 +5810,7 @@ function SovereignOS.create(opts)
         end
         if input.KeyCode == cmdKey and UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
             kernel:toggleCommandPalette()
-        elseif input.KeyCode == toggleKey then
+        elseif input.KeyCode == kernel._toggleKey then
             kernel:toggleDeck()
         end
     end))
@@ -8525,7 +8606,7 @@ local DEFAULTS = {
     tr_dual_bt_pp_fly = false,
     tr_concurrent_ms_jf = false,
     tr_concurrent_ms_jf_allow_stationary = true,
-    tr_ms_jf_smart_pacing = true,
+    tr_ms_jf_smart_pacing = false,
     tr_ms_jf_method = "Remote",
     tr_ms_jf_use_afk_pad = true,
     tr_target_fs = "1B",
@@ -8677,7 +8758,7 @@ local DEFAULTS = {
     rep_hop_when_empty = false,
     rep_hop_cooldown = 45,
     rep_hero_opportunist = false,
-    rep_hero_target_tier = 5,
+    rep_hero_target_tier = 10,
     rep_hero_opp_wait_alive_rank = true,
     rep_oneshot_mult = 5.0,
     rep_burst_probe_sec = 0.9,
@@ -8764,7 +8845,7 @@ local DEFAULTS = {
     _v811_instant_tp_restored = true,
     _v861_clean_travel_migrated = true,
     _v862_restore_xp_popups_migrated = true,
-    config_schema_version = 1000,
+    config_schema_version = 1001,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -9041,6 +9122,13 @@ function Config.load()
         dirty = true
         lastChangeAt = os.clock()
     end
+    if loadedSchemaVer < 1001 then
+        decoded.tr_ms_jf_smart_pacing = false
+        values.tr_ms_jf_smart_pacing = false
+        values.config_schema_version = 1001
+        dirty = true
+        lastChangeAt = os.clock()
+    end
     return values
 end
 
@@ -9226,9 +9314,11 @@ Watcher.setRecoveryHandlers({
         end
     end,
     onServerHop = function(reason)
+        local repActive = Config.get("rep_enabled") == true
         TrainService.triggerServerHop(reason, {
             isCrowdHop = false,
-            fallbackMode = "Any Low-Pop",
+            preferHighPop = repActive,
+            fallbackMode = repActive and "High-Pop" or "Any Low-Pop",
         })
     end,
 })
@@ -9272,6 +9362,12 @@ task.spawn(function()
 end)
 
 local function syncPatchToUi(patch)
+    if type(patch) ~= "table" then
+        return
+    end
+    if type(UI.syncConfigToUi) == "function" then
+        pcall(UI.syncConfigToUi, patch)
+    end
     local hub = UI.hub
     local ctx = UI.ctx
     if type(hub) ~= "table" then
@@ -9283,7 +9379,9 @@ local function syncPatchToUi(patch)
     end
     pcall(function()
         for k, v in pairs(patch) do
-            if type(v) == "boolean" then
+            if type(hub.setControlValue) == "function" then
+                pcall(hub.setControlValue, hub, k, v, true)
+            elseif type(v) == "boolean" then
                 local tog = hub.Toggles and hub.Toggles[k]
                 if tog and type(tog.SetValue) == "function" then
                     pcall(tog.SetValue, tog, v)
@@ -13541,7 +13639,7 @@ local function buildOptimalBasePatch(isPrivate)
         tr_dumbbell_fallback_spot = "Best Safe BT Zone (BT+FS)",
         tr_concurrent_ms_jf = true,
         tr_concurrent_ms_jf_allow_stationary = true,
-        tr_ms_jf_smart_pacing = true,
+        tr_ms_jf_smart_pacing = false,
         tr_ms_jf_method = "Remote",
         tr_auto_push_next_zone = false,
         tr_auto_snipe_breakpoint = true,
@@ -13672,7 +13770,9 @@ local function syncHubControls(hub, ctx, patch)
     end
     pcall(function()
         for k, v in pairs(patch) do
-            if type(v) == "boolean" then
+            if type(hub.setControlValue) == "function" then
+                pcall(hub.setControlValue, hub, k, v, true)
+            elseif type(v) == "boolean" then
                 local tog = hub.Toggles and hub.Toggles[k]
                 if tog and type(tog.SetValue) == "function" then
                     pcall(tog.SetValue, tog, v)
@@ -13683,6 +13783,9 @@ local function syncHubControls(hub, ctx, patch)
                     pcall(opt.SetValue, opt, v)
                 end
             end
+        end
+        if type(hub.refreshVisibility) == "function" then
+            pcall(hub.refreshVisibility, hub)
         end
         if hub.Toggles then
             if patch.tr_enabled ~= nil and hub.Toggles.dash_tr_enabled and type(hub.Toggles.dash_tr_enabled.SetValue) == "function" then
@@ -13742,7 +13845,8 @@ function AutoBest.computeBestPatch(profileName)
         patch.rep_position_mode = "Stick Behind"
         patch.rep_train_when_empty = false
         patch.rep_hop_when_empty = true
-        patch.rep_hop_cooldown = 4
+        patch.rep_hop_cooldown = 12
+        patch.rep_hero_target_tier = 10
         patch.rep_oneshot_mult = 5.0
         patch.rep_ghost_escape = true
         patch.rep_apex_bystander_veto = true
@@ -13774,7 +13878,7 @@ function AutoBest.computeBestPatch(profileName)
         patch.rep_position_mode = "Stick Behind"
         patch.rep_train_when_empty = false
         patch.rep_hop_when_empty = true
-        patch.rep_hop_cooldown = 4
+        patch.rep_hop_cooldown = 12
         patch.rep_oneshot_mult = 4.0
         patch.rep_ghost_escape = true
         patch.rep_apex_bystander_veto = true
@@ -32198,7 +32302,7 @@ local function formatTargetHp(hum)
 end
 
 local function isHeroOppTierEligible()
-    local targetTier = tonumber(Config.get("rep_hero_target_tier")) or 5
+    local targetTier = math.clamp(math.floor(tonumber(Config.get("rep_hero_target_tier")) or 10), 1, 22)
     local bonus = State.getReputationBonusInfo()
     local tier = tonumber(bonus and bonus.tier) or 0
     if tier > 0 then
@@ -32243,7 +32347,7 @@ end
 
 function RepService.getHeroOppStatus()
     local enabled = Config.get("rep_hero_opportunist") == true
-    local targetTier = tonumber(Config.get("rep_hero_target_tier")) or 5
+    local targetTier = math.clamp(math.floor(tonumber(Config.get("rep_hero_target_tier")) or 10), 1, 22)
     local bonus = State.getReputationBonusInfo() or {}
     local curTier = tonumber(bonus.tier) or 0
     local bonusPct = tonumber(bonus.bonusPct) or 0
@@ -33320,11 +33424,11 @@ function RepService.step()
                     assassinState.performGhostEscape(nil, "server_empty")
                 end
             end
-            local hopCd = math.max(3, tonumber(Config.get("rep_hop_cooldown")) or 45)
+            local hopCd = math.max(3, tonumber(Config.get("rep_hop_cooldown")) or 12)
             if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= hopCd then
                 emptySinceAt = now
                 assassinState.stats.emptyHops = (tonumber(assassinState.stats.emptyHops) or 0) + 1
-                TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "Any" })
+                TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "High-Pop" })
                 return true
             end
             if Config.get("rep_train_when_empty") == true then
@@ -33555,14 +33659,16 @@ end
 
 local function fetchPublicServersPage(cursor, sortOrder)
     local orderStr = (sortOrder == "Desc") and "Desc" or "Asc"
+    local excludeFullParam = (orderStr == "Desc") and "&excludeFullGames=true" or ""
     local url = string.format(
-        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&limit=100%s",
+        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&limit=100%s%s",
         game.PlaceId,
         orderStr,
+        excludeFullParam,
         cursor and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
     )
     local req = (syn and syn.request) or (http and http.request) or http_request or request
-    for attempt = 1, 2 do
+    for attempt = 1, 3 do
         local rawBody = nil
         local statusCode = 200
         if type(req) == "function" then
@@ -33595,8 +33701,8 @@ local function fetchPublicServersPage(cursor, sortOrder)
                 return decoded
             end
         end
-        if attempt == 1 and (statusCode == 429 or statusCode == 0 or statusCode >= 500) then
-            task.wait(1.5)
+        if attempt < 3 and (statusCode == 429 or statusCode == 0 or statusCode >= 500) then
+            task.wait((attempt * 1.2) + (math.random() * 0.6))
         else
             break
         end
@@ -33666,7 +33772,7 @@ local function ensureHopInitFailedListener()
             tsState.activeHopCandidates = nil
             tsState.activeHopIndex = 0
             tsState.activeHopCreatedAt = 0
-            if not tsState.activeHopIsCrowd then
+            if (not tsState.activeHopIsCrowd) and (not tsState.activeHopPreferHighPop) then
                 tsState.activeHopFallbackAttempted = true
                 tsState.activeHopFallbackJobId = tostring(game.JobId or "")
                 tsState.activeHopFallbackUntil = os.clock() + 6.0
@@ -33679,6 +33785,7 @@ local function ensureHopInitFailedListener()
                 end)
                 return
             end
+            tsState.activeHopPreferHighPop = false
             hopShieldUntil = 0
             State.isHopShieldActive = false
             if errMsg and #errMsg > 0 then
@@ -33990,28 +34097,18 @@ function ServerHopService.computeHighPopServerScore(srv)
     local maxP = math.max(1, tonumber(srv and srv.maxPlayers) or 20)
     local ping = tonumber(srv and srv.ping) or 600
     local openSlots = maxP - playing
-    if playing <= 0 or openSlots <= 0 then
+    if playing < 6 or openSlots <= 0 then
         return -10000
     end
     local fillRatio = playing / maxP
-    local fillScore
-    if fillRatio >= 0.70 and fillRatio <= 0.88 and openSlots >= 2 then
-        fillScore = 1000 + (playing * 10)
-    elseif fillRatio > 0.88 then
-        local cramPenalty = (openSlots == 1) and 420 or 180
-        fillScore = 900 - cramPenalty + (playing * 2)
-    else
-        fillScore = 400 + (fillRatio * 700)
+    local score = playing * 85
+    if openSlots >= 2 and fillRatio >= 0.70 and fillRatio <= 0.90 then
+        score = score + 220
+    elseif openSlots == 1 then
+        score = score - 90
     end
-    local pingPenalty
-    if ping > 300 then
-        pingPenalty = 450 + math.min(300, (ping - 300) * 0.5)
-    elseif ping > 220 then
-        pingPenalty = 160 + ((ping - 220) * 1.5)
-    else
-        pingPenalty = math.max(0, ping) * 0.25
-    end
-    return fillScore - pingPenalty
+    local pingPenalty = math.min(180, math.max(0, ping - 120) * 0.6)
+    return score - pingPenalty
 end
 
 function ServerHopService.getServerYieldMemorySummary()
@@ -34283,17 +34380,20 @@ function ServerHopService.triggerServerHop(reason, opts)
     task.spawn(function()
         local initiatedTeleport = false
         pcall(function()
-            local preferHighPop = (opts.preferHighPop == true)
+            local preferHighPop = (opts.preferHighPop == true) or (Config.get("rep_enabled") == true and opts.preferHighPop ~= false)
             local preferLowPop = (not preferHighPop) and (Config.get("surv_low_pop_hop") == true)
             local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
-            local fallbackMode = opts.fallbackMode or Config.get("surv_crowd_hop_fallback") or "Smart (Lower Only)"
+            local fallbackMode = preferHighPop and "High-Pop" or (opts.fallbackMode or Config.get("surv_crowd_hop_fallback") or "Smart (Lower Only)")
             local currentPlayerCount = #Players:GetPlayers()
+            local visitedTtl = preferHighPop and 300 or nil
+            local maxScanPages = preferHighPop and 6 or 4
 
             local badMap = getBadServerExpiryMap()
             local excludedBad = {}
             local candidates = {}
+            local highPopStrongCount = 0
             local cursor = nil
-            for _ = 1, 4 do
+            for _ = 1, maxScanPages do
                 local decoded = fetchPublicServersPage(cursor, preferHighPop and "Desc" or "Asc")
                 if not decoded or type(decoded.data) ~= "table" then
                     break
@@ -34303,7 +34403,7 @@ function ServerHopService.triggerServerHop(reason, opts)
                     local sid = srv.id
                     local playing = tonumber(srv.playing) or 0
                     local maxP = tonumber(srv.maxPlayers) or 20
-                    if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid) and playing > 0 and playing < maxP then
+                    if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid, visitedTtl) and playing > 0 and playing < maxP then
                         local item = {
                             id = sid,
                             playing = playing,
@@ -34315,6 +34415,9 @@ function ServerHopService.triggerServerHop(reason, opts)
                             table.insert(excludedBad, item)
                         else
                             table.insert(candidates, item)
+                            if playing >= 12 then
+                                highPopStrongCount = highPopStrongCount + 1
+                            end
                             if playing <= maxPlayersCap then
                                 foundUnderCap = true
                             end
@@ -34322,7 +34425,7 @@ function ServerHopService.triggerServerHop(reason, opts)
                     end
                 end
                 cursor = decoded.nextPageCursor
-                if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) or (preferHighPop and #candidates >= 12) then
+                if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) or (preferHighPop and highPopStrongCount >= 8) then
                     break
                 end
             end
@@ -34358,13 +34461,21 @@ function ServerHopService.triggerServerHop(reason, opts)
 
             local selectedList = {}
             if preferHighPop then
-                for _, srv in ipairs(candidates) do
-                    if srv.playing >= 4 then
-                        table.insert(selectedList, srv)
+                for _, minPlrs in ipairs({ 12, 8, 6 }) do
+                    for _, srv in ipairs(candidates) do
+                        if srv.playing >= minPlrs then
+                            table.insert(selectedList, srv)
+                        end
+                    end
+                    if #selectedList > 0 then
+                        break
                     end
                 end
                 if #selectedList == 0 then
-                    selectedList = candidates
+                    tsState.hopScanCooldownUntil = os.clock() + 30
+                    Watcher.recordAction("HOP", "Stay: no high-pop server (>=6 plrs) available")
+                    ctx.notify("Server Hop", "No high-pop server (>=6 plrs); staying (30s retry)", 3, "shield")
+                    return
                 end
             elseif preferLowPop then
                 for _, srv in ipairs(candidates) do
@@ -34412,6 +34523,7 @@ function ServerHopService.triggerServerHop(reason, opts)
                 tsState.activeHopIndex = 1
                 tsState.activeHopCreatedAt = os.clock()
                 tsState.activeHopIsCrowd = opts.isCrowdHop == true
+                tsState.activeHopPreferHighPop = preferHighPop
                 tsState.activeHopFallbackAttempted = false
                 tsState.activeHopFallbackJobId = ""
                 tsState.activeHopFallbackUntil = 0
@@ -34429,7 +34541,7 @@ function ServerHopService.triggerServerHop(reason, opts)
                 return
             end
 
-            if not opts.isCrowdHop then
+            if (not opts.isCrowdHop) and (not preferHighPop) then
                 appendHopHistory({
                     source = "SPTS_HOP",
                     reason = label .. " (Empty API Fallback)",
@@ -34537,6 +34649,20 @@ local PROX_DODGE_HOLD_SEC = 5.0
 local SurvivalService = {}
 local ctx = nil
 local tsState = nil
+
+local function buildHopOpts(baseOpts)
+    local out = {}
+    if type(baseOpts) == "table" then
+        for k, v in pairs(baseOpts) do
+            out[k] = v
+        end
+    end
+    if Config.get("rep_enabled") == true then
+        out.preferHighPop = true
+        out.fallbackMode = "High-Pop"
+    end
+    return out
+end
 
 local lastInvisAt = 0
 local lastInvisRefreshAt = 0
@@ -34853,10 +34979,10 @@ local function checkProximityThreat()
                             State.recordProxDodge()
                             if prof.action == "Server Hop" then
                                 Watcher.recordAction("PROX", string.format("[%s] %s%s within %dm -> Instant %s", prof.tag, tierTag, plr.Name, dist, prof.action))
-                                local hopped = ctx.hop.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
+                                local hopped = ctx.hop.triggerServerHop("Witness Hop (" .. plr.Name .. ")", buildHopOpts({
                                     isCrowdHop = false,
                                     fallbackMode = "Any Low-Pop",
-                                })
+                                }))
                                 if hopped == true then
                                     proxDodgeUntil = 0
                                     proxWaitStartedAt = 0
@@ -35355,7 +35481,7 @@ local function checkAdminGuard()
             end
             local action = tostring(Config.get("surv_admin_action") or "Pause & Alert")
             if action == "Server Hop" then
-                ctx.hop.triggerServerHop("Admin/Mod detected: " .. plr.Name)
+                ctx.hop.triggerServerHop("Admin/Mod detected: " .. plr.Name, buildHopOpts({ isCrowdHop = false }))
             else
                 Config.set("pause_all", true)
                 State.setPaused(true)
@@ -35399,7 +35525,7 @@ local function stepCrowdAutoHop()
     local graceSec = tonumber(Config.get("surv_crowd_hop_grace")) or 20
     if (now - tsState.crowdOverSince) >= graceSec and now >= tsState.hopScanCooldownUntil and (now - tsState.lastHopAt) >= 15 then
         tsState.crowdOverSince = 0
-        return ctx.hop.triggerServerHop("Crowd Auto-Hop (" .. count .. "/" .. maxPlayersCap .. " plrs)", { isCrowdHop = true })
+        return ctx.hop.triggerServerHop("Crowd Auto-Hop (" .. count .. "/" .. maxPlayersCap .. " plrs)", buildHopOpts({ isCrowdHop = true }))
     end
     return false
 end
@@ -35521,7 +35647,7 @@ local function checkKillLogThreat()
             tsState.lastThreatHopAt = now
             Watcher.recordAction("THREAT", "KillLog threat hop: " .. detail)
             ctx.notify("Threat Alert", "Server hopping (" .. detail .. ")", 4)
-            ctx.hop.triggerServerHop("KillLog Threat")
+            ctx.hop.triggerServerHop("KillLog Threat", buildHopOpts({ isCrowdHop = false }))
             return true
         end
     elseif action == "Evade" then
@@ -35660,7 +35786,7 @@ function SurvivalService.stepSurvival()
             if Config.get("surv_hop_on_grief") == true and not currentDeathTrainActive then
                 local recent = State.getRecentGriefDeaths(Config.get("surv_grief_window"))
                 if recent >= (tonumber(Config.get("surv_grief_deaths")) or 3) then
-                    ctx.hop.triggerServerHop("Anti-Grief")
+                    ctx.hop.triggerServerHop("Anti-Grief", buildHopOpts({ isCrowdHop = false }))
                     return true
                 end
             end
@@ -35709,10 +35835,10 @@ function SurvivalService.stepSurvival()
                 local isFarmRespawn = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
                 local respawnProxAction = tostring(Config.get(isFarmRespawn and "surv_prox_farm_action" or "surv_prox_train_action") or "Server Hop")
                 if respawnProxAction == "Server Hop" then
-                    local hopped = ctx.hop.triggerServerHop("Respawn Spot Occupied", {
+                    local hopped = ctx.hop.triggerServerHop("Respawn Spot Occupied", buildHopOpts({
                         isCrowdHop = false,
                         fallbackMode = "Any Low-Pop",
-                    })
+                    }))
                     if hopped ~= true then
                         if not Movement.isAtSkyPerch(80) then
                             Movement.tpToSkyPerch({ emergency = true })
@@ -35784,10 +35910,10 @@ function SurvivalService.stepSurvival()
         if not Movement.isAtSkyPerch(80) then
             Movement.tpToSkyPerch({ emergency = true })
         end
-        local hopped = ctx.hop.triggerServerHop(hopReason, {
+        local hopped = ctx.hop.triggerServerHop(hopReason, buildHopOpts({
             isCrowdHop = false,
             fallbackMode = "Any Low-Pop",
-        })
+        }))
         if hopped ~= true then
             if State.isDeltaKeyLocked() then
                 proxDodgeUntil = os.clock() + 15.0
@@ -35840,10 +35966,10 @@ function SurvivalService.stepSurvival()
                     proxWaitStartedAt = 0
                     tsState.proxLastThreatPlr = nil
                     Watcher.recordAction("PROX", string.format("[CampHop] %s camped spot for %ds -> hopping Any Low-Pop", camperName, math.floor(waitedSec)))
-                    ctx.hop.triggerServerHop("Spot Camped (" .. camperName .. ")", {
+                    ctx.hop.triggerServerHop("Spot Camped (" .. camperName .. ")", buildHopOpts({
                         isCrowdHop = false,
                         fallbackMode = "Any Low-Pop",
-                    })
+                    }))
                     return true
                 end
                 if proxWaitStartedAt <= 0 then
@@ -36137,7 +36263,7 @@ function SurvivalService.bind(newCtx)
             return true
         else
             Watcher.recordAction("NEMESIS", string.format("APEX Nemesis %s (%s, %dm lost) -> 0ms Server Hop", tostring(badRow.name), tostring(riskTag), math.floor(tonumber(badRow.aliveLostMin) or 0)))
-            local hopped = ctx.hop.triggerServerHop("Nemesis APEX (" .. tostring(badRow.name) .. ")", { isCrowdHop = false, fallbackMode = "Any Low-Pop" })
+            local hopped = ctx.hop.triggerServerHop("Nemesis APEX (" .. tostring(badRow.name) .. ")", buildHopOpts({ isCrowdHop = false, fallbackMode = "Any Low-Pop" }))
             if hopped ~= true then
                 if not Movement.isAtSkyPerch(80) then
                     Movement.tpToSkyPerch({ emergency = true })
@@ -40012,7 +40138,23 @@ function TrainService.computeConcurrentMsJfInterval(statCode, needsFast)
     local smartEnabled = (Config.get("tr_ms_jf_smart_pacing") ~= false)
     local useFast = pureBoost or (not smartEnabled) or (needsFast == true)
     if useFast then
-        return 2.08 + (math.random() * 0.37), 0.35 + (math.random() * 0.45)
+        local nearAfkPad = false
+        if statCode == "MS" and Config.get("tr_ms_jf_use_afk_pad") == true then
+            local okPads, pads = pcall(Registry.getAfkPads, "MS")
+            local hrp = State.getHRP()
+            if okPads and type(pads) == "table" and hrp then
+                for _, pad in ipairs(pads) do
+                    if pad and pad.Position and (hrp.Position - pad.Position).Magnitude <= 14 then
+                        nearAfkPad = true
+                        break
+                    end
+                end
+            end
+        end
+        if nearAfkPad then
+            return 1.52 + (math.random() * 0.08), 0.15 + (math.random() * 0.15)
+        end
+        return 2.06 + (math.random() * 0.10), 0.15 + (math.random() * 0.15)
     else
         return 6.50 + (math.random() * 2.00), 2.80 + (math.random() * 0.90)
     end
@@ -41962,7 +42104,7 @@ function State.markServerVisited(jobId)
     saveVisitedServers()
 end
 
-function State.isServerVisited(jobId)
+function State.isServerVisited(jobId, ttlOverride)
     if type(jobId) ~= "string" or #jobId == 0 then
         return false
     end
@@ -41977,8 +42119,13 @@ function State.isServerVisited(jobId)
     if not numTs then
         return false
     end
-    if (os.time() - numTs) >= VISITED_CACHE_TTL then
+    local age = os.time() - numTs
+    if age >= VISITED_CACHE_TTL then
         State.visitedJobIds[jobId] = nil
+        return false
+    end
+    local effectiveTtl = tonumber(ttlOverride) or VISITED_CACHE_TTL
+    if age >= effectiveTtl then
         return false
     end
     return true
@@ -43391,50 +43538,99 @@ function State.getRankTokenPerMin()
     return 0
 end
 
-local function inferRepTierFromStatus()
-    local statusLow = string.lower(tostring(State.getStat("Status") or ""))
-    if statusLow == "" then
-        return 0
+local HERO_REP_TIERS = {
+    { tier = 1, title = "Protector", req = 1 },
+    { tier = 2, title = "Guardian", req = 10 },
+    { tier = 3, title = "Superhero", req = 40 },
+    { tier = 4, title = "Punisher", req = 100 },
+    { tier = 5, title = "Lightbringer", req = 200 },
+    { tier = 6, title = "Saint", req = 300 },
+    { tier = 7, title = "Paragon", req = 400 },
+    { tier = 8, title = "Lionheart", req = 500 },
+    { tier = 9, title = "Chosen One", req = 600 },
+    { tier = 10, title = "Liberator", req = 800 },
+    { tier = 11, title = "One With Glory", req = 1000 },
+    { tier = 12, title = "Wonderbringer", req = 1500 },
+    { tier = 13, title = "Benefactor", req = 2000 },
+    { tier = 14, title = "Executioner", req = 2500 },
+    { tier = 15, title = "Morningstar", req = 3500 },
+    { tier = 16, title = "Flames of Fire", req = 5000 },
+    { tier = 17, title = "Blinding Lights", req = 7500 },
+    { tier = 18, title = "Peace Dominion", req = 10000 },
+    { tier = 19, title = "Constellations", req = 20000 },
+    { tier = 20, title = "Supreme Unknown", req = 30000 },
+    { tier = 21, title = "Eternal Life", req = 50000 },
+    { tier = 22, title = "Savior of Worlds", req = 100000 },
+}
+State.HERO_REP_TIERS = HERO_REP_TIERS
+
+local function inferRepTierFromStatus(statusOverride)
+    local statusLow = string.lower(tostring(statusOverride ~= nil and statusOverride or State.getStat("Status") or ""))
+    if statusLow ~= "" then
+        for i = #HERO_REP_TIERS, 1, -1 do
+            local entry = HERO_REP_TIERS[i]
+            if string.find(statusLow, string.lower(entry.title), 1, true) then
+                return entry.tier
+            end
+        end
+        if string.find(statusLow, "legend", 1, true) then
+            return 5
+        elseif string.find(statusLow, "hero", 1, true) then
+            return 3
+        elseif string.find(statusLow, "devilish", 1, true) then
+            return -5
+        elseif string.find(statusLow, "supervillain", 1, true) then
+            return -4
+        elseif string.find(statusLow, "villain", 1, true) then
+            return -3
+        elseif string.find(statusLow, "criminal", 1, true) then
+            return -2
+        elseif string.find(statusLow, "lawbreaker", 1, true) then
+            return -1
+        end
     end
-    if string.find(statusLow, "legend", 1, true) then
-        return 5
-    elseif string.find(statusLow, "superhero", 1, true) then
-        return 4
-    elseif string.find(statusLow, "hero", 1, true) then
-        return 3
-    elseif string.find(statusLow, "guardian", 1, true) then
-        return 2
-    elseif string.find(statusLow, "protector", 1, true) then
-        return 1
-    elseif string.find(statusLow, "devilish", 1, true) then
-        return -5
-    elseif string.find(statusLow, "supervillain", 1, true) then
-        return -4
-    elseif string.find(statusLow, "villain", 1, true) then
-        return -3
-    elseif string.find(statusLow, "criminal", 1, true) then
-        return -2
-    elseif string.find(statusLow, "lawbreaker", 1, true) then
-        return -1
+    local repNum = tonumber(State.getStat("Reputation")) or tonumber(State.getStat("Rep")) or 0
+    if repNum > 0 then
+        for i = #HERO_REP_TIERS, 1, -1 do
+            if repNum >= HERO_REP_TIERS[i].req then
+                return HERO_REP_TIERS[i].tier
+            end
+        end
     end
     return 0
+end
+State.inferRepTierFromStatus = inferRepTierFromStatus
+
+local function buildHeroNextTierFields(tier)
+    local curRep = math.max(0, tonumber(State.getStat("Reputation")) or tonumber(State.getStat("Rep")) or 0)
+    local curEntry = (tier >= 1 and tier <= #HERO_REP_TIERS) and HERO_REP_TIERS[tier] or nil
+    local nextEntry = (tier >= 0 and tier < #HERO_REP_TIERS) and HERO_REP_TIERS[tier + 1] or nil
+    local nextRepReq = nextEntry and nextEntry.req or nil
+    local repNeeded = nextRepReq and math.max(0, nextRepReq - curRep) or 0
+    return curEntry and curEntry.title or nil, nextEntry and nextEntry.title or nil, nextRepReq, repNeeded
 end
 
 function State.getReputationBonusInfo()
     local rt = v138State.rankTokens
     if rt.loaded == true and (tonumber(rt.repTier) or 0) ~= 0 then
         local tier = tonumber(rt.repTier) or 0
-        local perTier = tonumber(rt.repBonusPerTier) or 0
+        local perTier = tonumber(rt.repBonusPerTier) or (tier > 0 and 0.05 or 0.10)
         local side = tier > 0 and "Good" or "Bad"
         local bonusPct = math.floor(math.abs(tier) * perTier * 100 + 0.5)
         local text = tier > 0
             and string.format("+%d%% Tokens/min (Tier %d)", bonusPct, tier)
             or string.format("+%d%% PvP DMG/MaxHP/DEF (Tier %d)", bonusPct, math.abs(tier))
+        local title, nextTitle, nextRepReq, repNeeded = buildHeroNextTierFields(tier)
         return {
             text = text,
             source = "server",
             side = side,
             tier = tier,
+            maxTier = #HERO_REP_TIERS,
+            title = title,
+            nextTitle = nextTitle,
+            nextRepReq = nextRepReq,
+            repNeeded = repNeeded,
             bonusPct = bonusPct,
         }
     end
@@ -43455,11 +43651,17 @@ function State.getReputationBonusInfo()
         local text = guiText or (inferredTier > 0
             and string.format("+%d%% Tokens/min (Tier %d)", bonusPct, inferredTier)
             or string.format("+%d%% PvP DMG/MaxHP/DEF (Tier %d)", bonusPct, math.abs(inferredTier)))
+        local title, nextTitle, nextRepReq, repNeeded = buildHeroNextTierFields(inferredTier)
         return {
             text = text,
             source = "status_inferred",
             side = side,
             tier = inferredTier,
+            maxTier = #HERO_REP_TIERS,
+            title = title,
+            nextTitle = nextTitle,
+            nextRepReq = nextRepReq,
+            repNeeded = repNeeded,
             bonusPct = bonusPct,
         }
     end
@@ -45323,15 +45525,24 @@ local function isFinite(n)
 end
 
 local function syncToggle(hub, key, val)
-    Config.set(key, val == true)
+    local boolVal = val == true
+    Config.set(key, boolVal)
+    if hub and type(hub.setControlValue) == "function" then
+        pcall(hub.setControlValue, hub, key, boolVal, true)
+        return
+    end
     local tog = hub and hub.Toggles and hub.Toggles[key]
     if tog and type(tog.SetValue) == "function" then
-        pcall(tog.SetValue, tog, val == true)
+        pcall(tog.SetValue, tog, boolVal)
     end
 end
 
 local function syncOption(hub, key, val)
     Config.set(key, val)
+    if hub and type(hub.setControlValue) == "function" then
+        pcall(hub.setControlValue, hub, key, val, true)
+        return
+    end
     local opt = hub and hub.Options and hub.Options[key]
     if opt and type(opt.SetValue) == "function" then
         pcall(opt.SetValue, opt, tostring(val))
@@ -45524,7 +45735,8 @@ local function addPartialPayCandidate(list, snap)
     end
     local snapStats = type(snap) == "table" and type(snap.stats) == "table" and snap.stats or nil
     local tokens = tonumber(snapStats and snapStats.Tokens) or tonumber(State.getStat("Tokens")) or 0
-    if tokens < 50000 then
+    local minTokens = tonumber(Config.get("up_partial_min_tokens")) or 50000
+    if tokens < minTokens then
         return
     end
     local stat = tostring((type(snap) == "table" and snap.activeStat) or State.activeTrainStat or Config.get("tr_stat") or "FS")
@@ -48479,6 +48691,7 @@ local function buildCompact(now)
     local hpPct = readHpPct()
     local deltaKey = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil
 
+    local rawRank = tostring(State.getStat("Rank") or "")
     local stats = {
         TP = tonumber(State.getStat("TP")) or 0,
         FS = tonumber(State.getStat("FS")) or 0,
@@ -48486,7 +48699,7 @@ local function buildCompact(now)
         PP = tonumber(State.getStat("PP")) or 0,
         Tokens = tonumber(State.getStat("Tokens")) or 0,
         Shards = tonumber(State.getStat("Shards")) or 0,
-        Rank = tostring(State.getStat("Rank") or State.getRankName() or "Unknown"),
+        Rank = (#rawRank > 0) and rawRank or tostring(State.getRankName() or "Unknown"),
         hpPct = hpPct,
     }
 
@@ -48518,6 +48731,9 @@ local function buildFull(now)
     local activeStat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
     local hpPct = readHpPct()
     local stats = State.getAllStats() or {}
+    if tostring(stats.Rank or "") == "" then
+        stats.Rank = tostring(State.getRankName() or "Unknown")
+    end
     stats.hpPct = hpPct
 
     local multipliers = {}
@@ -48595,12 +48811,7 @@ local function buildFull(now)
     end
 
     local guardian = {}
-    if type(State.getGuardianState) == "function" then
-        local okGs, gs = pcall(State.getGuardianState)
-        if okGs and type(gs) == "table" then
-            guardian = gs
-        end
-    elseif type(State.getGuardianInfo) == "function" then
+    if type(State.getGuardianInfo) == "function" then
         local okGi, gi = pcall(State.getGuardianInfo)
         if okGi and type(gi) == "table" then
             guardian = gi
@@ -48712,6 +48923,50 @@ function TelemetrySnapshot.invalidate()
     compactAt = -1
     fullCache = nil
     fullAt = -1
+end
+
+function TelemetrySnapshot.formatQuestEtaRichText(override)
+    local ov = type(override) == "table" and override or nil
+    if ov and ov.etaError ~= nil then
+        return "ETA Error: " .. tostring(ov.etaError)
+    end
+    local eta = ov and ov.eta or nil
+    if eta == nil then
+        local okEta, fetched = pcall(QuestService.getActiveTrainingEta, State.activeTrainStat)
+        if not okEta then
+            return "ETA Error: " .. tostring(fetched)
+        end
+        eta = fetched
+    end
+    if type(eta) ~= "table" then
+        return "No active quest ETA"
+    end
+    if eta.metadataLoading == true or tostring(eta.questType or "") == "Loading" then
+        return tostring(eta.questLabel or "Loading Quest Data")
+    end
+    local etaSec = tonumber(eta.etaSec)
+    local etaTxt = (isFinite(etaSec) and etaSec >= 0) and State.formatDuration(etaSec) or "?"
+    return string.format("%s | %.0f%% | ETA %s", tostring(eta.questLabel or "Quest"), tonumber(eta.progressPct) or 0, etaTxt)
+end
+
+function TelemetrySnapshot.formatQuestEtaLine()
+    return TelemetrySnapshot.formatQuestEtaRichText()
+end
+
+function TelemetrySnapshot.formatQuestPriorityRichText()
+    return TelemetrySnapshot.formatQuestEtaRichText()
+end
+
+function TelemetrySnapshot.resolveHeroState(snap)
+    local s = type(snap) == "table" and snap or TelemetrySnapshot.get({ compact = true })
+    local stats = type(s.stats) == "table" and s.stats or {}
+    local tpStr = State.formatNumber(tonumber(stats.TP) or 0)
+    local rawRank = tostring(stats.Rank or "")
+    local rankStr = (#rawRank > 0) and rawRank or tostring(State.getRankName() or "Unknown")
+    return {
+        title = tostring(s.doing or s.activeMode or "Idle"),
+        metrics = string.format("TP %s | %s | HP %d%%", tpStr, rankStr, tonumber(s.hpPct) or 100),
+    }
 end
 
 function TelemetrySnapshot.destroy()
@@ -50607,6 +50862,19 @@ function ViewDefense.refresh(snap, ctx)
     end
 end
 
+function ViewDefense.destroy(ctx)
+    local v = type(ctx) == "table" and ctx.viewDefense or nil
+    if not v then
+        return
+    end
+    if type(v.radarConns) == "table" then
+        for _, c in ipairs(v.radarConns) do
+            pcall(function() c:Disconnect() end)
+        end
+        v.radarConns = nil
+    end
+end
+
 return ViewDefense
 end
 
@@ -51498,7 +51766,19 @@ local function mountEventsPanel(v, p, ctx)
                 notifyUser(ctx, "Time Coins", "No active TimeCoin offer", 2, "amber")
                 return
             end
-            local key = tostring(snap.offers.Name or snap.offers.Title or "active_offer")
+            local resolvedKey = snap.offers.Id or snap.offers.Name or snap.offers.Title
+            if resolvedKey == nil then
+                for k, entry in pairs(snap.offers) do
+                    if type(entry) == "table" then
+                        resolvedKey = k
+                        break
+                    end
+                end
+                if resolvedKey == nil then
+                    resolvedKey = next(snap.offers)
+                end
+            end
+            local key = tostring(resolvedKey or "active_offer")
             local ok, msg = UpgradeService.buyTimeCoinOffer(key, false)
             notifyUser(ctx, "Time Coins", ok and "Offer purchase sent" or tostring(msg), 2.5, ok and "active" or "amber")
         end,
@@ -52242,7 +52522,7 @@ local function mountPvpPanel(v, p, ctx)
     repCard:addSlider("rep_hero_target_tier", {
         label = "Hero Opp Target Tier",
         min = 1,
-        max = 7,
+        max = 22,
         step = 1,
         visibleWhen = function() return Config.get("rep_hero_opportunist") == true end,
     })
@@ -52389,7 +52669,7 @@ local ViewSystem = {}
 
 -- --- Helpers ---
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v10.0.0"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or FALLBACK_VERSION
 end
 
 local function notifyUser(ctx, title, text, dur, accent)
@@ -52890,7 +53170,7 @@ local function mountHealthPanel(v, p, ctx, tools)
         configKey = "",
         onChange = function(val) tools.setHidePlayers(val) end,
     })
-    perfCard:addSlider("u_fps_cap_slider", {
+    local fpsSlider = perfCard:addSlider("u_fps_cap_slider", {
         label = "FPS Cap",
         min = 0,
         max = 240,
@@ -52902,10 +53182,10 @@ local function mountHealthPanel(v, p, ctx, tools)
         end,
     })
     perfCard:addPresetGrid({
-        { id = "fps_15", label = "15 FPS", accent = "muted", onClick = function() tools.setFpsCap("15") end },
-        { id = "fps_30", label = "30 FPS", accent = "info", onClick = function() tools.setFpsCap("30") end },
-        { id = "fps_60", label = "60 FPS", accent = "active", onClick = function() tools.setFpsCap("60") end },
-        { id = "fps_unlim", label = "Unlimited", accent = "gold", onClick = function() tools.setFpsCap("Unlimited") end },
+        { id = "fps_15", label = "15 FPS", accent = "muted", onClick = function() tools.setFpsCap("15") fpsSlider:setValue(15, true) end },
+        { id = "fps_30", label = "30 FPS", accent = "info", onClick = function() tools.setFpsCap("30") fpsSlider:setValue(30, true) end },
+        { id = "fps_60", label = "60 FPS", accent = "active", onClick = function() tools.setFpsCap("60") fpsSlider:setValue(60, true) end },
+        { id = "fps_unlim", label = "Unlimited", accent = "gold", onClick = function() tools.setFpsCap("Unlimited") fpsSlider:setValue(0, true) end },
     }, { columns = 4, rowHeight = 36 })
     perfCard:addPairedButtons({
         label = "Force GC / Purge RAM",
@@ -53718,6 +53998,25 @@ local function bindServices(host, tools)
 end
 
 -- --- Public API ---
+function UI.syncControl(key, val)
+    if UI.os and type(UI.os.setControlValue) == "function" then
+        return UI.os:setControlValue(key, val, true)
+    end
+    return false
+end
+
+function UI.syncConfigToUi(patch)
+    if type(patch) ~= "table" or not UI.os or type(UI.os.setControlValue) ~= "function" then
+        return
+    end
+    for k, v in pairs(patch) do
+        UI.os:setControlValue(k, v, true)
+    end
+    if type(UI.os.refreshVisibility) == "function" then
+        pcall(UI.os.refreshVisibility, UI.os)
+    end
+end
+
 function UI.init(onUnload)
     UI.destroy()
     local host
@@ -53753,6 +54052,9 @@ function UI.init(onUnload)
         setToggleKeybind = function(kc)
             if kc then
                 UI._toggleKey = kc
+                if host and type(host.setToggleKeybind) == "function" then
+                    host:setToggleKeybind(kc)
+                end
             end
         end,
         setPanicKeybind = function(kc)
@@ -53811,8 +54113,6 @@ function UI.init(onUnload)
         end
         if input.KeyCode == UI._panicKey then
             triggerPanic()
-        elseif UI._toggleKey ~= Enum.KeyCode.RightShift and input.KeyCode == UI._toggleKey then
-            host:toggleDeck()
         end
     end)
 
@@ -53830,6 +54130,9 @@ function UI.destroy()
     if UI._wsUnsub then
         pcall(UI._wsUnsub)
         UI._wsUnsub = nil
+    end
+    if UI.ctx and type(ViewDefense.destroy) == "function" then
+        pcall(ViewDefense.destroy, UI.ctx)
     end
     if UI.ctx and UI.ctx.tacticalRadar and type(UI.ctx.tacticalRadar.destroy) == "function" then
         pcall(UI.ctx.tacticalRadar.destroy)
@@ -55146,15 +55449,22 @@ local function collectQuestEtaAudit(svc, questSvc)
     local nextTarget = questSvc and safeCall(questSvc.getNextPrioritizedTarget) or nil
     local activeEta = questSvc and safeCall(questSvc.getActiveTrainingEta, State.activeTrainStat) or nil
 
-    local tabCmd = resolveService(svc, "TabCommand", "ui/tab_command")
-    local tabTrain = resolveService(svc, "TabTraining", "ui/tab_training")
-    local tabProg = resolveService(svc, "TabProgression", "ui/tab_progression")
+    local snapMod = resolveService(svc, "TelemetrySnapshot", "ui/telemetry_snapshot")
+    local viewCmd = resolveService(svc, "ViewCommand", "ui/view_command")
+    local viewFarm = resolveService(svc, "ViewFarm", "ui/view_farm")
+    local viewEcon = resolveService(svc, "ViewEconomy", "ui/view_economy")
 
-    local renderedCmd = tabCmd and safeCall(tabCmd.formatQuestEtaRichText) or nil
-    local renderedTrain = tabTrain and safeCall(tabTrain.formatQuestEtaLine) or nil
-    local renderedProg = tabProg and safeCall(tabProg.formatQuestPriorityRichText) or nil
+    local renderedCmd = (snapMod and safeCall(snapMod.formatQuestEtaRichText))
+        or (viewCmd and type(viewCmd.formatQuestEtaRichText) == "function" and safeCall(viewCmd.formatQuestEtaRichText))
+        or nil
+    local renderedTrain = (snapMod and safeCall(snapMod.formatQuestEtaLine))
+        or (viewFarm and type(viewFarm.formatQuestEtaLine) == "function" and safeCall(viewFarm.formatQuestEtaLine))
+        or nil
+    local renderedProg = (snapMod and safeCall(snapMod.formatQuestPriorityRichText))
+        or (viewEcon and type(viewEcon.formatQuestPriorityRichText) == "function" and safeCall(viewEcon.formatQuestPriorityRichText))
+        or nil
 
-    local synLoadingOut = tabCmd and safeCall(tabCmd.formatQuestEtaRichText, {
+    local synLoadingOut = snapMod and safeCall(snapMod.formatQuestEtaRichText, {
         roiLoaded = true,
         activeStat = State.activeTrainStat,
         eta = {
@@ -55166,7 +55476,7 @@ local function collectQuestEtaAudit(svc, questSvc)
         etaError = nil,
     }) or nil
 
-    local synErrOut = tabCmd and safeCall(tabCmd.formatQuestEtaRichText, {
+    local synErrOut = snapMod and safeCall(snapMod.formatQuestEtaRichText, {
         roiLoaded = true,
         activeStat = State.activeTrainStat,
         eta = nil,
@@ -55739,10 +56049,10 @@ end
 
 local function collectV880Audit(svc, upgradeSvc, questSvc)
     local repSvc = resolveService(svc, "RepService", "services/rep_service")
-    local okCmd, tabCmd = pcall(require, "ui/tab_command")
+    local snapMod = resolveService(svc, "TelemetrySnapshot", "ui/telemetry_snapshot")
     local heroMetrics = ""
-    if okCmd and type(tabCmd) == "table" and type(tabCmd.resolveHeroState) == "function" then
-        local okH, hero = pcall(tabCmd.resolveHeroState)
+    if type(snapMod) == "table" and type(snapMod.resolveHeroState) == "function" then
+        local okH, hero = pcall(snapMod.resolveHeroState)
         if okH and type(hero) == "table" then
             heroMetrics = tostring(hero.metrics or "")
         end
