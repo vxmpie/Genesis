@@ -804,6 +804,7 @@ local function mountConfigPanel(v, p, ctx)
     local host = type(ctx) == "table" and (ctx.os or ctx.kernel) or nil
     local cfgCard = p:addCard("SPTS Config (spts.json)", {})
     cfgCard:addToggle("perf_auto_save", { label = "Auto-Save spts.json" })
+    cfgCard:addToggle("ui_boot_collapsed", { label = "Start Collapsed (Headless Boot)" })
     cfgCard:addToggle("ui_mini_hud", {
         label = "Show Mini-HUD Pill",
         onChange = function(val)

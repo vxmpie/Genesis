@@ -4035,9 +4035,15 @@ function MiniHud.build(kernel, opts)
     function pill:isDrawerOpen()
         return expanded == true
     end
+    function pill:isVisible()
+        return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true and bar ~= nil and bar.Visible == true
+    end
     function pill:setVisible(vis)
         H.elevateIdentity()
         bar.Visible = (vis == true)
+        if type(kernel._syncLauncherVisibility) == "function" then
+            kernel:_syncLauncherVisibility()
+        end
     end
     function pill:destroy()
         H.disconnectAll(conns)
@@ -4222,6 +4228,9 @@ function AfkScreen.build(kernel, opts)
     function ctrl:setVisible(vis)
         H.elevateIdentity()
         gui.Enabled = (vis == true)
+        if type(kernel._syncLauncherVisibility) == "function" then
+            kernel:_syncLauncherVisibility()
+        end
     end
     function ctrl:isVisible()
         return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true
@@ -4324,6 +4333,143 @@ function AfkScreen.build(kernel, opts)
     table.insert(conns, { Disconnect = unsubAccent })
 
     return ctrl
+end
+
+-- --- Floating Launcher Icon (4-5 Instances) ---
+local Launcher = {}
+
+function Launcher.build(kernel, opts)
+    local uiRoot = H.getUiRoot()
+    H.destroyOldGui(uiRoot, "GenesisSovereignFab")
+    H.elevateIdentity()
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "GenesisSovereignFab"
+    gui.DisplayOrder = 52
+    gui.IgnoreGuiInset = true
+    gui.ResetOnSpawn = false
+    gui.Enabled = false
+    gui.Parent = uiRoot
+
+    local btn = Instance.new("TextButton")
+    btn.Name = "FabButton"
+    btn.Size = UDim2.fromOffset(42, 42)
+    btn.Position = UDim2.new(0, 14, 0.5, -21)
+    btn.BackgroundColor3 = TOKENS.SURFACE
+    btn.AutoButtonColor = false
+    btn.BorderSizePixel = 0
+    btn.Active = true
+    btn.Parent = gui
+    H.corner(btn, 10)
+    local btnStroke = H.stroke(btn, kernel:getAccentColor(), 1.5, 0.15)
+
+    local asset = H.resolveLogoAsset()
+    local hasLogo = (type(asset) == "string" and #asset > 0)
+    if hasLogo then
+        btn.Text = ""
+        local logo = Instance.new("ImageLabel")
+        logo.Name = "Logo"
+        logo.Size = UDim2.fromOffset(26, 26)
+        logo.AnchorPoint = Vector2.new(0.5, 0.5)
+        logo.Position = UDim2.fromScale(0.5, 0.5)
+        logo.BackgroundTransparency = 1
+        logo.Image = asset
+        logo.ScaleType = Enum.ScaleType.Fit
+        logo.Parent = btn
+    else
+        btn.Text = "G"
+        btn.FontFace = TOKENS.FONT_BOLD
+        btn.TextSize = 18
+        btn.TextColor3 = kernel:getAccentColor()
+    end
+
+    local function clampPos(x, y)
+        local vp = H.getViewportSize()
+        local maxX = math.max(6, vp.X - 48)
+        local maxY = math.max(6, vp.Y - 48)
+        return math.clamp(math.floor(x + 0.5), 6, maxX), math.clamp(math.floor(y + 0.5), 6, maxY)
+    end
+
+    local conns = {}
+    local dragInput = nil
+    local dragMoved = false
+    local dragStart = nil
+    local startAbsX = 0
+    local startAbsY = 0
+
+    table.insert(conns, btn.InputBegan:Connect(function(input)
+        if dragInput ~= nil then
+            return
+        end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+            dragMoved = false
+            dragStart = input.Position
+            startAbsX = btn.AbsolutePosition.X
+            startAbsY = btn.AbsolutePosition.Y
+        end
+    end))
+    table.insert(conns, UserInputService.InputChanged:Connect(function(input)
+        if dragInput == nil then
+            return
+        end
+        if not btn.Parent or not gui.Enabled then
+            dragInput = nil
+            return
+        end
+        local isMatchingMouse = (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
+        local isMatchingTouch = (dragInput.UserInputType == Enum.UserInputType.Touch and input == dragInput)
+        if isMatchingMouse or isMatchingTouch then
+            local dx = input.Position.X - dragStart.X
+            local dy = input.Position.Y - dragStart.Y
+            if math.abs(dx) >= 6 or math.abs(dy) >= 6 then
+                dragMoved = true
+            end
+            if dragMoved then
+                local nextX, nextY = clampPos(startAbsX + dx, startAbsY + dy)
+                btn.Position = UDim2.fromOffset(nextX, nextY)
+            end
+        end
+    end))
+    table.insert(conns, UserInputService.InputEnded:Connect(function(input)
+        if dragInput ~= nil and input == dragInput then
+            local wasMoved = dragMoved
+            dragInput = nil
+            if not wasMoved and gui.Enabled then
+                kernel:toggleDeck()
+            end
+        end
+    end))
+
+    local cam = Workspace and Workspace.CurrentCamera
+    if cam then
+        table.insert(conns, cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+            local nextX, nextY = clampPos(btn.AbsolutePosition.X, btn.AbsolutePosition.Y)
+            btn.Position = UDim2.fromOffset(nextX, nextY)
+        end))
+    end
+
+    local unsubAccent = kernel:onThemeAccentChanged(function(acc)
+        btnStroke.Color = acc
+        if not hasLogo then
+            btn.TextColor3 = acc
+        end
+    end)
+    table.insert(conns, { Disconnect = unsubAccent })
+
+    local fab = { screenGui = gui }
+    function fab:setVisible(vis)
+        H.elevateIdentity()
+        gui.Enabled = (vis == true)
+    end
+    function fab:isVisible()
+        return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true
+    end
+    function fab:destroy()
+        H.disconnectAll(conns)
+        H.safeDestroy(gui)
+    end
+    return fab
 end
 
 -- --- Lazy Overlays (Command Palette, Fail-Closed Confirm, Pooled Toast) ---
@@ -5515,6 +5661,18 @@ function SovereignOS.create(opts)
         return true
     end
 
+    function kernel:_syncLauncherVisibility()
+        if not self.launcher or type(self.launcher.setVisible) ~= "function" then
+            return
+        end
+        local shouldShow = (not self._destroyed)
+            and (not self._panicHidden)
+            and (not self:isDeckVisible())
+            and (not (self.miniHud and type(self.miniHud.isVisible) == "function" and self.miniHud:isVisible()))
+            and (not (self.afk and type(self.afk.isVisible) == "function" and self.afk:isVisible()))
+        self.launcher:setVisible(shouldShow)
+    end
+
     function kernel:openDeck(workspaceId)
         if self._destroyed or self._panicHidden then
             return false
@@ -5528,6 +5686,7 @@ function SovereignOS.create(opts)
         if targetId then
             self:selectWorkspace(targetId)
         end
+        self:_syncLauncherVisibility()
         return true
     end
 
@@ -5537,6 +5696,7 @@ function SovereignOS.create(opts)
         end
         H.elevateIdentity()
         self._deck.screenGui.Enabled = false
+        self:_syncLauncherVisibility()
         return true
     end
 
@@ -5649,6 +5809,9 @@ function SovereignOS.create(opts)
         if self.afk and self.afk.screenGui then
             total = total + H.countTree(self.afk.screenGui)
         end
+        if self.launcher and self.launcher.screenGui then
+            total = total + H.countTree(self.launcher.screenGui)
+        end
         if self._deck and self._deck.screenGui then
             total = total + H.countTree(self._deck.screenGui)
         end
@@ -5674,6 +5837,7 @@ function SovereignOS.create(opts)
         local guis = {
             mini = self.miniHud and self.miniHud.screenGui or nil,
             afk = self.afk and self.afk.screenGui or nil,
+            launcher = self.launcher and self.launcher.screenGui or nil,
             deck = self._deck and self._deck.screenGui or nil,
             palette = self._palette and self._palette.screenGui or nil,
             confirm = self._confirm and self._confirm.screenGui or nil,
@@ -5695,6 +5859,7 @@ function SovereignOS.create(opts)
             end
             self._prePanicState = {}
         end
+        self:_syncLauncherVisibility()
     end
 
     function kernel:destroy()
@@ -5732,6 +5897,10 @@ function SovereignOS.create(opts)
             self.afk:destroy()
             self.afk = nil
         end
+        if self.launcher then
+            self.launcher:destroy()
+            self.launcher = nil
+        end
         self._accentListeners = {}
         self._accentTargets = {}
         self._visibilityWatchers = {}
@@ -5745,6 +5914,7 @@ function SovereignOS.create(opts)
 
     kernel.miniHud = MiniHud.build(kernel, opts)
     kernel.afk = AfkScreen.build(kernel, opts)
+    kernel.launcher = Launcher.build(kernel, opts)
 
     local cmdKey = opts.commandKey or Enum.KeyCode.K
     table.insert(kernel._globalConns, UserInputService.InputBegan:Connect(function(input, gameProcessed)
@@ -5767,6 +5937,8 @@ function SovereignOS.create(opts)
             kernel:toggleDeck()
         end
     end))
+
+    kernel:_syncLauncherVisibility()
 
     return kernel
 end

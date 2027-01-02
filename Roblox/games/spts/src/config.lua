@@ -296,6 +296,7 @@ local DEFAULTS = {
     ui_expert_mode = false,
     pause_all = false,
     ui_mini_hud = true,
+    ui_boot_collapsed = true,
     ui_tactical_radar = true,
     ui_ar_beacons = false,
 }

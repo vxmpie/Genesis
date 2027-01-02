@@ -17497,6 +17497,52 @@ def test_v10_0_phase_5c_final_lock() -> None:
     )
 
 
+def test_v10_0_phase_5d_headless_launcher() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    sos_path = UTILS_DIR / "sovereign_os.lua"
+    sos_src = sos_path.read_text(encoding="utf-8")
+    ui_path = SPTS_SRC / "ui.lua"
+    ui_src = ui_path.read_text(encoding="utf-8")
+    sys_path = SPTS_SRC / "ui" / "view_system.lua"
+    sys_src = sys_path.read_text(encoding="utf-8")
+
+    check(
+        "v10.0.P5D.ConfigHeadlessBootDefault",
+        "ui_boot_collapsed = true" in cfg_src,
+        "config.lua missing ui_boot_collapsed = true in DEFAULTS",
+    )
+    check(
+        "v10.0.P5D.SovereignOsLauncherContracts",
+        "GenesisSovereignFab" in sos_src
+        and "function Launcher.build(kernel, opts)" in sos_src
+        and "function pill:isVisible()" in sos_src
+        and "function kernel:_syncLauncherVisibility()" in sos_src
+        and "self.launcher:destroy()" in sos_src
+        and "launcher = self.launcher and self.launcher.screenGui or nil" in sos_src
+        and "H.countTree(self.launcher.screenGui)" in sos_src,
+        "sovereign_os.lua missing Floating Launcher Icon contracts",
+    )
+    check(
+        "v10.0.P5D.UiAndSystemToggleContracts",
+        'Config.get("ui_boot_collapsed") == false' in ui_src
+        and "host:_syncLauncherVisibility()" in ui_src
+        and 'id = "act_toggle_deck"' in ui_src
+        and '"ui_boot_collapsed"' in sys_src,
+        "ui.lua or view_system.lua missing headless boot / launcher toggle contracts",
+    )
+
+    budget_violations = []
+    for label, fpath, cap in (
+        ("sovereign_os.lua", sos_path, 160),
+        ("ui.lua", ui_path, 80),
+        ("view_system.lua", sys_path, 80),
+    ):
+        for fname, count in analyze_luau_function_locals(fpath):
+            if count > cap:
+                budget_violations.append(f"{label}:{fname}={count}>{cap}")
+    check("v10.0.P5D.LocalBudgets", len(budget_violations) == 0, ", ".join(budget_violations))
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v10.0.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -17656,6 +17702,7 @@ def main() -> int:
     test_v10_0_phase_5a_views_part1()
     test_v10_0_phase_5b_sovereign_release()
     test_v10_0_phase_5c_final_lock()
+    test_v10_0_phase_5d_headless_launcher()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

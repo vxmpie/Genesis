@@ -281,6 +281,7 @@ local function registerCommands(host, ctx)
         { id = "act_pause", title = "Pause / Resume All", subtitle = "Toggle all automation loops", category = "Action", keywords = "pause resume stop", run = togglePauseAll },
         { id = "act_panic", title = "Panic SafeZone", subtitle = "Warp SafeZone and pause loops", category = "Action", keywords = "panic safezone", run = triggerPanic },
         { id = "act_hop", title = "Low-Pop Server Hop", subtitle = "Delta Key-Lock safe server hop", category = "Action", keywords = "server hop low pop", run = function() TrainService.triggerServerHop("Command Palette Hop", { isCrowdHop = false, fallbackMode = "Any Low-Pop" }) end },
+        { id = "act_toggle_deck", title = "Toggle / Minimize Deck", subtitle = "Hide or open Control Deck (keeps automation running)", category = "Action", keywords = "toggle minimize hide close deck icon", run = function() host:toggleDeck() end },
         { id = "act_afk", title = "Toggle OLED AFK Screen", subtitle = "Show or hide ultra-low overhead overlay", category = "Action", keywords = "oled afk screen", run = function() if host.afk then host.afk:setVisible(not host.afk:isVisible()) end end },
         { id = "act_3d", title = "Toggle 3D Rendering", subtitle = "Disable or restore 3D viewport", category = "Action", keywords = "3d render disable", run = function() local nextVal = not (Config.get("perf_3d_disabled") == true); Config.set("perf_3d_disabled", nextVal); PerfService.set3dRenderDisabled(nextVal); if host.afk then host.afk:setVisible(nextVal) end end },
         { id = "act_radar", title = "Toggle 2D Tactical Radar", subtitle = "Show or hide spatial radar overlay", category = "Action", keywords = "radar minimap", run = function() local nextVal = not (Config.get("ui_tactical_radar") == true); Config.set("ui_tactical_radar", nextVal); if ctx.tacticalRadar then ctx.tacticalRadar:setVisible(nextVal) end end },
@@ -474,6 +475,13 @@ function UI.init(onUnload)
     host:registerWorkspace("defense", "Defense", wrapWorkspaceMount("defense", ViewDefense.mount, ctx))
     host:registerWorkspace("economy", "Economy", wrapWorkspaceMount("economy", ViewEconomy.mount, ctx))
     host:registerWorkspace("system", "System", wrapWorkspaceMount("system", ViewSystem.mount, ctx))
+
+    if type(host._syncLauncherVisibility) == "function" then
+        host:_syncLauncherVisibility()
+    end
+    if Config.get("ui_boot_collapsed") == false then
+        host:openDeck("command")
+    end
 
     UI._wsUnsub = host:onWorkspaceChanged(function(wsId)
         local snap = TelemetrySnapshot.get({ compact = false })
