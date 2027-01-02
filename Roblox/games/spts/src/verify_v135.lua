@@ -1290,15 +1290,22 @@ local function collectQuestEtaAudit(svc, questSvc)
     local nextTarget = questSvc and safeCall(questSvc.getNextPrioritizedTarget) or nil
     local activeEta = questSvc and safeCall(questSvc.getActiveTrainingEta, State.activeTrainStat) or nil
 
-    local tabCmd = resolveService(svc, "TabCommand", "ui/tab_command")
-    local tabTrain = resolveService(svc, "TabTraining", "ui/tab_training")
-    local tabProg = resolveService(svc, "TabProgression", "ui/tab_progression")
+    local snapMod = resolveService(svc, "TelemetrySnapshot", "ui/telemetry_snapshot")
+    local viewCmd = resolveService(svc, "ViewCommand", "ui/view_command")
+    local viewFarm = resolveService(svc, "ViewFarm", "ui/view_farm")
+    local viewEcon = resolveService(svc, "ViewEconomy", "ui/view_economy")
 
-    local renderedCmd = tabCmd and safeCall(tabCmd.formatQuestEtaRichText) or nil
-    local renderedTrain = tabTrain and safeCall(tabTrain.formatQuestEtaLine) or nil
-    local renderedProg = tabProg and safeCall(tabProg.formatQuestPriorityRichText) or nil
+    local renderedCmd = (snapMod and safeCall(snapMod.formatQuestEtaRichText))
+        or (viewCmd and type(viewCmd.formatQuestEtaRichText) == "function" and safeCall(viewCmd.formatQuestEtaRichText))
+        or nil
+    local renderedTrain = (snapMod and safeCall(snapMod.formatQuestEtaLine))
+        or (viewFarm and type(viewFarm.formatQuestEtaLine) == "function" and safeCall(viewFarm.formatQuestEtaLine))
+        or nil
+    local renderedProg = (snapMod and safeCall(snapMod.formatQuestPriorityRichText))
+        or (viewEcon and type(viewEcon.formatQuestPriorityRichText) == "function" and safeCall(viewEcon.formatQuestPriorityRichText))
+        or nil
 
-    local synLoadingOut = tabCmd and safeCall(tabCmd.formatQuestEtaRichText, {
+    local synLoadingOut = snapMod and safeCall(snapMod.formatQuestEtaRichText, {
         roiLoaded = true,
         activeStat = State.activeTrainStat,
         eta = {
@@ -1310,7 +1317,7 @@ local function collectQuestEtaAudit(svc, questSvc)
         etaError = nil,
     }) or nil
 
-    local synErrOut = tabCmd and safeCall(tabCmd.formatQuestEtaRichText, {
+    local synErrOut = snapMod and safeCall(snapMod.formatQuestEtaRichText, {
         roiLoaded = true,
         activeStat = State.activeTrainStat,
         eta = nil,
@@ -1883,10 +1890,10 @@ end
 
 local function collectV880Audit(svc, upgradeSvc, questSvc)
     local repSvc = resolveService(svc, "RepService", "services/rep_service")
-    local okCmd, tabCmd = pcall(require, "ui/tab_command")
+    local snapMod = resolveService(svc, "TelemetrySnapshot", "ui/telemetry_snapshot")
     local heroMetrics = ""
-    if okCmd and type(tabCmd) == "table" and type(tabCmd.resolveHeroState) == "function" then
-        local okH, hero = pcall(tabCmd.resolveHeroState)
+    if type(snapMod) == "table" and type(snapMod.resolveHeroState) == "function" then
+        local okH, hero = pcall(snapMod.resolveHeroState)
         if okH and type(hero) == "table" then
             heroMetrics = tostring(hero.metrics or "")
         end

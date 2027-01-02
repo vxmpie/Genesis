@@ -884,7 +884,19 @@ local function mountEventsPanel(v, p, ctx)
                 notifyUser(ctx, "Time Coins", "No active TimeCoin offer", 2, "amber")
                 return
             end
-            local key = tostring(snap.offers.Name or snap.offers.Title or "active_offer")
+            local resolvedKey = snap.offers.Id or snap.offers.Name or snap.offers.Title
+            if resolvedKey == nil then
+                for k, entry in pairs(snap.offers) do
+                    if type(entry) == "table" then
+                        resolvedKey = k
+                        break
+                    end
+                end
+                if resolvedKey == nil then
+                    resolvedKey = next(snap.offers)
+                end
+            end
+            local key = tostring(resolvedKey or "active_offer")
             local ok, msg = UpgradeService.buyTimeCoinOffer(key, false)
             notifyUser(ctx, "Time Coins", ok and "Offer purchase sent" or tostring(msg), 2.5, ok and "active" or "amber")
         end,

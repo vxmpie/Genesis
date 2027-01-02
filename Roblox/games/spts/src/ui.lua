@@ -389,6 +389,25 @@ local function bindServices(host, tools)
 end
 
 -- --- Public API ---
+function UI.syncControl(key, val)
+    if UI.os and type(UI.os.setControlValue) == "function" then
+        return UI.os:setControlValue(key, val, true)
+    end
+    return false
+end
+
+function UI.syncConfigToUi(patch)
+    if type(patch) ~= "table" or not UI.os or type(UI.os.setControlValue) ~= "function" then
+        return
+    end
+    for k, v in pairs(patch) do
+        UI.os:setControlValue(k, v, true)
+    end
+    if type(UI.os.refreshVisibility) == "function" then
+        pcall(UI.os.refreshVisibility, UI.os)
+    end
+end
+
 function UI.init(onUnload)
     UI.destroy()
     local host
@@ -424,6 +443,9 @@ function UI.init(onUnload)
         setToggleKeybind = function(kc)
             if kc then
                 UI._toggleKey = kc
+                if host and type(host.setToggleKeybind) == "function" then
+                    host:setToggleKeybind(kc)
+                end
             end
         end,
         setPanicKeybind = function(kc)
@@ -482,8 +504,6 @@ function UI.init(onUnload)
         end
         if input.KeyCode == UI._panicKey then
             triggerPanic()
-        elseif UI._toggleKey ~= Enum.KeyCode.RightShift and input.KeyCode == UI._toggleKey then
-            host:toggleDeck()
         end
     end)
 
@@ -501,6 +521,9 @@ function UI.destroy()
     if UI._wsUnsub then
         pcall(UI._wsUnsub)
         UI._wsUnsub = nil
+    end
+    if UI.ctx and type(ViewDefense.destroy) == "function" then
+        pcall(ViewDefense.destroy, UI.ctx)
     end
     if UI.ctx and UI.ctx.tacticalRadar and type(UI.ctx.tacticalRadar.destroy) == "function" then
         pcall(UI.ctx.tacticalRadar.destroy)

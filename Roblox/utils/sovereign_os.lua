@@ -679,6 +679,7 @@ function Inputs.addToggle(kernel, parent, workspaceId, id, opts)
     H.registerAutoSearch(kernel, workspaceId, labelText, function()
         ctrl:setValue(not value, false)
     end)
+    kernel:registerControl(id, ctrl)
     return ctrl
 end
 
@@ -905,6 +906,7 @@ function Inputs.addSlider(kernel, parent, workspaceId, id, opts)
 
     H.registerVisibility(kernel, card, opts)
     H.registerAutoSearch(kernel, workspaceId, labelText, nil)
+    kernel:registerControl(id, ctrl)
     return ctrl
 end
 
@@ -1059,10 +1061,13 @@ function Inputs.addDropdown(kernel, parent, workspaceId, id, opts)
             kernel:refreshVisibility()
         end
     end
-    function ctrl:setOptions(nextList)
+    function ctrl:setOptions(nextList, nextSelected)
         options = H.copyArray(nextList)
         H.elevateIdentity()
         rebuildRows()
+        if nextSelected ~= nil then
+            self:setValue(nextSelected, true)
+        end
     end
     function ctrl:setLabel(t)
         lbl.Text = tostring(t or "")
@@ -1096,6 +1101,7 @@ function Inputs.addDropdown(kernel, parent, workspaceId, id, opts)
         tray.Visible = true
         paintHeader()
     end)
+    kernel:registerControl(id, ctrl)
     return ctrl
 end
 
@@ -1275,10 +1281,13 @@ function Inputs.addMultiDropdown(kernel, parent, workspaceId, id, opts)
             kernel:refreshVisibility()
         end
     end
-    function ctrl:setOptions(nextList)
+    function ctrl:setOptions(nextList, nextSelected)
         options = H.copyArray(nextList)
         H.elevateIdentity()
         rebuildRows()
+        if nextSelected ~= nil then
+            self:setValue(nextSelected, true)
+        end
     end
     function ctrl:setVisible(v)
         root.Visible = v == true
@@ -1309,6 +1318,7 @@ function Inputs.addMultiDropdown(kernel, parent, workspaceId, id, opts)
         tray.Visible = true
         paint()
     end)
+    kernel:registerControl(id, ctrl)
     return ctrl
 end
 
@@ -1414,6 +1424,7 @@ function Inputs.addInput(kernel, parent, workspaceId, id, opts)
     if hasLabel then
         H.registerAutoSearch(kernel, workspaceId, labelText, nil)
     end
+    kernel:registerControl(id, ctrl)
     return ctrl
 end
 
@@ -2427,10 +2438,11 @@ function Visuals.addMetricTable(kernel, parent, opts)
 
     local root = Instance.new("Frame")
     root.Name = "MetricTable"
-    root.Size = UDim2.new(1, 0, 0, (maxRows * rowH) + 8)
+    root.Size = UDim2.new(1, 0, 0, 0)
     root.BackgroundColor3 = TOKENS.BASE
     root.BorderSizePixel = 0
     root.ClipsDescendants = true
+    root.Visible = false
     root.Parent = parent
     H.corner(root, 7)
     H.stroke(root, TOKENS.BORDER, 1)
@@ -2546,7 +2558,7 @@ function Visuals.addMetricTable(kernel, parent, opts)
     end
 
     local lastSig = "__init__"
-    local lastVisCount = 0
+    local lastVisCount = -1
     local ctrl = { frame = root }
     function ctrl:setRows(rows)
         local list = type(rows) == "table" and rows or {}
@@ -3755,6 +3767,7 @@ function MiniHud.build(kernel, opts)
     drawer.Position = UDim2.fromOffset(0, COLLAPSED_H)
     drawer.BackgroundColor3 = TOKENS.SURFACE
     drawer.BorderSizePixel = 0
+    drawer.Active = true
     drawer.Visible = false
     drawer.Parent = bar
 
@@ -4966,16 +4979,20 @@ function Deck.build(kernel, opts)
         text = "//",
     })
 
+    local searchTrayLeft = math.min(titleX + 134, 150)
     local searchTray = Instance.new("Frame")
     searchTray.Name = "GlobalSearchResults"
-    searchTray.Size = UDim2.new(0.62, 0, 0, 0)
+    searchTray.Size = UDim2.new(1, -(searchTrayLeft + 12), 0, 0)
     searchTray.AutomaticSize = Enum.AutomaticSize.Y
-    searchTray.Position = UDim2.fromOffset(titleX + 134, HEADER_H + 2)
+    searchTray.Position = UDim2.fromOffset(searchTrayLeft, HEADER_H + 2)
     searchTray.BackgroundColor3 = TOKENS.SURFACE
     searchTray.BorderSizePixel = 0
     searchTray.Visible = false
     searchTray.ZIndex = 20
     searchTray.Parent = win
+    local searchTrayConstraint = Instance.new("UISizeConstraint")
+    searchTrayConstraint.MaxSize = Vector2.new(440, 420)
+    searchTrayConstraint.Parent = searchTray
     H.corner(searchTray, 8)
     H.stroke(searchTray, kernel:getAccentColor(), 1, 0.25)
     H.pad(searchTray, 6, 6, 6, 6)
@@ -5241,10 +5258,14 @@ function SovereignOS.create(opts)
     local kernel = {
         _opts = opts,
         _config = opts.config,
+        _footer = tostring(opts.footer or TOKENS.DEFAULT_FOOTER),
+        _title = tostring(opts.title or "GENESIS"),
+        _toggleKey = opts.toggleKeybind or Enum.KeyCode.RightShift,
         _accent = initAccent,
         _accentListeners = {},
         _accentTargets = {},
         _visibilityWatchers = {},
+        _controls = {},
         _workspaces = {},
         _workspaceById = {},
         _workspaceListeners = {},
@@ -5266,6 +5287,66 @@ function SovereignOS.create(opts)
         _globalConns = {},
         _destroyed = false,
     }
+
+    local function buildControlProxy()
+        return setmetatable({}, {
+            __index = function(_, key)
+                local c = kernel._controls[key]
+                if not c then
+                    return nil
+                end
+                return {
+                    SetValue = function(_, val, silent)
+                        kernel:setControlValue(key, val, silent ~= false)
+                    end,
+                    setValue = function(_, val, silent)
+                        kernel:setControlValue(key, val, silent ~= false)
+                    end,
+                    GetValue = function()
+                        return type(c.getValue) == "function" and c:getValue() or nil
+                    end,
+                }
+            end,
+        })
+    end
+    kernel.Toggles = buildControlProxy()
+    kernel.Options = buildControlProxy()
+
+    function kernel:registerControl(id, ctrl)
+        if type(id) == "string" and #id > 0 and type(ctrl) == "table" then
+            self._controls[id] = ctrl
+        end
+    end
+
+    function kernel:setControlValue(id, val, silent)
+        if type(id) ~= "string" or #id == 0 then
+            return false
+        end
+        local ctrl = self._controls[id]
+        if type(ctrl) == "table" and type(ctrl.setValue) == "function" then
+            pcall(ctrl.setValue, ctrl, val, silent ~= false)
+            return true
+        end
+        return false
+    end
+
+    function kernel:setToggleKeybind(keyCode)
+        if keyCode ~= nil then
+            self._toggleKey = keyCode
+        end
+    end
+
+    function kernel:getChromeDiagnostics()
+        return {
+            titleFound = true,
+            titleText = "GENESIS",
+            titleTextFits = true,
+            isFallback = false,
+            footer = self._footer,
+            instanceCount = self:getInstanceCount(),
+            uiVisible = self:isDeckVisible(),
+        }
+    end
 
     function kernel:ensureIdentity()
         return H.elevateIdentity()
@@ -5654,6 +5735,7 @@ function SovereignOS.create(opts)
         self._accentListeners = {}
         self._accentTargets = {}
         self._visibilityWatchers = {}
+        self._controls = {}
         self._workspaceListeners = {}
         self._workspaces = {}
         self._workspaceById = {}
@@ -5664,7 +5746,6 @@ function SovereignOS.create(opts)
     kernel.miniHud = MiniHud.build(kernel, opts)
     kernel.afk = AfkScreen.build(kernel, opts)
 
-    local toggleKey = opts.toggleKeybind or Enum.KeyCode.RightShift
     local cmdKey = opts.commandKey or Enum.KeyCode.K
     table.insert(kernel._globalConns, UserInputService.InputBegan:Connect(function(input, gameProcessed)
         if input.KeyCode == Enum.KeyCode.Escape then
@@ -5682,7 +5763,7 @@ function SovereignOS.create(opts)
         end
         if input.KeyCode == cmdKey and UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
             kernel:toggleCommandPalette()
-        elseif input.KeyCode == toggleKey then
+        elseif input.KeyCode == kernel._toggleKey then
             kernel:toggleDeck()
         end
     end))

@@ -2436,7 +2436,23 @@ function TrainService.computeConcurrentMsJfInterval(statCode, needsFast)
     local smartEnabled = (Config.get("tr_ms_jf_smart_pacing") ~= false)
     local useFast = pureBoost or (not smartEnabled) or (needsFast == true)
     if useFast then
-        return 2.08 + (math.random() * 0.37), 0.35 + (math.random() * 0.45)
+        local nearAfkPad = false
+        if statCode == "MS" and Config.get("tr_ms_jf_use_afk_pad") == true then
+            local okPads, pads = pcall(Registry.getAfkPads, "MS")
+            local hrp = State.getHRP()
+            if okPads and type(pads) == "table" and hrp then
+                for _, pad in ipairs(pads) do
+                    if pad and pad.Position and (hrp.Position - pad.Position).Magnitude <= 14 then
+                        nearAfkPad = true
+                        break
+                    end
+                end
+            end
+        end
+        if nearAfkPad then
+            return 1.52 + (math.random() * 0.08), 0.15 + (math.random() * 0.15)
+        end
+        return 2.06 + (math.random() * 0.10), 0.15 + (math.random() * 0.15)
     else
         return 6.50 + (math.random() * 2.00), 2.80 + (math.random() * 0.90)
     end

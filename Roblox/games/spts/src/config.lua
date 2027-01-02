@@ -38,7 +38,7 @@ local DEFAULTS = {
     tr_dual_bt_pp_fly = false,
     tr_concurrent_ms_jf = false,
     tr_concurrent_ms_jf_allow_stationary = true,
-    tr_ms_jf_smart_pacing = true,
+    tr_ms_jf_smart_pacing = false,
     tr_ms_jf_method = "Remote",
     tr_ms_jf_use_afk_pad = true,
     tr_target_fs = "1B",
@@ -190,7 +190,7 @@ local DEFAULTS = {
     rep_hop_when_empty = false,
     rep_hop_cooldown = 45,
     rep_hero_opportunist = false,
-    rep_hero_target_tier = 5,
+    rep_hero_target_tier = 10,
     rep_hero_opp_wait_alive_rank = true,
     rep_oneshot_mult = 5.0,
     rep_burst_probe_sec = 0.9,
@@ -277,7 +277,7 @@ local DEFAULTS = {
     _v811_instant_tp_restored = true,
     _v861_clean_travel_migrated = true,
     _v862_restore_xp_popups_migrated = true,
-    config_schema_version = 1000,
+    config_schema_version = 1001,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -551,6 +551,13 @@ function Config.load()
             values.pack_require_top_wing = true
         end
         values.config_schema_version = 1000
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if loadedSchemaVer < 1001 then
+        decoded.tr_ms_jf_smart_pacing = false
+        values.tr_ms_jf_smart_pacing = false
+        values.config_schema_version = 1001
         dirty = true
         lastChangeAt = os.clock()
     end

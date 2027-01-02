@@ -4140,7 +4140,7 @@ def test_v6_4_apex_edition() -> None:
         and "(now - rateWatchdog.softHealAttemptedAt) >= 180" in watcher_src
         and "(now - rateWatchdog.lastHopRecoveryAt) >= 900" in watcher_src
         and "Watcher.setRecoveryHandlers({" in init_src
-        and 'fallbackMode = "Any Low-Pop"' in init_src
+        and '"Any Low-Pop"' in init_src
         and '"wh_auto_recover"' in sys_ui_src,
     )
 
@@ -4484,8 +4484,8 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
         "v7.0 Wave 1: TrainService IsModerator, shared InputPing, staggered MS/JF, dynamic BT isDeath, bad server blacklist",
         'GetAttribute("IsModerator") == true' in staff_block
         and "lastInputPingAt = os.clock()" in reset_timer_block
-        and "2.08 + (math.random() * 0.37)" in interval_block
-        and "0.35 + (math.random() * 0.45)" in interval_block
+        and "2.06 + (math.random() * 0.10)" in interval_block
+        and "0.15 + (math.random() * 0.15)" in interval_block
         and "TrainService.computeConcurrentMsJfInterval(" in conc_block
         and "isDeath = (btMode == \"Death-Train\" and bt < safeReqBT)" in train_src
         and "GenesisHub/recent_bad_servers.json" in train_src
@@ -4854,7 +4854,7 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_ui_src,
+        and ('or "v10.0.0"' in sy_ui_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_ui_src),
     )
 
 
@@ -4927,7 +4927,7 @@ def test_v7_0_1_audit_hotfixes() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_ui_src,
+        and ('or "v10.0.0"' in sy_ui_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_ui_src),
     )
 
 
@@ -5010,7 +5010,7 @@ def test_v7_0_2_anti_explosion_defense() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_ui_src,
+        and ('or "v10.0.0"' in sy_ui_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_ui_src),
     )
 
 
@@ -5084,7 +5084,7 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_ui_src,
+        and ('or "v10.0.0"' in sy_ui_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_ui_src),
     )
 
 
@@ -5199,7 +5199,7 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_ui_src,
+        and ('or "v10.0.0"' in sy_ui_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_ui_src),
     )
 
 
@@ -5290,7 +5290,7 @@ def test_v7_0_5_parallel_blitz_and_bbgui_fix() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_ui_src,
+        and ('or "v10.0.0"' in sy_ui_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_ui_src),
     )
 
 
@@ -5629,7 +5629,7 @@ def test_phase5_v1_35_predictive_and_sniper() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_ui_src,
+        and ('or "v10.0.0"' in sy_ui_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_ui_src),
     )
 
 
@@ -5740,7 +5740,7 @@ def test_v7_1_1_hotfix_regressions() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_ui_src,
+        and ('or "v10.0.0"' in sy_ui_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_ui_src),
     )
 
 
@@ -5900,7 +5900,7 @@ def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
     )
 
@@ -6038,7 +6038,7 @@ def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
     )
 
@@ -6123,7 +6123,7 @@ def test_v7_4_0_hyper_cycle_and_ratio_fixes() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
     )
 
@@ -6220,7 +6220,7 @@ def test_v7_5_0_proximity_wake_dual_perch_and_hide_armor_intel() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
     )
 
@@ -6317,7 +6317,7 @@ def test_v7_6_0_immortal_zone9_shield_and_tight_blitz() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
     )
 
@@ -6376,7 +6376,7 @@ def test_v7_7_0_apex_zero_death_and_unthrottled_prewarp() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
     )
 
@@ -6441,7 +6441,7 @@ def test_v7_8_0_quad_farm_godmode_and_beam_dodge() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
     )
 
@@ -6509,7 +6509,7 @@ def test_v7_9_0_sovereign_apex_and_v1590_compat() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
     )
 
@@ -7001,7 +7001,7 @@ def test_v7_9_1_hotfix_contracts() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
     )
 
@@ -7065,7 +7065,7 @@ def test_v7_9_2_apex_polish_and_xp_split() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src,
@@ -7135,7 +7135,7 @@ def test_v7_9_3_atomic_wake_sidestep_and_softdead() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
@@ -7227,7 +7227,7 @@ def test_v7_9_4_smart_roi_active_tier_and_ui_clipping() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
@@ -7279,7 +7279,7 @@ def test_v7_9_5_special_npc_truthy_zero_fix() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
@@ -7363,7 +7363,7 @@ def test_v7_9_6_zero_safezone_traps_and_instant_hop() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
@@ -7476,7 +7476,7 @@ def test_v7_9_7_update_137_and_xmas_event() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
@@ -7572,7 +7572,7 @@ def test_v7_9_8_delta_key_lock_fortress() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
@@ -7643,7 +7643,7 @@ def test_v7_9_9_safe_dual_perch_and_upgrade_anchor() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
@@ -8209,7 +8209,7 @@ def test_v8_0_0_wave4_sovereign_ui_and_release() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sys_ui_src
+        and ('or "v10.0.0"' in sys_ui_src or 'FALLBACK_VERSION = "v10.0.0"' in sys_ui_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
         and "v800 = v800Audit" in verify_src
@@ -8334,7 +8334,7 @@ def test_v8_0_1_update_138_adaptation() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sys_src
+        and ('or "v10.0.0"' in sys_src or 'FALLBACK_VERSION = "v10.0.0"' in sys_src)
         and ('Text = "Verify v10.0.0"' in sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
@@ -8407,7 +8407,7 @@ def test_v8_0_2_wave2_audit_fixes() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sys_src
+        and ('or "v10.0.0"' in sys_src or 'FALLBACK_VERSION = "v10.0.0"' in sys_src)
         and ('Text = "Verify v10.0.0"' in sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
@@ -8433,7 +8433,7 @@ def test_v8_1_0_wave2_v138_mechanics_and_cpu() -> None:
         and "tr_ms_jf_use_afk_pad = true" in cfg_src
         and "surv_auto_guard_squad = false" in cfg_src
         and "rep_hero_opportunist = false" in cfg_src
-        and "rep_hero_target_tier = 5" in cfg_src,
+        and "rep_hero_target_tier = 10" in cfg_src,
     )
     check(
         "v8.1.0 W2 State: raw_cframe < 45 stud guard + 4 v1.38 server mirrors and getters",
@@ -8599,7 +8599,7 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sys_src
+        and ('or "v10.0.0"' in sys_src or 'FALLBACK_VERSION = "v10.0.0"' in sys_src)
         and ('Text = "Verify v10.0.0"' in sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
@@ -8822,7 +8822,7 @@ def test_v8_1_1_sovereign_combat_overhaul() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
@@ -8890,7 +8890,7 @@ def test_v8_1_2_final_polish() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
@@ -8971,7 +8971,7 @@ def test_v8_1_3_upgrade_shortq_and_z9_hazard_guard() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
@@ -9083,7 +9083,7 @@ def test_v8_1_4_quest_eta_rank_and_dumper_guard() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src
         and "VERIFY_V1000" in verify_src
@@ -9180,7 +9180,7 @@ def test_v8_1_5_update_139_native_armor() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.1.5 version parity or v139 verify bucket incomplete",
     )
@@ -9318,7 +9318,7 @@ def test_v8_2_0_peak_efficiency_overdrive() -> None:
         and '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.2.0 version parity or v820 verify bucket incomplete",
     )
@@ -9513,7 +9513,7 @@ def test_v8_2_1_phase1_quest_eta_and_audit_probe() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.2.1 version parity mismatch across release files",
@@ -9652,7 +9652,7 @@ def test_v8_2_2_phase2_regressions() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.2.3 version parity mismatch across release files",
@@ -9847,7 +9847,7 @@ def test_v8_2_3_phase3_regressions() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.6.1 version parity mismatch across release files",
@@ -9955,7 +9955,7 @@ def test_v8_2_4_oscillation_dumbbell_and_self_tp() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.6.1 version parity mismatch across release files",
@@ -10085,7 +10085,7 @@ def test_v8_2_5_phase4_hardening_locks_and_telemetry() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.6.1 version parity mismatch across release files",
@@ -10277,7 +10277,7 @@ def test_v8_3_0_phase5a_executive_ui() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and ('Text = "Verify v10.0.0"' in tab_sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in tab_sys_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.6.1 version parity mismatch across release files",
@@ -10435,7 +10435,7 @@ def test_v8_3_1_phase5b_tabs_overhaul() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_src
+        and ('or "v10.0.0"' in sy_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_src)
         and ('Text = "Verify v10.0.0"' in sy_src or 'local verLabel = "Verify " .. getBuildVersion()' in sy_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.6.1 version parity mismatch across release files",
@@ -10560,7 +10560,7 @@ def test_v8_4_0_phase6_obsidian_sovereign_3() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_src
+        and ('or "v10.0.0"' in sy_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_src)
         and ('Text = "Verify v10.0.0"' in sy_src or 'local verLabel = "Verify " .. getBuildVersion()' in sy_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.6.1 version parity mismatch across release files",
@@ -10656,7 +10656,7 @@ def test_v8_4_1_phase7_contracts() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_src
+        and ('or "v10.0.0"' in sy_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_src)
         and ('Text = "Verify v10.0.0"' in sy_src or 'local verLabel = "Verify " .. getBuildVersion()' in sy_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.6.1 version parity mismatch across release files",
@@ -10752,7 +10752,7 @@ def test_v8_5_0_phase8_contracts() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_src
+        and ('or "v10.0.0"' in sy_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_src)
         and ('Text = "Verify v10.0.0"' in sy_src or 'local verLabel = "Verify " .. getBuildVersion()' in sy_src)
         and 'or "v10.0.0"' in verify_src
         and "v850SleighConfigProbe" in verify_src,
@@ -10882,7 +10882,7 @@ def test_v8_6_0_phase10_contracts() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_src
+        and ('or "v10.0.0"' in sy_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_src)
         and ('Text = "Verify v10.0.0"' in sy_src or 'local verLabel = "Verify " .. getBuildVersion()' in sy_src)
         and 'or "v10.0.0"' in verify_src
         and "v860AutoBestReady" in verify_src
@@ -10997,7 +10997,7 @@ def test_v8_6_1_contracts() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_src
+        and ('or "v10.0.0"' in sy_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_src)
         and ('Text = "Verify v10.0.0"' in sy_src or 'local verLabel = "Verify " .. getBuildVersion()' in sy_src)
         and 'or "v10.0.0"' in verify_src
         and "v861CleanTravelInstant" in verify_src
@@ -11077,7 +11077,7 @@ def test_v8_6_2_contracts() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sy_src
+        and ('or "v10.0.0"' in sy_src or 'FALLBACK_VERSION = "v10.0.0"' in sy_src)
         and ('Text = "Verify v10.0.0"' in sy_src or 'local verLabel = "Verify " .. getBuildVersion()' in sy_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.7.3 version parity mismatch across release files",
@@ -11353,7 +11353,7 @@ def test_v8_7_phase2_contracts() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sys_src
+        and ('or "v10.0.0"' in sys_src or 'FALLBACK_VERSION = "v10.0.0"' in sys_src)
         and ('Text = "Verify v10.0.0"' in sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in sys_src)
         and 'or "v10.0.0"' in verify_src
         and "v870FormatPctAdaptive" in verify_src
@@ -11396,7 +11396,7 @@ def test_v8_7_1_hotfix_contracts() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sys_src
+        and ('or "v10.0.0"' in sys_src or 'FALLBACK_VERSION = "v10.0.0"' in sys_src)
         and ('Text = "Verify v10.0.0"' in sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in sys_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.7.3 version parity mismatch across release files",
@@ -11431,7 +11431,7 @@ def test_v8_7_2_hardening_contracts() -> None:
     )
     check(
         "v8.7.2.StateStatusInferredRepTier",
-        "local function inferRepTierFromStatus()" in state_src
+        "local function inferRepTierFromStatus(statusOverride)" in state_src
         and 'source = "status_inferred"' in state_src
         and "local bonusPct = math.abs(inferredTier) * (inferredTier > 0 and 5 or 10)" in state_src,
         "state.lua missing status_inferred rep tier fallback",
@@ -11448,7 +11448,7 @@ def test_v8_7_2_hardening_contracts() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sys_src
+        and ('or "v10.0.0"' in sys_src or 'FALLBACK_VERSION = "v10.0.0"' in sys_src)
         and ('Text = "Verify v10.0.0"' in sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in sys_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.7.3 version parity mismatch across release files",
@@ -11485,7 +11485,7 @@ def test_v8_7_3_remote_audit_contracts() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sys_src
+        and ('or "v10.0.0"' in sys_src or 'FALLBACK_VERSION = "v10.0.0"' in sys_src)
         and ('Text = "Verify v10.0.0"' in sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in sys_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.7.3 version parity mismatch across release files",
@@ -11625,7 +11625,7 @@ def test_v8_8_0_contracts() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sys_src
+        and ('or "v10.0.0"' in sys_src or 'FALLBACK_VERSION = "v10.0.0"' in sys_src)
         and ('Text = "Verify v10.0.0"' in sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in sys_src)
         and 'or "v10.0.0"' in verify_src,
         "v8.8.0 version parity mismatch across release files",
@@ -11783,7 +11783,7 @@ def test_v8_9_0_contracts() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sys_src
+        and ('or "v10.0.0"' in sys_src or 'FALLBACK_VERSION = "v10.0.0"' in sys_src)
         and ('Text = "Verify v10.0.0"' in sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in sys_src)
         and 'or "v10.0.0"' in verify_src
         and 'version = "v10.0.0"' in main_lua
@@ -12485,14 +12485,15 @@ def test_v9_0_phase4_contracts() -> None:
     check(
         "v9.0.P4.HighPopServerHopping",
         'local orderStr = (sortOrder == "Desc") and "Desc" or "Asc"' in fetch_fn
-        and "sortOrder=%s&limit=100%s" in fetch_fn
+        and "sortOrder=%s&limit=100%s%s" in fetch_fn
+        and "excludeFullGames=true" in fetch_fn
         and "State.isDeltaKeyLocked()" in hop_fn
         and "local preferHighPop = (opts.preferHighPop == true)" in hop_fn
         and 'local preferLowPop = (not preferHighPop) and (Config.get("surv_low_pop_hop") == true)' in hop_fn
         and 'fetchPublicServersPage(cursor, preferHighPop and "Desc" or "Asc")' in hop_fn
-        and "(preferHighPop and #candidates >= 12)" in hop_fn
+        and "(preferHighPop and highPopStrongCount >= 8)" in hop_fn
         and "TrainService.computeHighPopServerScore(a)" in hop_fn
-        and "if srv.playing >= 4 then" in hop_fn,
+        and "for _, minPlrs in ipairs({ 12, 8, 6 }) do" in hop_fn,
     )
 
     # 6. AutoBest 1-click PvP presets + AFK clean restoration + TabCommand & TabCombat UI
@@ -12516,7 +12517,7 @@ def test_v9_0_phase4_contracts() -> None:
         and 'patch.rep_side = "All Players (Rampage)"' in pr_branch
         and "patch.rep_include_innocent = true" in pr_branch
         and "patch.rep_fs_safety_mult = 1.2" in pr_branch
-        and "patch.rep_hop_cooldown = 4" in pr_branch
+        and "patch.rep_hop_cooldown = 12" in pr_branch
         and "patch.surv_admin_guard = true" in pr_branch
         and cmd_src.count("rep_enabled = false,") >= 6
         and 'presetId == "hero_hunter" or presetId == "pvp_rampage"' in cmd_src
@@ -12536,7 +12537,7 @@ def test_v9_0_phase4_contracts() -> None:
         and 'PvP Rampage: targeting ALL players (Heroes, Innocents, Villains)' in rep_src
         and 'rawPP >= (enemyInvisPP * 111)' in rep_src
         and rep_src.count('(isRampage or not isOnRepKillCooldown(plr.UserId))') == 2
-        and 'TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "Any" })' in rep_src,
+        and 'TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "High-Pop" })' in rep_src,
     )
 
     # 8. 20-Minute Server Update Handover in stepBootAndNotices + destroy reset
@@ -12786,7 +12787,7 @@ def test_v9_0_phase6_contracts() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sys_src
+        and ('or "v10.0.0"' in sys_src or 'FALLBACK_VERSION = "v10.0.0"' in sys_src)
         and ('Text = "Verify v10.0.0"' in sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in sys_src)
         and 'or "v10.0.0"' in verify_src
         and '"Verify v10.0.0 already running"' in verify_src
@@ -12827,8 +12828,8 @@ def test_v9_1_phase1_contracts() -> None:
 
     check(
         "v9.1.P1.ConfigDefaultsSchemaAndKeys",
-        re.search(r"config_schema_version\s*=\s*(?:910|920|1000),", cfg_src) is not None
-        and "tr_ms_jf_smart_pacing = true," in cfg_src
+        re.search(r"config_schema_version\s*=\s*(?:910|920|1000|1001),", cfg_src) is not None
+        and "tr_ms_jf_smart_pacing = false," in cfg_src
         and "brain_super_domino_enabled = true," in cfg_src
         and "surv_nemesis_guard = true," in cfg_src
         and "surv_nemesis_auto_bounty = false," in cfg_src,
@@ -12858,7 +12859,7 @@ def test_v9_1_phase1_contracts() -> None:
     )[0]
     check(
         "v9.1.P1.AutoBestPatchKeys",
-        "tr_ms_jf_smart_pacing = true," in base_patch
+        "tr_ms_jf_smart_pacing = false," in base_patch
         and "brain_super_domino_enabled = true," in base_patch
         and "surv_nemesis_guard = true," in base_patch
         and "surv_nemesis_auto_bounty" not in base_patch,
@@ -12889,8 +12890,8 @@ def test_v9_1_phase1_contracts() -> None:
         and 'concurrentMsJfState.pacingMode = "FAST_FORCED"' in refresh_fn
         and 'concurrentMsJfState.pacingMode = "FAST"' in refresh_fn
         and 'concurrentMsJfState.pacingMode = "ECO"' in refresh_fn
-        and "2.08 + (math.random() * 0.37)" in interval_fn
-        and "0.35 + (math.random() * 0.45)" in interval_fn
+        and "2.06 + (math.random() * 0.10)" in interval_fn
+        and "0.15 + (math.random() * 0.15)" in interval_fn
         and "6.50 + (math.random() * 2.00)" in interval_fn
         and "2.80 + (math.random() * 0.90)" in interval_fn
         and "concurrentMsJfState.refreshNeedFlags(now, false)" in step_fn
@@ -13436,7 +13437,7 @@ def test_v9_1_phase5_contracts() -> None:
         '"version": "v10.0.0"' in build_src
         and 'or "v10.0.0"' in init_src
         and 'or "v10.0.0"' in watcher_src
-        and 'or "v10.0.0"' in sys_src
+        and ('or "v10.0.0"' in sys_src or 'FALLBACK_VERSION = "v10.0.0"' in sys_src)
         and ('Text = "Verify v10.0.0"' in sys_src or 'local verLabel = "Verify " .. getBuildVersion()' in sys_src)
         and 'or "v10.0.0"' in verify_src
         and '"Verify v10.0.0 already running"' in verify_src
@@ -13572,7 +13573,7 @@ def test_v9_2_phase1_contracts() -> None:
     check(
         "v9.2.P1.ConfigSchema920AndMigration",
         all(lit in cfg_src for lit in def_literals)
-        and re.search(r"config_schema_version\s*=\s*(?:920|1000),", cfg_src) is not None
+        and re.search(r"config_schema_version\s*=\s*(?:920|1000|1001),", cfg_src) is not None
         and "if loadedSchemaVer < 910 then" in cfg_src
         and "if loadedSchemaVer < 920 then" in cfg_src
         and all(f"decoded.{k} == nil" in mig_920 and f"values.{k} = DEFAULTS.{k}" in mig_920 for k in v92_defaults)
@@ -14242,9 +14243,9 @@ def test_v9_2_phase2_contracts() -> None:
     check(
         "v9.2.P2.FastEmptyHopAndHeroOppUpgrade",
         'assassinState.performGhostEscape(nil, "server_empty")' in main_rep_step
-        and 'local hopCd = math.max(3, tonumber(Config.get("rep_hop_cooldown")) or 45)' in main_rep_step
+        and 'local hopCd = math.max(3, tonumber(Config.get("rep_hop_cooldown")) or 12)' in main_rep_step
         and "assassinState.stats.emptyHops = (tonumber(assassinState.stats.emptyHops) or 0) + 1" in main_rep_step
-        and 'TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "Any" })' in main_rep_step
+        and 'TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "High-Pop" })' in main_rep_step
         and "(now - heroOppState.strikeSentAt) >= 0.50" in hero_opp_step
         and 'RepService.recordTankPlayer(tPlr, "hero_opp_tank")' in hero_opp_step
         and 'tier = "ONE_SHOT"' in hero_opp_step
@@ -14266,13 +14267,13 @@ def test_v9_2_phase2_contracts() -> None:
 
     check(
         "v9.2.P2.AutoBestPresetsTelemetryDestroyAndLocalBudget",
-        "patch.rep_hop_cooldown = 4" in hh_branch
+        "patch.rep_hop_cooldown = 12" in hh_branch
         and "patch.rep_oneshot_mult = 5.0" in hh_branch
         and "patch.rep_ghost_escape = true" in hh_branch
         and "patch.rep_apex_bystander_veto = true" in hh_branch
         and "patch.rep_bystander_radius = 300" in hh_branch
         and "patch.rep_abort_hp_pct = 55" in hh_branch
-        and "patch.rep_hop_cooldown = 4" in pr_branch
+        and "patch.rep_hop_cooldown = 12" in pr_branch
         and "patch.rep_oneshot_mult = 4.0" in pr_branch
         and "patch.rep_ghost_escape = true" in pr_branch
         and "patch.rep_apex_bystander_veto = true" in pr_branch
@@ -14758,13 +14759,12 @@ def test_v9_2_phase4_contracts() -> None:
     check(
         "v9.2.P4.SweetSpotHighPopServerScoring",
         "function TrainService.computeHighPopServerScore(srv)" in train_src
-        and "if playing <= 0 or openSlots <= 0 then" in high_pop_fn
+        and "if playing < 6 or openSlots <= 0 then" in high_pop_fn
         and "return -10000" in high_pop_fn
-        and "if fillRatio >= 0.70 and fillRatio <= 0.88 and openSlots >= 2 then" in high_pop_fn
-        and "local cramPenalty = (openSlots == 1) and 420 or 180" in high_pop_fn
-        and "if ping > 300 then" in high_pop_fn
-        and "elseif ping > 220 then" in high_pop_fn
-        and "return fillScore - pingPenalty" in high_pop_fn
+        and "if openSlots >= 2 and fillRatio >= 0.70 and fillRatio <= 0.90 then" in high_pop_fn
+        and "elseif openSlots == 1 then" in high_pop_fn
+        and "local pingPenalty = math.min(180, math.max(0, ping - 120) * 0.6)" in high_pop_fn
+        and "return score - pingPenalty" in high_pop_fn
         and "local sa = TrainService.computeHighPopServerScore(a)" in hop_fn
         and "local sb = TrainService.computeHighPopServerScore(b)" in hop_fn
         and "if sa ~= sb then" in hop_fn
@@ -15132,7 +15132,7 @@ def test_v9_2_phase5_contracts() -> None:
         and 'or "v10.0.0"' in verify_src
         and 'or "v10.0.0"' in watcher_src
         and 'or "v10.0.0"' in init_src
-        and 'or "v10.0.0"' in tab_sys_src
+        and ('or "v10.0.0"' in tab_sys_src or 'FALLBACK_VERSION = "v10.0.0"' in tab_sys_src)
         and '"version": "v10.0.0"' in build_src,
         ", ".join(budget_detail),
     )
@@ -15157,7 +15157,7 @@ def test_v10_0_phase_1a_contracts() -> None:
         and "tr_pure_grind_boost = false," in cfg_src
         and "pack_require_top_wing = true," in cfg_src
         and "up_token_reserve = 0," in cfg_src
-        and "config_schema_version = 1000," in cfg_src
+        and re.search(r"config_schema_version\s*=\s*(?:1000|1001),", cfg_src) is not None
         and '"version": "v10.0.0"' in build_src,
         "4 defaults + up_token_reserve=0 + schema=920 + version=v10.0.0",
     )
@@ -16835,7 +16835,7 @@ def test_v10_0_phase_3b_contracts() -> None:
     mig_1000 = cfg_src.split("if loadedSchemaVer < 1000 then", 1)[1].split("return values", 1)[0] if "if loadedSchemaVer < 1000 then" in cfg_src else ""
     check(
         "v10.0.P3B.ConfigSetNoOpAndSchema1000",
-        "config_schema_version = 1000," in cfg_src
+        re.search(r"config_schema_version\s*=\s*(?:1000|1001),", cfg_src) is not None
         and "if DEFAULTS[key] == nil then" not in set_fn
         and 'type(val) ~= "table" and values[key] == val' in set_fn
         and "decoded.up_partial_pay_enabled == nil" in mig_1000
@@ -17078,7 +17078,8 @@ def test_v10_0_phase_4b_contracts() -> None:
         and "Top-Up (" in oracle_src
         and "partial_pay_multi" in oracle_src
         and "up_partial_pay_enabled" in oracle_src
-        and "tokens < 50000" in oracle_src
+        and "up_partial_min_tokens" in oracle_src
+        and "tokens < minTokens" in oracle_src
         and "Partial-Pay " in oracle_src
         and "{ allowPartial = true }" in oracle_src
         and "snap.multipliers" in oracle_src
@@ -17399,6 +17400,103 @@ def test_v10_0_phase_5b_sovereign_release() -> None:
     )
 
 
+def test_v10_0_phase_5c_final_lock() -> None:
+    verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
+    sos_src = (UTILS_DIR / "sovereign_os.lua").read_text(encoding="utf-8")
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+    farm_src = (SPTS_SRC / "ui" / "view_farm.lua").read_text(encoding="utf-8")
+    hop_src = (SPTS_SRC / "services" / "server_hop_service.lua").read_text(encoding="utf-8")
+    surv_src = (SPTS_SRC / "services" / "survival_service.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    auto_best_src = (SPTS_SRC / "services" / "auto_best.lua").read_text(encoding="utf-8")
+
+    check(
+        "v10.0.P5C.VerifyZeroTabRequires",
+        "ui/tab_" not in verify_src
+        and '"ui/telemetry_snapshot"' in verify_src
+        and '"ui/view_command"' in verify_src
+        and '"ui/view_farm"' in verify_src
+        and '"ui/view_economy"' in verify_src,
+        "verify_v135.lua still references removed ui/tab_* modules",
+    )
+
+    check(
+        "v10.0.P5C.SovereignOsPolishAndSync",
+        "function kernel:getChromeDiagnostics()" in sos_src
+        and "function kernel:setToggleKeybind(keyCode)" in sos_src
+        and "function kernel:setControlValue(id, val, silent)" in sos_src
+        and "drawer.Active = true" in sos_src
+        and "local lastVisCount = -1" in sos_src
+        and "function ctrl:setOptions(nextList, nextSelected)" in sos_src
+        and "kernel._toggleKey" in sos_src,
+        "sovereign_os.lua missing Wave 4 polish or control sync helpers",
+    )
+
+    check(
+        "v10.0.P5C.AlwaysFastMsJfAndSchema1001",
+        "config_schema_version = 1001" in cfg_src
+        and "loadedSchemaVer < 1001" in cfg_src
+        and "tr_ms_jf_smart_pacing = false" in cfg_src
+        and "tr_ms_jf_smart_pacing = false" in auto_best_src
+        and "2.06 + (math.random() * 0.10)" in train_src
+        and "1.52 + (math.random() * 0.08)" in train_src
+        and "0.15 + (math.random() * 0.15)" in train_src,
+        "Schema 1001 or always-fast MS/JF intervals missing",
+    )
+
+    check(
+        "v10.0.P5C.Hero22RepTiersUnlocked",
+        '{ tier = 4, title = "Punisher", req = 100 }' in state_src
+        and '{ tier = 5, title = "Lightbringer", req = 200 }' in state_src
+        and '{ tier = 10, title = "Liberator", req = 800 }' in state_src
+        and '{ tier = 22, title = "Savior of Worlds", req = 100000 }' in state_src
+        and "rep_hero_target_tier = 10" in cfg_src
+        and "max = 22" in farm_src
+        and "math.clamp(math.floor(tonumber(Config.get(\"rep_hero_target_tier\")) or 10), 1, 22)" in rep_src,
+        "22-tier Hero reputation table or target tier max=22 missing",
+    )
+
+    def py_high_pop_score(playing: int, max_p: int, ping: float) -> float:
+        open_slots = max_p - playing
+        if playing < 6 or open_slots <= 0:
+            return -10000.0
+        fill_ratio = playing / max_p
+        score = playing * 85.0
+        if open_slots >= 2 and 0.70 <= fill_ratio <= 0.90:
+            score += 220.0
+        elif open_slots == 1:
+            score -= 90.0
+        ping_penalty = min(180.0, max(0.0, ping - 120.0) * 0.6)
+        return score - ping_penalty
+
+    s18 = py_high_pop_score(18, 20, 310)
+    s19 = py_high_pop_score(19, 20, 310)
+    s8 = py_high_pop_score(8, 20, 45)
+    s4 = py_high_pop_score(4, 20, 45)
+
+    check(
+        "v10.0.P5C.HighPopServerHopOverhaul",
+        s18 > s8
+        and s19 > s8
+        and s18 > s4
+        and s19 > s4
+        and s4 == -10000.0
+        and 'excludeFullGames=true' in hop_src
+        and "local visitedTtl = preferHighPop and 300 or nil" in hop_src
+        and "local maxScanPages = preferHighPop and 6 or 4" in hop_src
+        and "if (not opts.isCrowdHop) and (not preferHighPop) then" in hop_src
+        and "if (not tsState.activeHopIsCrowd) and (not tsState.activeHopPreferHighPop) then" in hop_src
+        and "for _, minPlrs in ipairs({ 12, 8, 6 }) do" in hop_src
+        and 'fallbackMode = "High-Pop"' in rep_src
+        and 'out.preferHighPop = true' in surv_src
+        and 'preferHighPop = repActive' in init_src,
+        f"High-Pop server hop overhaul checks failed (scores: 18={s18}, 19={s19}, 8={s8}, 4={s4})",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v10.0.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -17557,6 +17655,7 @@ def main() -> int:
     test_v10_0_phase_4b_contracts()
     test_v10_0_phase_5a_views_part1()
     test_v10_0_phase_5b_sovereign_release()
+    test_v10_0_phase_5c_final_lock()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

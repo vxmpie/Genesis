@@ -50,7 +50,7 @@ local function buildOptimalBasePatch(isPrivate)
         tr_dumbbell_fallback_spot = "Best Safe BT Zone (BT+FS)",
         tr_concurrent_ms_jf = true,
         tr_concurrent_ms_jf_allow_stationary = true,
-        tr_ms_jf_smart_pacing = true,
+        tr_ms_jf_smart_pacing = false,
         tr_ms_jf_method = "Remote",
         tr_auto_push_next_zone = false,
         tr_auto_snipe_breakpoint = true,
@@ -181,7 +181,9 @@ local function syncHubControls(hub, ctx, patch)
     end
     pcall(function()
         for k, v in pairs(patch) do
-            if type(v) == "boolean" then
+            if type(hub.setControlValue) == "function" then
+                pcall(hub.setControlValue, hub, k, v, true)
+            elseif type(v) == "boolean" then
                 local tog = hub.Toggles and hub.Toggles[k]
                 if tog and type(tog.SetValue) == "function" then
                     pcall(tog.SetValue, tog, v)
@@ -192,6 +194,9 @@ local function syncHubControls(hub, ctx, patch)
                     pcall(opt.SetValue, opt, v)
                 end
             end
+        end
+        if type(hub.refreshVisibility) == "function" then
+            pcall(hub.refreshVisibility, hub)
         end
         if hub.Toggles then
             if patch.tr_enabled ~= nil and hub.Toggles.dash_tr_enabled and type(hub.Toggles.dash_tr_enabled.SetValue) == "function" then
@@ -251,7 +256,8 @@ function AutoBest.computeBestPatch(profileName)
         patch.rep_position_mode = "Stick Behind"
         patch.rep_train_when_empty = false
         patch.rep_hop_when_empty = true
-        patch.rep_hop_cooldown = 4
+        patch.rep_hop_cooldown = 12
+        patch.rep_hero_target_tier = 10
         patch.rep_oneshot_mult = 5.0
         patch.rep_ghost_escape = true
         patch.rep_apex_bystander_veto = true
@@ -283,7 +289,7 @@ function AutoBest.computeBestPatch(profileName)
         patch.rep_position_mode = "Stick Behind"
         patch.rep_train_when_empty = false
         patch.rep_hop_when_empty = true
-        patch.rep_hop_cooldown = 4
+        patch.rep_hop_cooldown = 12
         patch.rep_oneshot_mult = 4.0
         patch.rep_ghost_escape = true
         patch.rep_apex_bystander_veto = true

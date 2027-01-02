@@ -198,6 +198,7 @@ local function buildCompact(now)
     local hpPct = readHpPct()
     local deltaKey = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil
 
+    local rawRank = tostring(State.getStat("Rank") or "")
     local stats = {
         TP = tonumber(State.getStat("TP")) or 0,
         FS = tonumber(State.getStat("FS")) or 0,
@@ -205,7 +206,7 @@ local function buildCompact(now)
         PP = tonumber(State.getStat("PP")) or 0,
         Tokens = tonumber(State.getStat("Tokens")) or 0,
         Shards = tonumber(State.getStat("Shards")) or 0,
-        Rank = tostring(State.getStat("Rank") or State.getRankName() or "Unknown"),
+        Rank = (#rawRank > 0) and rawRank or tostring(State.getRankName() or "Unknown"),
         hpPct = hpPct,
     }
 
@@ -237,6 +238,9 @@ local function buildFull(now)
     local activeStat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
     local hpPct = readHpPct()
     local stats = State.getAllStats() or {}
+    if tostring(stats.Rank or "") == "" then
+        stats.Rank = tostring(State.getRankName() or "Unknown")
+    end
     stats.hpPct = hpPct
 
     local multipliers = {}
@@ -314,12 +318,7 @@ local function buildFull(now)
     end
 
     local guardian = {}
-    if type(State.getGuardianState) == "function" then
-        local okGs, gs = pcall(State.getGuardianState)
-        if okGs and type(gs) == "table" then
-            guardian = gs
-        end
-    elseif type(State.getGuardianInfo) == "function" then
+    if type(State.getGuardianInfo) == "function" then
         local okGi, gi = pcall(State.getGuardianInfo)
         if okGi and type(gi) == "table" then
             guardian = gi
@@ -431,6 +430,50 @@ function TelemetrySnapshot.invalidate()
     compactAt = -1
     fullCache = nil
     fullAt = -1
+end
+
+function TelemetrySnapshot.formatQuestEtaRichText(override)
+    local ov = type(override) == "table" and override or nil
+    if ov and ov.etaError ~= nil then
+        return "ETA Error: " .. tostring(ov.etaError)
+    end
+    local eta = ov and ov.eta or nil
+    if eta == nil then
+        local okEta, fetched = pcall(QuestService.getActiveTrainingEta, State.activeTrainStat)
+        if not okEta then
+            return "ETA Error: " .. tostring(fetched)
+        end
+        eta = fetched
+    end
+    if type(eta) ~= "table" then
+        return "No active quest ETA"
+    end
+    if eta.metadataLoading == true or tostring(eta.questType or "") == "Loading" then
+        return tostring(eta.questLabel or "Loading Quest Data")
+    end
+    local etaSec = tonumber(eta.etaSec)
+    local etaTxt = (isFinite(etaSec) and etaSec >= 0) and State.formatDuration(etaSec) or "?"
+    return string.format("%s | %.0f%% | ETA %s", tostring(eta.questLabel or "Quest"), tonumber(eta.progressPct) or 0, etaTxt)
+end
+
+function TelemetrySnapshot.formatQuestEtaLine()
+    return TelemetrySnapshot.formatQuestEtaRichText()
+end
+
+function TelemetrySnapshot.formatQuestPriorityRichText()
+    return TelemetrySnapshot.formatQuestEtaRichText()
+end
+
+function TelemetrySnapshot.resolveHeroState(snap)
+    local s = type(snap) == "table" and snap or TelemetrySnapshot.get({ compact = true })
+    local stats = type(s.stats) == "table" and s.stats or {}
+    local tpStr = State.formatNumber(tonumber(stats.TP) or 0)
+    local rawRank = tostring(stats.Rank or "")
+    local rankStr = (#rawRank > 0) and rawRank or tostring(State.getRankName() or "Unknown")
+    return {
+        title = tostring(s.doing or s.activeMode or "Idle"),
+        metrics = string.format("TP %s | %s | HP %d%%", tpStr, rankStr, tonumber(s.hpPct) or 100),
+    }
 end
 
 function TelemetrySnapshot.destroy()

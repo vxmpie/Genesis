@@ -30,6 +30,20 @@ local SurvivalService = {}
 local ctx = nil
 local tsState = nil
 
+local function buildHopOpts(baseOpts)
+    local out = {}
+    if type(baseOpts) == "table" then
+        for k, v in pairs(baseOpts) do
+            out[k] = v
+        end
+    end
+    if Config.get("rep_enabled") == true then
+        out.preferHighPop = true
+        out.fallbackMode = "High-Pop"
+    end
+    return out
+end
+
 local lastInvisAt = 0
 local lastInvisRefreshAt = 0
 local lastAuraAt = 0
@@ -345,10 +359,10 @@ local function checkProximityThreat()
                             State.recordProxDodge()
                             if prof.action == "Server Hop" then
                                 Watcher.recordAction("PROX", string.format("[%s] %s%s within %dm -> Instant %s", prof.tag, tierTag, plr.Name, dist, prof.action))
-                                local hopped = ctx.hop.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
+                                local hopped = ctx.hop.triggerServerHop("Witness Hop (" .. plr.Name .. ")", buildHopOpts({
                                     isCrowdHop = false,
                                     fallbackMode = "Any Low-Pop",
-                                })
+                                }))
                                 if hopped == true then
                                     proxDodgeUntil = 0
                                     proxWaitStartedAt = 0
@@ -847,7 +861,7 @@ local function checkAdminGuard()
             end
             local action = tostring(Config.get("surv_admin_action") or "Pause & Alert")
             if action == "Server Hop" then
-                ctx.hop.triggerServerHop("Admin/Mod detected: " .. plr.Name)
+                ctx.hop.triggerServerHop("Admin/Mod detected: " .. plr.Name, buildHopOpts({ isCrowdHop = false }))
             else
                 Config.set("pause_all", true)
                 State.setPaused(true)
@@ -891,7 +905,7 @@ local function stepCrowdAutoHop()
     local graceSec = tonumber(Config.get("surv_crowd_hop_grace")) or 20
     if (now - tsState.crowdOverSince) >= graceSec and now >= tsState.hopScanCooldownUntil and (now - tsState.lastHopAt) >= 15 then
         tsState.crowdOverSince = 0
-        return ctx.hop.triggerServerHop("Crowd Auto-Hop (" .. count .. "/" .. maxPlayersCap .. " plrs)", { isCrowdHop = true })
+        return ctx.hop.triggerServerHop("Crowd Auto-Hop (" .. count .. "/" .. maxPlayersCap .. " plrs)", buildHopOpts({ isCrowdHop = true }))
     end
     return false
 end
@@ -1013,7 +1027,7 @@ local function checkKillLogThreat()
             tsState.lastThreatHopAt = now
             Watcher.recordAction("THREAT", "KillLog threat hop: " .. detail)
             ctx.notify("Threat Alert", "Server hopping (" .. detail .. ")", 4)
-            ctx.hop.triggerServerHop("KillLog Threat")
+            ctx.hop.triggerServerHop("KillLog Threat", buildHopOpts({ isCrowdHop = false }))
             return true
         end
     elseif action == "Evade" then
@@ -1152,7 +1166,7 @@ function SurvivalService.stepSurvival()
             if Config.get("surv_hop_on_grief") == true and not currentDeathTrainActive then
                 local recent = State.getRecentGriefDeaths(Config.get("surv_grief_window"))
                 if recent >= (tonumber(Config.get("surv_grief_deaths")) or 3) then
-                    ctx.hop.triggerServerHop("Anti-Grief")
+                    ctx.hop.triggerServerHop("Anti-Grief", buildHopOpts({ isCrowdHop = false }))
                     return true
                 end
             end
@@ -1201,10 +1215,10 @@ function SurvivalService.stepSurvival()
                 local isFarmRespawn = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
                 local respawnProxAction = tostring(Config.get(isFarmRespawn and "surv_prox_farm_action" or "surv_prox_train_action") or "Server Hop")
                 if respawnProxAction == "Server Hop" then
-                    local hopped = ctx.hop.triggerServerHop("Respawn Spot Occupied", {
+                    local hopped = ctx.hop.triggerServerHop("Respawn Spot Occupied", buildHopOpts({
                         isCrowdHop = false,
                         fallbackMode = "Any Low-Pop",
-                    })
+                    }))
                     if hopped ~= true then
                         if not Movement.isAtSkyPerch(80) then
                             Movement.tpToSkyPerch({ emergency = true })
@@ -1276,10 +1290,10 @@ function SurvivalService.stepSurvival()
         if not Movement.isAtSkyPerch(80) then
             Movement.tpToSkyPerch({ emergency = true })
         end
-        local hopped = ctx.hop.triggerServerHop(hopReason, {
+        local hopped = ctx.hop.triggerServerHop(hopReason, buildHopOpts({
             isCrowdHop = false,
             fallbackMode = "Any Low-Pop",
-        })
+        }))
         if hopped ~= true then
             if State.isDeltaKeyLocked() then
                 proxDodgeUntil = os.clock() + 15.0
@@ -1332,10 +1346,10 @@ function SurvivalService.stepSurvival()
                     proxWaitStartedAt = 0
                     tsState.proxLastThreatPlr = nil
                     Watcher.recordAction("PROX", string.format("[CampHop] %s camped spot for %ds -> hopping Any Low-Pop", camperName, math.floor(waitedSec)))
-                    ctx.hop.triggerServerHop("Spot Camped (" .. camperName .. ")", {
+                    ctx.hop.triggerServerHop("Spot Camped (" .. camperName .. ")", buildHopOpts({
                         isCrowdHop = false,
                         fallbackMode = "Any Low-Pop",
-                    })
+                    }))
                     return true
                 end
                 if proxWaitStartedAt <= 0 then
@@ -1629,7 +1643,7 @@ function SurvivalService.bind(newCtx)
             return true
         else
             Watcher.recordAction("NEMESIS", string.format("APEX Nemesis %s (%s, %dm lost) -> 0ms Server Hop", tostring(badRow.name), tostring(riskTag), math.floor(tonumber(badRow.aliveLostMin) or 0)))
-            local hopped = ctx.hop.triggerServerHop("Nemesis APEX (" .. tostring(badRow.name) .. ")", { isCrowdHop = false, fallbackMode = "Any Low-Pop" })
+            local hopped = ctx.hop.triggerServerHop("Nemesis APEX (" .. tostring(badRow.name) .. ")", buildHopOpts({ isCrowdHop = false, fallbackMode = "Any Low-Pop" }))
             if hopped ~= true then
                 if not Movement.isAtSkyPerch(80) then
                     Movement.tpToSkyPerch({ emergency = true })

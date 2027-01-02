@@ -115,9 +115,11 @@ Watcher.setRecoveryHandlers({
         end
     end,
     onServerHop = function(reason)
+        local repActive = Config.get("rep_enabled") == true
         TrainService.triggerServerHop(reason, {
             isCrowdHop = false,
-            fallbackMode = "Any Low-Pop",
+            preferHighPop = repActive,
+            fallbackMode = repActive and "High-Pop" or "Any Low-Pop",
         })
     end,
 })
@@ -161,6 +163,12 @@ task.spawn(function()
 end)
 
 local function syncPatchToUi(patch)
+    if type(patch) ~= "table" then
+        return
+    end
+    if type(UI.syncConfigToUi) == "function" then
+        pcall(UI.syncConfigToUi, patch)
+    end
     local hub = UI.hub
     local ctx = UI.ctx
     if type(hub) ~= "table" then
@@ -172,7 +180,9 @@ local function syncPatchToUi(patch)
     end
     pcall(function()
         for k, v in pairs(patch) do
-            if type(v) == "boolean" then
+            if type(hub.setControlValue) == "function" then
+                pcall(hub.setControlValue, hub, k, v, true)
+            elseif type(v) == "boolean" then
                 local tog = hub.Toggles and hub.Toggles[k]
                 if tog and type(tog.SetValue) == "function" then
                     pcall(tog.SetValue, tog, v)

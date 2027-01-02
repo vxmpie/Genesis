@@ -863,4 +863,17 @@ function ViewDefense.refresh(snap, ctx)
     end
 end
 
+function ViewDefense.destroy(ctx)
+    local v = type(ctx) == "table" and ctx.viewDefense or nil
+    if not v then
+        return
+    end
+    if type(v.radarConns) == "table" then
+        for _, c in ipairs(v.radarConns) do
+            pcall(function() c:Disconnect() end)
+        end
+        v.radarConns = nil
+    end
+end
+
 return ViewDefense

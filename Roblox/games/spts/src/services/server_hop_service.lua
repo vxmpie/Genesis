@@ -114,14 +114,16 @@ end
 
 local function fetchPublicServersPage(cursor, sortOrder)
     local orderStr = (sortOrder == "Desc") and "Desc" or "Asc"
+    local excludeFullParam = (orderStr == "Desc") and "&excludeFullGames=true" or ""
     local url = string.format(
-        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&limit=100%s",
+        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&limit=100%s%s",
         game.PlaceId,
         orderStr,
+        excludeFullParam,
         cursor and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
     )
     local req = (syn and syn.request) or (http and http.request) or http_request or request
-    for attempt = 1, 2 do
+    for attempt = 1, 3 do
         local rawBody = nil
         local statusCode = 200
         if type(req) == "function" then
@@ -154,8 +156,8 @@ local function fetchPublicServersPage(cursor, sortOrder)
                 return decoded
             end
         end
-        if attempt == 1 and (statusCode == 429 or statusCode == 0 or statusCode >= 500) then
-            task.wait(1.5)
+        if attempt < 3 and (statusCode == 429 or statusCode == 0 or statusCode >= 500) then
+            task.wait((attempt * 1.2) + (math.random() * 0.6))
         else
             break
         end
@@ -225,7 +227,7 @@ local function ensureHopInitFailedListener()
             tsState.activeHopCandidates = nil
             tsState.activeHopIndex = 0
             tsState.activeHopCreatedAt = 0
-            if not tsState.activeHopIsCrowd then
+            if (not tsState.activeHopIsCrowd) and (not tsState.activeHopPreferHighPop) then
                 tsState.activeHopFallbackAttempted = true
                 tsState.activeHopFallbackJobId = tostring(game.JobId or "")
                 tsState.activeHopFallbackUntil = os.clock() + 6.0
@@ -238,6 +240,7 @@ local function ensureHopInitFailedListener()
                 end)
                 return
             end
+            tsState.activeHopPreferHighPop = false
             hopShieldUntil = 0
             State.isHopShieldActive = false
             if errMsg and #errMsg > 0 then
@@ -549,28 +552,18 @@ function ServerHopService.computeHighPopServerScore(srv)
     local maxP = math.max(1, tonumber(srv and srv.maxPlayers) or 20)
     local ping = tonumber(srv and srv.ping) or 600
     local openSlots = maxP - playing
-    if playing <= 0 or openSlots <= 0 then
+    if playing < 6 or openSlots <= 0 then
         return -10000
     end
     local fillRatio = playing / maxP
-    local fillScore
-    if fillRatio >= 0.70 and fillRatio <= 0.88 and openSlots >= 2 then
-        fillScore = 1000 + (playing * 10)
-    elseif fillRatio > 0.88 then
-        local cramPenalty = (openSlots == 1) and 420 or 180
-        fillScore = 900 - cramPenalty + (playing * 2)
-    else
-        fillScore = 400 + (fillRatio * 700)
+    local score = playing * 85
+    if openSlots >= 2 and fillRatio >= 0.70 and fillRatio <= 0.90 then
+        score = score + 220
+    elseif openSlots == 1 then
+        score = score - 90
     end
-    local pingPenalty
-    if ping > 300 then
-        pingPenalty = 450 + math.min(300, (ping - 300) * 0.5)
-    elseif ping > 220 then
-        pingPenalty = 160 + ((ping - 220) * 1.5)
-    else
-        pingPenalty = math.max(0, ping) * 0.25
-    end
-    return fillScore - pingPenalty
+    local pingPenalty = math.min(180, math.max(0, ping - 120) * 0.6)
+    return score - pingPenalty
 end
 
 function ServerHopService.getServerYieldMemorySummary()
@@ -842,17 +835,20 @@ function ServerHopService.triggerServerHop(reason, opts)
     task.spawn(function()
         local initiatedTeleport = false
         pcall(function()
-            local preferHighPop = (opts.preferHighPop == true)
+            local preferHighPop = (opts.preferHighPop == true) or (Config.get("rep_enabled") == true and opts.preferHighPop ~= false)
             local preferLowPop = (not preferHighPop) and (Config.get("surv_low_pop_hop") == true)
             local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
-            local fallbackMode = opts.fallbackMode or Config.get("surv_crowd_hop_fallback") or "Smart (Lower Only)"
+            local fallbackMode = preferHighPop and "High-Pop" or (opts.fallbackMode or Config.get("surv_crowd_hop_fallback") or "Smart (Lower Only)")
             local currentPlayerCount = #Players:GetPlayers()
+            local visitedTtl = preferHighPop and 300 or nil
+            local maxScanPages = preferHighPop and 6 or 4
 
             local badMap = getBadServerExpiryMap()
             local excludedBad = {}
             local candidates = {}
+            local highPopStrongCount = 0
             local cursor = nil
-            for _ = 1, 4 do
+            for _ = 1, maxScanPages do
                 local decoded = fetchPublicServersPage(cursor, preferHighPop and "Desc" or "Asc")
                 if not decoded or type(decoded.data) ~= "table" then
                     break
@@ -862,7 +858,7 @@ function ServerHopService.triggerServerHop(reason, opts)
                     local sid = srv.id
                     local playing = tonumber(srv.playing) or 0
                     local maxP = tonumber(srv.maxPlayers) or 20
-                    if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid) and playing > 0 and playing < maxP then
+                    if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid, visitedTtl) and playing > 0 and playing < maxP then
                         local item = {
                             id = sid,
                             playing = playing,
@@ -874,6 +870,9 @@ function ServerHopService.triggerServerHop(reason, opts)
                             table.insert(excludedBad, item)
                         else
                             table.insert(candidates, item)
+                            if playing >= 12 then
+                                highPopStrongCount = highPopStrongCount + 1
+                            end
                             if playing <= maxPlayersCap then
                                 foundUnderCap = true
                             end
@@ -881,7 +880,7 @@ function ServerHopService.triggerServerHop(reason, opts)
                     end
                 end
                 cursor = decoded.nextPageCursor
-                if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) or (preferHighPop and #candidates >= 12) then
+                if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) or (preferHighPop and highPopStrongCount >= 8) then
                     break
                 end
             end
@@ -917,13 +916,21 @@ function ServerHopService.triggerServerHop(reason, opts)
 
             local selectedList = {}
             if preferHighPop then
-                for _, srv in ipairs(candidates) do
-                    if srv.playing >= 4 then
-                        table.insert(selectedList, srv)
+                for _, minPlrs in ipairs({ 12, 8, 6 }) do
+                    for _, srv in ipairs(candidates) do
+                        if srv.playing >= minPlrs then
+                            table.insert(selectedList, srv)
+                        end
+                    end
+                    if #selectedList > 0 then
+                        break
                     end
                 end
                 if #selectedList == 0 then
-                    selectedList = candidates
+                    tsState.hopScanCooldownUntil = os.clock() + 30
+                    Watcher.recordAction("HOP", "Stay: no high-pop server (>=6 plrs) available")
+                    ctx.notify("Server Hop", "No high-pop server (>=6 plrs); staying (30s retry)", 3, "shield")
+                    return
                 end
             elseif preferLowPop then
                 for _, srv in ipairs(candidates) do
@@ -971,6 +978,7 @@ function ServerHopService.triggerServerHop(reason, opts)
                 tsState.activeHopIndex = 1
                 tsState.activeHopCreatedAt = os.clock()
                 tsState.activeHopIsCrowd = opts.isCrowdHop == true
+                tsState.activeHopPreferHighPop = preferHighPop
                 tsState.activeHopFallbackAttempted = false
                 tsState.activeHopFallbackJobId = ""
                 tsState.activeHopFallbackUntil = 0
@@ -988,7 +996,7 @@ function ServerHopService.triggerServerHop(reason, opts)
                 return
             end
 
-            if not opts.isCrowdHop then
+            if (not opts.isCrowdHop) and (not preferHighPop) then
                 appendHopHistory({
                     source = "SPTS_HOP",
                     reason = label .. " (Empty API Fallback)",

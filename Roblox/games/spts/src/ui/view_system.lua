@@ -40,7 +40,7 @@ local ViewSystem = {}
 
 -- --- Helpers ---
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v10.0.0"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or FALLBACK_VERSION
 end
 
 local function notifyUser(ctx, title, text, dur, accent)
@@ -541,7 +541,7 @@ local function mountHealthPanel(v, p, ctx, tools)
         configKey = "",
         onChange = function(val) tools.setHidePlayers(val) end,
     })
-    perfCard:addSlider("u_fps_cap_slider", {
+    local fpsSlider = perfCard:addSlider("u_fps_cap_slider", {
         label = "FPS Cap",
         min = 0,
         max = 240,
@@ -553,10 +553,10 @@ local function mountHealthPanel(v, p, ctx, tools)
         end,
     })
     perfCard:addPresetGrid({
-        { id = "fps_15", label = "15 FPS", accent = "muted", onClick = function() tools.setFpsCap("15") end },
-        { id = "fps_30", label = "30 FPS", accent = "info", onClick = function() tools.setFpsCap("30") end },
-        { id = "fps_60", label = "60 FPS", accent = "active", onClick = function() tools.setFpsCap("60") end },
-        { id = "fps_unlim", label = "Unlimited", accent = "gold", onClick = function() tools.setFpsCap("Unlimited") end },
+        { id = "fps_15", label = "15 FPS", accent = "muted", onClick = function() tools.setFpsCap("15") fpsSlider:setValue(15, true) end },
+        { id = "fps_30", label = "30 FPS", accent = "info", onClick = function() tools.setFpsCap("30") fpsSlider:setValue(30, true) end },
+        { id = "fps_60", label = "60 FPS", accent = "active", onClick = function() tools.setFpsCap("60") fpsSlider:setValue(60, true) end },
+        { id = "fps_unlim", label = "Unlimited", accent = "gold", onClick = function() tools.setFpsCap("Unlimited") fpsSlider:setValue(0, true) end },
     }, { columns = 4, rowHeight = 36 })
     perfCard:addPairedButtons({
         label = "Force GC / Purge RAM",

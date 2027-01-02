@@ -19,15 +19,24 @@ local function isFinite(n)
 end
 
 local function syncToggle(hub, key, val)
-    Config.set(key, val == true)
+    local boolVal = val == true
+    Config.set(key, boolVal)
+    if hub and type(hub.setControlValue) == "function" then
+        pcall(hub.setControlValue, hub, key, boolVal, true)
+        return
+    end
     local tog = hub and hub.Toggles and hub.Toggles[key]
     if tog and type(tog.SetValue) == "function" then
-        pcall(tog.SetValue, tog, val == true)
+        pcall(tog.SetValue, tog, boolVal)
     end
 end
 
 local function syncOption(hub, key, val)
     Config.set(key, val)
+    if hub and type(hub.setControlValue) == "function" then
+        pcall(hub.setControlValue, hub, key, val, true)
+        return
+    end
     local opt = hub and hub.Options and hub.Options[key]
     if opt and type(opt.SetValue) == "function" then
         pcall(opt.SetValue, opt, tostring(val))
@@ -220,7 +229,8 @@ local function addPartialPayCandidate(list, snap)
     end
     local snapStats = type(snap) == "table" and type(snap.stats) == "table" and snap.stats or nil
     local tokens = tonumber(snapStats and snapStats.Tokens) or tonumber(State.getStat("Tokens")) or 0
-    if tokens < 50000 then
+    local minTokens = tonumber(Config.get("up_partial_min_tokens")) or 50000
+    if tokens < minTokens then
         return
     end
     local stat = tostring((type(snap) == "table" and snap.activeStat) or State.activeTrainStat or Config.get("tr_stat") or "FS")

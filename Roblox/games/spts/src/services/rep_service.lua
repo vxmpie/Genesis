@@ -283,7 +283,7 @@ local function formatTargetHp(hum)
 end
 
 local function isHeroOppTierEligible()
-    local targetTier = tonumber(Config.get("rep_hero_target_tier")) or 5
+    local targetTier = math.clamp(math.floor(tonumber(Config.get("rep_hero_target_tier")) or 10), 1, 22)
     local bonus = State.getReputationBonusInfo()
     local tier = tonumber(bonus and bonus.tier) or 0
     if tier > 0 then
@@ -328,7 +328,7 @@ end
 
 function RepService.getHeroOppStatus()
     local enabled = Config.get("rep_hero_opportunist") == true
-    local targetTier = tonumber(Config.get("rep_hero_target_tier")) or 5
+    local targetTier = math.clamp(math.floor(tonumber(Config.get("rep_hero_target_tier")) or 10), 1, 22)
     local bonus = State.getReputationBonusInfo() or {}
     local curTier = tonumber(bonus.tier) or 0
     local bonusPct = tonumber(bonus.bonusPct) or 0
@@ -1405,11 +1405,11 @@ function RepService.step()
                     assassinState.performGhostEscape(nil, "server_empty")
                 end
             end
-            local hopCd = math.max(3, tonumber(Config.get("rep_hop_cooldown")) or 45)
+            local hopCd = math.max(3, tonumber(Config.get("rep_hop_cooldown")) or 12)
             if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= hopCd then
                 emptySinceAt = now
                 assassinState.stats.emptyHops = (tonumber(assassinState.stats.emptyHops) or 0) + 1
-                TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "Any" })
+                TrainService.triggerServerHop("Rep Hunter: no targets", { preferHighPop = true, fallbackMode = "High-Pop" })
                 return true
             end
             if Config.get("rep_train_when_empty") == true then

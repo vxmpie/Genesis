@@ -682,7 +682,7 @@ local function mountPvpPanel(v, p, ctx)
     repCard:addSlider("rep_hero_target_tier", {
         label = "Hero Opp Target Tier",
         min = 1,
-        max = 7,
+        max = 22,
         step = 1,
         visibleWhen = function() return Config.get("rep_hero_opportunist") == true end,
     })

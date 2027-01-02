@@ -291,7 +291,7 @@ function State.markServerVisited(jobId)
     saveVisitedServers()
 end
 
-function State.isServerVisited(jobId)
+function State.isServerVisited(jobId, ttlOverride)
     if type(jobId) ~= "string" or #jobId == 0 then
         return false
     end
@@ -306,8 +306,13 @@ function State.isServerVisited(jobId)
     if not numTs then
         return false
     end
-    if (os.time() - numTs) >= VISITED_CACHE_TTL then
+    local age = os.time() - numTs
+    if age >= VISITED_CACHE_TTL then
         State.visitedJobIds[jobId] = nil
+        return false
+    end
+    local effectiveTtl = tonumber(ttlOverride) or VISITED_CACHE_TTL
+    if age >= effectiveTtl then
         return false
     end
     return true
@@ -1720,50 +1725,99 @@ function State.getRankTokenPerMin()
     return 0
 end
 
-local function inferRepTierFromStatus()
-    local statusLow = string.lower(tostring(State.getStat("Status") or ""))
-    if statusLow == "" then
-        return 0
+local HERO_REP_TIERS = {
+    { tier = 1, title = "Protector", req = 1 },
+    { tier = 2, title = "Guardian", req = 10 },
+    { tier = 3, title = "Superhero", req = 40 },
+    { tier = 4, title = "Punisher", req = 100 },
+    { tier = 5, title = "Lightbringer", req = 200 },
+    { tier = 6, title = "Saint", req = 300 },
+    { tier = 7, title = "Paragon", req = 400 },
+    { tier = 8, title = "Lionheart", req = 500 },
+    { tier = 9, title = "Chosen One", req = 600 },
+    { tier = 10, title = "Liberator", req = 800 },
+    { tier = 11, title = "One With Glory", req = 1000 },
+    { tier = 12, title = "Wonderbringer", req = 1500 },
+    { tier = 13, title = "Benefactor", req = 2000 },
+    { tier = 14, title = "Executioner", req = 2500 },
+    { tier = 15, title = "Morningstar", req = 3500 },
+    { tier = 16, title = "Flames of Fire", req = 5000 },
+    { tier = 17, title = "Blinding Lights", req = 7500 },
+    { tier = 18, title = "Peace Dominion", req = 10000 },
+    { tier = 19, title = "Constellations", req = 20000 },
+    { tier = 20, title = "Supreme Unknown", req = 30000 },
+    { tier = 21, title = "Eternal Life", req = 50000 },
+    { tier = 22, title = "Savior of Worlds", req = 100000 },
+}
+State.HERO_REP_TIERS = HERO_REP_TIERS
+
+local function inferRepTierFromStatus(statusOverride)
+    local statusLow = string.lower(tostring(statusOverride ~= nil and statusOverride or State.getStat("Status") or ""))
+    if statusLow ~= "" then
+        for i = #HERO_REP_TIERS, 1, -1 do
+            local entry = HERO_REP_TIERS[i]
+            if string.find(statusLow, string.lower(entry.title), 1, true) then
+                return entry.tier
+            end
+        end
+        if string.find(statusLow, "legend", 1, true) then
+            return 5
+        elseif string.find(statusLow, "hero", 1, true) then
+            return 3
+        elseif string.find(statusLow, "devilish", 1, true) then
+            return -5
+        elseif string.find(statusLow, "supervillain", 1, true) then
+            return -4
+        elseif string.find(statusLow, "villain", 1, true) then
+            return -3
+        elseif string.find(statusLow, "criminal", 1, true) then
+            return -2
+        elseif string.find(statusLow, "lawbreaker", 1, true) then
+            return -1
+        end
     end
-    if string.find(statusLow, "legend", 1, true) then
-        return 5
-    elseif string.find(statusLow, "superhero", 1, true) then
-        return 4
-    elseif string.find(statusLow, "hero", 1, true) then
-        return 3
-    elseif string.find(statusLow, "guardian", 1, true) then
-        return 2
-    elseif string.find(statusLow, "protector", 1, true) then
-        return 1
-    elseif string.find(statusLow, "devilish", 1, true) then
-        return -5
-    elseif string.find(statusLow, "supervillain", 1, true) then
-        return -4
-    elseif string.find(statusLow, "villain", 1, true) then
-        return -3
-    elseif string.find(statusLow, "criminal", 1, true) then
-        return -2
-    elseif string.find(statusLow, "lawbreaker", 1, true) then
-        return -1
+    local repNum = tonumber(State.getStat("Reputation")) or tonumber(State.getStat("Rep")) or 0
+    if repNum > 0 then
+        for i = #HERO_REP_TIERS, 1, -1 do
+            if repNum >= HERO_REP_TIERS[i].req then
+                return HERO_REP_TIERS[i].tier
+            end
+        end
     end
     return 0
+end
+State.inferRepTierFromStatus = inferRepTierFromStatus
+
+local function buildHeroNextTierFields(tier)
+    local curRep = math.max(0, tonumber(State.getStat("Reputation")) or tonumber(State.getStat("Rep")) or 0)
+    local curEntry = (tier >= 1 and tier <= #HERO_REP_TIERS) and HERO_REP_TIERS[tier] or nil
+    local nextEntry = (tier >= 0 and tier < #HERO_REP_TIERS) and HERO_REP_TIERS[tier + 1] or nil
+    local nextRepReq = nextEntry and nextEntry.req or nil
+    local repNeeded = nextRepReq and math.max(0, nextRepReq - curRep) or 0
+    return curEntry and curEntry.title or nil, nextEntry and nextEntry.title or nil, nextRepReq, repNeeded
 end
 
 function State.getReputationBonusInfo()
     local rt = v138State.rankTokens
     if rt.loaded == true and (tonumber(rt.repTier) or 0) ~= 0 then
         local tier = tonumber(rt.repTier) or 0
-        local perTier = tonumber(rt.repBonusPerTier) or 0
+        local perTier = tonumber(rt.repBonusPerTier) or (tier > 0 and 0.05 or 0.10)
         local side = tier > 0 and "Good" or "Bad"
         local bonusPct = math.floor(math.abs(tier) * perTier * 100 + 0.5)
         local text = tier > 0
             and string.format("+%d%% Tokens/min (Tier %d)", bonusPct, tier)
             or string.format("+%d%% PvP DMG/MaxHP/DEF (Tier %d)", bonusPct, math.abs(tier))
+        local title, nextTitle, nextRepReq, repNeeded = buildHeroNextTierFields(tier)
         return {
             text = text,
             source = "server",
             side = side,
             tier = tier,
+            maxTier = #HERO_REP_TIERS,
+            title = title,
+            nextTitle = nextTitle,
+            nextRepReq = nextRepReq,
+            repNeeded = repNeeded,
             bonusPct = bonusPct,
         }
     end
@@ -1784,11 +1838,17 @@ function State.getReputationBonusInfo()
         local text = guiText or (inferredTier > 0
             and string.format("+%d%% Tokens/min (Tier %d)", bonusPct, inferredTier)
             or string.format("+%d%% PvP DMG/MaxHP/DEF (Tier %d)", bonusPct, math.abs(inferredTier)))
+        local title, nextTitle, nextRepReq, repNeeded = buildHeroNextTierFields(inferredTier)
         return {
             text = text,
             source = "status_inferred",
             side = side,
             tier = inferredTier,
+            maxTier = #HERO_REP_TIERS,
+            title = title,
+            nextTitle = nextTitle,
+            nextRepReq = nextRepReq,
+            repNeeded = repNeeded,
             bonusPct = bonusPct,
         }
     end
