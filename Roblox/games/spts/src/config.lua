@@ -5,7 +5,9 @@ local HttpService = game:GetService("HttpService")
 local HUB_DIR = "GenesisHub"
 local SETTINGS_DIR = "GenesisHub/settings"
 local SETTINGS_PATH = "GenesisHub/settings/spts.json"
+local SETTINGS_BAK_PATH = "GenesisHub/settings/spts.json.bak"
 local SAVE_DEBOUNCE = 2.0
+local SAVE_RETRY_BACKOFF = 10.0
 
 local DEFAULTS = {
     -- --- Training ---
@@ -62,10 +64,10 @@ local DEFAULTS = {
     surv_travel_mode = "Instant (Fast)",
     surv_ghost_temp_unequip_weight = true,
     surv_ghost_fly_glide = true,
-    surv_ghost_comet_sleigh = false,
     surv_private_auto_rejoin = true,
     surv_private_suppress_hops = true,
     surv_private_auto_fortress = false,
+    surv_private_pvp_off = true,
     surv_delta_key_lock_enabled = true,
     surv_delta_key_lock_min = 30,
     surv_return_spot = true,
@@ -90,6 +92,7 @@ local DEFAULTS = {
     surv_prox_hop_grace_sec = 30,
     surv_threat_tiered_prox = true,
     surv_alive_insurance = true,
+    surv_alive_defcon_min = 1440,
     surv_nemesis_guard = true,
     surv_nemesis_auto_bounty = false,
     surv_ui_dodge = true,
@@ -117,7 +120,9 @@ local DEFAULTS = {
     surv_f2p_guard = true,
     surv_auto_guard_squad = false,
     surv_auto_guard_public_m2 = false,
+    surv_auto_dismiss_stranger_guardian = true,
     surv_auto_power_sense = true,
+    lb_deep_page_enabled = true,
     squad_prevent_ally_dmg = true,
     squad_hide_online = false,
     squad_hide_power = false,
@@ -193,6 +198,8 @@ local DEFAULTS = {
     rep_idle_dumbbell = true,
     rep_early_hop_sec = 4,
     rep_safezone_ambush_sec = 10,
+    rep_first_kill_min_sec = 8,
+    rep_conceal_rank_tag = true,
     rep_auto_pivot_on_target = true,
     rep_oneshot_only = false,
     rep_yield_to_periodic_quests = true,
@@ -278,15 +285,15 @@ local DEFAULTS = {
     pack_require_top_wing = true,
     _v4_multi_migrated = true,
     _v125_world_edge_migrated = true,
-    _prox_profiles_migrated = false,
-    _v7_blitz_prune_migrated = false,
+    _prox_profiles_migrated = true,
+    _v7_blitz_prune_migrated = true,
     _v796_no_safezone_trap_migrated = true,
     _v797_hp_retreat_migrated = true,
     _v800_stealth_defaults_migrated = true,
     _v811_instant_tp_restored = true,
     _v861_clean_travel_migrated = true,
     _v862_restore_xp_popups_migrated = true,
-    config_schema_version = 1003,
+    config_schema_version = 1100,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -315,6 +322,7 @@ local Config = {}
 local values = {}
 local dirty = false
 local lastChangeAt = 0
+local saveRetryAt = 0
 
 -- --- Helpers ---
 local function deepCopy(val)
@@ -326,6 +334,60 @@ local function deepCopy(val)
         out[k] = deepCopy(v)
     end
     return out
+end
+
+local function deepMergeDefaults(loaded, defTbl)
+    if type(loaded) ~= "table" or type(defTbl) ~= "table" then
+        return deepCopy(loaded)
+    end
+    local out = deepCopy(loaded)
+    if next(out) == nil then
+        return out
+    end
+    for dk, dv in pairs(defTbl) do
+        if out[dk] == nil then
+            out[dk] = deepCopy(dv)
+        elseif type(out[dk]) == "table" and type(dv) == "table" then
+            out[dk] = deepMergeDefaults(out[dk], dv)
+        end
+    end
+    return out
+end
+
+local function normalizeMultiMap(val, defTbl)
+    if type(val) ~= "table" then
+        return deepCopy(defTbl)
+    end
+    if next(val) == nil then
+        return {}
+    end
+    local map = {}
+    for k, v in pairs(val) do
+        if type(k) == "string" and #k > 0 then
+            map[k] = v == true
+        elseif type(k) == "number" and type(v) == "string" and #v > 0 then
+            map[v] = true
+        end
+    end
+    return map
+end
+
+local function readDecodedJson(path)
+    local okExists, exists = pcall(isfile, path)
+    if not okExists or not exists then
+        return nil
+    end
+    local okRead, raw = pcall(readfile, path)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then
+        return nil
+    end
+    local okDec, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not okDec or type(decoded) ~= "table" then
+        return nil
+    end
+    return decoded
 end
 
 local function ensureDirs()
@@ -345,40 +407,31 @@ function Config.load()
     if type(isfile) ~= "function" or type(readfile) ~= "function" then
         return values
     end
-    local okExists, exists = pcall(isfile, SETTINGS_PATH)
-    if not okExists or not exists then
-        return values
+    local decoded = readDecodedJson(SETTINGS_PATH)
+    if type(decoded) ~= "table" then
+        decoded = readDecodedJson(SETTINGS_BAK_PATH)
     end
-    local okRead, raw = pcall(readfile, SETTINGS_PATH)
-    if not okRead or type(raw) ~= "string" or #raw == 0 then
-        return values
-    end
-    local okDec, decoded = pcall(function()
-        return HttpService:JSONDecode(raw)
-    end)
-    if not okDec or type(decoded) ~= "table" then
+    if type(decoded) ~= "table" then
         return values
     end
     for k, defVal in pairs(DEFAULTS) do
         local loadedVal = decoded[k]
         if loadedVal ~= nil and type(loadedVal) == type(defVal) then
-            values[k] = deepCopy(loadedVal)
-        end
-    end
-    local function normalizeMultiMap(val, defTbl)
-        if type(val) ~= "table" or next(val) == nil then
-            return deepCopy(defTbl)
-        end
-        if #val > 0 then
-            local map = {}
-            for _, item in ipairs(val) do
-                if type(item) == "string" and #item > 0 then
-                    map[item] = true
+            if type(defVal) == "table" then
+                if k == "up_multi_stats" or k == "cb_manual_skills" then
+                    local norm = normalizeMultiMap(loadedVal, defVal)
+                    if next(norm) ~= nil and #loadedVal == 0 then
+                        values[k] = deepMergeDefaults(norm, defVal)
+                    else
+                        values[k] = norm
+                    end
+                else
+                    values[k] = deepMergeDefaults(loadedVal, defVal)
                 end
+            else
+                values[k] = deepCopy(loadedVal)
             end
-            return next(map) ~= nil and map or deepCopy(defTbl)
         end
-        return val
     end
     dirty = false
     values.up_multi_stats = normalizeMultiMap(values.up_multi_stats, DEFAULTS.up_multi_stats)
@@ -477,7 +530,6 @@ function Config.load()
         if values.surv_travel_mode == "Hybrid (Fast Short / Ghost Long)" then
             values.surv_travel_mode = "Instant (Fast)"
         end
-        values.surv_ghost_comet_sleigh = false
         values.tr_fallback_stat = "BT"
         values.q_periodic_eta_filter = false
         values._v861_clean_travel_migrated = true
@@ -609,6 +661,29 @@ function Config.load()
         dirty = true
         lastChangeAt = os.clock()
     end
+    if loadedSchemaVer < 1100 then
+        if decoded.surv_alive_defcon_min == nil then
+            values.surv_alive_defcon_min = DEFAULTS.surv_alive_defcon_min
+        end
+        if decoded.rep_first_kill_min_sec == nil then
+            values.rep_first_kill_min_sec = DEFAULTS.rep_first_kill_min_sec
+        end
+        if decoded.rep_conceal_rank_tag == nil then
+            values.rep_conceal_rank_tag = DEFAULTS.rep_conceal_rank_tag
+        end
+        if decoded.surv_auto_dismiss_stranger_guardian == nil then
+            values.surv_auto_dismiss_stranger_guardian = DEFAULTS.surv_auto_dismiss_stranger_guardian
+        end
+        if decoded.surv_private_pvp_off == nil then
+            values.surv_private_pvp_off = DEFAULTS.surv_private_pvp_off
+        end
+        if decoded.lb_deep_page_enabled == nil then
+            values.lb_deep_page_enabled = DEFAULTS.lb_deep_page_enabled
+        end
+        values.config_schema_version = 1100
+        dirty = true
+        lastChangeAt = os.clock()
+    end
     return values
 end
 
@@ -621,11 +696,26 @@ function Config.save()
         return HttpService:JSONEncode(values)
     end)
     if not okEnc or type(encoded) ~= "string" then
+        saveRetryAt = os.clock() + SAVE_RETRY_BACKOFF
         return false
     end
+    local bakPayload = encoded
+    if type(isfile) == "function" and type(readfile) == "function" then
+        local okEx, exists = pcall(isfile, SETTINGS_PATH)
+        if okEx and exists then
+            local okPrev, prevRaw = pcall(readfile, SETTINGS_PATH)
+            if okPrev and type(prevRaw) == "string" and #prevRaw > 0 then
+                bakPayload = prevRaw
+            end
+        end
+    end
+    pcall(writefile, SETTINGS_BAK_PATH, bakPayload)
     local okWrite = pcall(writefile, SETTINGS_PATH, encoded)
     if okWrite then
         dirty = false
+        saveRetryAt = 0
+    else
+        saveRetryAt = os.clock() + SAVE_RETRY_BACKOFF
     end
     return okWrite
 end
@@ -638,10 +728,17 @@ function Config.get(key)
 end
 
 function Config.set(key, val)
-    if type(val) ~= "table" and values[key] == val then
+    if type(val) == "number" and (val ~= val or val == math.huge or val == -math.huge) then
         return
     end
-    values[key] = val
+    if type(val) == "table" then
+        values[key] = deepCopy(val)
+    else
+        if values[key] == val then
+            return
+        end
+        values[key] = val
+    end
     dirty = true
     lastChangeAt = os.clock()
 end
@@ -662,6 +759,9 @@ function Config.flushIfDirty(force)
         return false
     end
     if not force and values.perf_auto_save ~= true then
+        return false
+    end
+    if not force and os.clock() < saveRetryAt then
         return false
     end
     if force or (os.clock() - lastChangeAt) >= SAVE_DEBOUNCE then

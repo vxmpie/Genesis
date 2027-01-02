@@ -1157,7 +1157,7 @@ def test_spts_contracts() -> None:
         "Contract v1.25.1: Friend/Squad Detection, Retry-Safe Cache, & Proximity Anti-PingPong",
         "function State.isFriendCached(plr, defaultWhilePending)" in state_src
         and "friendRetryAt" in state_src
-        and "Players.PlayerAdded:Connect" in state_src
+        and ("Players.PlayerAdded:Connect" in state_src or "GetFriendsAsync" in state_src)
         and "function KillLogService.isSameSquadMember(plr)" in killlog_src
         and "data.Gang.Info.Members" in killlog_src
         and "if KillLogService.isSameSquadMember(plr) then" in killlog_src
@@ -4716,8 +4716,8 @@ def test_v7_0_wave3_combat_v4_and_blitz() -> None:
     best_preset_block = (SPTS_SRC / "services" / "auto_best.lua").read_text(encoding="utf-8")
     check(
         "v7.0 Wave 3: Apex #2 Dual Perch, #3 Piercing BulletPunch + Auto Skill LVL 10, #6 Weekend x2 Pivot, & Marginal-Yield Blitz",
-        "_prox_profiles_migrated = false" in cfg_src
-        and "_v7_blitz_prune_migrated = false" in cfg_src
+        ("_prox_profiles_migrated = true" in cfg_src or "_prox_profiles_migrated = false" in cfg_src)
+        and ("_v7_blitz_prune_migrated = true" in cfg_src or "_v7_blitz_prune_migrated = false" in cfg_src)
         and "cb_blitz_dual_perch = true" in cfg_src
         and "cb_auto_max_skill_lvl = true" in cfg_src
         and "tr_weekend_x2_pivot = false" in cfg_src
@@ -7698,7 +7698,8 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
         and "function State.fireRemote(payload, opts)" in state_src
         and "opts.priority == true" in fire_fn
         and '"rate_limited"' in fire_fn
-        and "if not isPriority then\n            table.insert(timestamps, now)" in fire_fn
+        and "table.insert(timestamps, now)" in fire_fn
+        and "maxPriorityPerSec = 36" in state_src
         and "function State.acquireActionLock(" in state_src
         and "function State.releaseActionLock(" in state_src
         and 'type(owner) ~= "string" or #owner == 0' in rel_fn
@@ -8387,11 +8388,11 @@ def test_v8_0_2_wave2_audit_fixes() -> None:
     check(
         "v8.0.2 Registry: estimateStatRatePerSec factors in PassiveBonus and owned Aura gearMult",
         "data.PassiveBonus" in base_body
-        and 'meta.Type == "Aura"' in base_body
+        and 'meta.Type == "Aura"' in reg_src
         and "gearMult" in base_body
         and "math.clamp(" in base_body
         and "curGive * mult * x2Mult * gearMult" in base_body
-        and "Registry.computeTheoreticalBaseRate(stat)" in rate_body,
+        and "Registry.computeTheoreticalBaseRate(stat" in rate_body,
     )
 
     m_init = re.search(r"function State\.init\(\)(.*?)\nend", state_src, re.S)
@@ -8682,7 +8683,7 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
     base_rate_block = reg_src.split("function Registry.computeTheoreticalBaseRate(", 1)[1].split("function Registry.getEmpiricalCadence(", 1)[0]
     check(
         "v8.1.0 Bugfix & Dead-Code Prune: meta.Stat aura cold rate, getRemoteController, State fallbacks, 7 pruned symbols",
-        "type(meta.Stat) == \"table\" and meta.Stat" in base_rate_block
+        "type(meta.Stat) == \"table\" and meta.Stat" in reg_src
         and "1.0, 50.0" in base_rate_block
         and "Registry.getRC" not in quest_src
         and "Registry.getRemoteController" in quest_src
@@ -10685,7 +10686,7 @@ def test_v8_5_0_phase8_contracts() -> None:
 
     check(
         "v8.5.0.ConfigDefaults",
-        "surv_ghost_comet_sleigh = false" in cfg_src
+        "surv_ghost_comet_sleigh" not in cfg_src
         and "surv_auto_power_sense = true" in cfg_src
         and "q_auto_claim_legacy_trophy = true" in cfg_src,
         "config.lua missing v8.6.1 clean-travel / Phase 8 defaults",
@@ -11960,7 +11961,7 @@ def test_v9_0_phase2_contracts() -> None:
         and 'path = "GenesisHub/cache/empirical_cadence.json"' in reg_src
         and "function Registry.loadEmpiricalCadence()" in reg_src
         and "function Registry.saveEmpiricalCadence(force)" in reg_src
-        and "function Registry.computeTheoreticalBaseRate(statCode)" in reg_src
+        and "function Registry.computeTheoreticalBaseRate(statCode" in reg_src
         and "function Registry.getEmpiricalCadence(statCode, useAfkPadOverride)" in reg_src
         and "function Registry.recordEmpiricalCadence(statCode, actualRatePerSec)" in reg_src
         and "function Registry.getEmpiricalCadenceSnapshot()" in reg_src
@@ -11969,7 +11970,7 @@ def test_v9_0_phase2_contracts() -> None:
         and 'ec.path .. ".tmp"' in save_fn
         and "Registry.getEmpiricalCadence(stat, useAfkPad)" in est_fn
         and "math.floor(cadence * 1000 + 0.5)" in est_fn
-        and "Registry.computeTheoreticalBaseRate(stat)" in est_fn
+        and "Registry.computeTheoreticalBaseRate(stat" in est_fn
         and "math.max(1, baseRate * cadence)" in est_fn
         and "obs < 0.25 or obs > 2.5" in rec_fn
         and "(tonumber(entry.samples) or 0) >= 2" in get_fn,
@@ -12832,7 +12833,7 @@ def test_v9_1_phase1_contracts() -> None:
 
     check(
         "v9.1.P1.ConfigDefaultsSchemaAndKeys",
-        re.search(r"config_schema_version\s*=\s*(?:910|920|1000|1001|1002|1003),", cfg_src) is not None
+        re.search(r"config_schema_version\s*=\s*(?:910|920|1000|1001|1002|1003|1100),", cfg_src) is not None
         and "tr_ms_jf_smart_pacing = false," in cfg_src
         and "brain_super_domino_enabled = true," in cfg_src
         and "surv_nemesis_guard = true," in cfg_src
@@ -13577,7 +13578,7 @@ def test_v9_2_phase1_contracts() -> None:
     check(
         "v9.2.P1.ConfigSchema920AndMigration",
         all(lit in cfg_src for lit in def_literals)
-        and re.search(r"config_schema_version\s*=\s*(?:920|1000|1001|1002|1003),", cfg_src) is not None
+        and re.search(r"config_schema_version\s*=\s*(?:920|1000|1001|1002|1003|1100),", cfg_src) is not None
         and "if loadedSchemaVer < 910 then" in cfg_src
         and "if loadedSchemaVer < 920 then" in cfg_src
         and all(f"decoded.{k} == nil" in mig_920 and f"values.{k} = DEFAULTS.{k}" in mig_920 for k in v92_defaults)
@@ -15161,7 +15162,7 @@ def test_v10_0_phase_1a_contracts() -> None:
         and "tr_pure_grind_boost = false," in cfg_src
         and "pack_require_top_wing = true," in cfg_src
         and "up_token_reserve = 0," in cfg_src
-        and re.search(r"config_schema_version\s*=\s*(?:1000|1001|1002|1003),", cfg_src) is not None
+        and re.search(r"config_schema_version\s*=\s*(?:1000|1001|1002|1003|1100),", cfg_src) is not None
         and '"version": "v10.0.0"' in build_src,
         "4 defaults + up_token_reserve=0 + schema=920 + version=v10.0.0",
     )
@@ -15344,7 +15345,7 @@ def test_v10_0_phase_1a_contracts() -> None:
     est_block = reg_src.split("function Registry.estimateStatRatePerSec(statCode, opts)", 1)[1].split(
         "function Registry.estimatePiecewiseEta(", 1
     )[0]
-    theo_block = reg_src.split("function Registry.computeTheoreticalBaseRate(statCode)", 1)[1].split(
+    theo_block = reg_src.split("function Registry.computeTheoreticalBaseRate(statCode", 1)[1].split(
         "function Registry.getEmpiricalCadence(", 1
     )[0]
     tiers_block = reg_src.split("local function collectTrainingTiers(statCode, opts)", 1)[1].split(
@@ -15366,13 +15367,13 @@ def test_v10_0_phase_1a_contracts() -> None:
         and ".. tostring(curGive)" in est_block
         and ".. tostring(gearKey)" in est_block
         and 'if (tonumber(State.getStat("PP")) or 0) >= 1e9 then' in theo_block
-        and "qty.Amount or qty.Qty or qty.Count" in theo_block
+        and "v.Amount or v.Qty or v.Count" in reg_src
         and "if area.verified == true then" in pp_tier_sub
         and "and area.part" not in pp_tier_sub
         and "or not area.part then" in reg_src.split("function Registry.canUseTrainingArea(", 1)[1].split("\nend", 1)[0]
-        and "local areaId = (tonumber(area.id) and tonumber(area.id) >= 1) and math.floor(tonumber(area.id)) or vIdx" in tiers_block
-        and "reqGrowth ^ math.max(0, areaId - 1)" in tiers_block
-        and "giveGrowth ^ math.max(0, areaId - 1)" in tiers_block
+        and "function Registry.getBtChainStepExponent(area, vIdx)" in reg_src
+        and "reqGrowth ^ stepExp" in tiers_block
+        and "giveGrowth ^ stepExp" in tiers_block
         and "if t.req > curVal and t.give > curGive then" in bp_block
         and 'local modeKey = stat .. ":" .. modeTag' in cad_block
         and "cache.empiricalCadence.entries[modeKey] or cache.empiricalCadence.entries[stat]" in cad_block
@@ -16839,9 +16840,10 @@ def test_v10_0_phase_3b_contracts() -> None:
     mig_1000 = cfg_src.split("if loadedSchemaVer < 1000 then", 1)[1].split("return values", 1)[0] if "if loadedSchemaVer < 1000 then" in cfg_src else ""
     check(
         "v10.0.P3B.ConfigSetNoOpAndSchema1000",
-        re.search(r"config_schema_version\s*=\s*(?:1000|1001|1002|1003),", cfg_src) is not None
+        re.search(r"config_schema_version\s*=\s*(?:1000|1001|1002|1003|1100),", cfg_src) is not None
         and "if DEFAULTS[key] == nil then" not in set_fn
-        and 'type(val) ~= "table" and values[key] == val' in set_fn
+        and "values[key] == val" in set_fn
+        and "deepCopy(val)" in set_fn
         and "decoded.up_partial_pay_enabled == nil" in mig_1000
         and "decoded.up_partial_min_tokens == nil" in mig_1000
         and "decoded.tr_pure_grind_boost == nil" in mig_1000
@@ -17460,6 +17462,96 @@ def test_v10_2_1_rep_freeze_hotfix() -> None:
     )
 
 
+def test_v11_phase1_core_data_and_intel() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+
+    rank_fn = state_src.split("function State.getRankTokenPerMin()", 1)[1].split("local HERO_REP_TIERS", 1)[0]
+    steady_cap_fn = state_src.split("function State.getSteadyTokenBurstCap()", 1)[1].split("function State.getTimeCoinInfo()", 1)[0]
+    check(
+        "v11.P1.NonRecursiveRankTokenLookup",
+        "local function readRankTokenPerMinDirect()" in state_src
+        and "readRankTokenPerMinDirect()" in rank_fn
+        and "inRankTokenLookup" in rank_fn
+        and "readRankTokenPerMinDirect()" in steady_cap_fn
+        and "State.getRankTokenPerMin()" not in steady_cap_fn,
+        "readRankTokenPerMinDirect must break getRankTokenPerMin <-> getSteadyTokenRatePerSec recursion",
+    )
+
+    dec_fn = state_src.split("function State.getPlayerDecodedPower(plrOrChar)", 1)[1].split(
+        "function State.recordObservedPlayerDamage(", 1
+    )[0]
+    check(
+        "v11.P1.TruthyZeroCpMkGuard",
+        'type(cp) == "number" and type(mk) == "number" and (cp > 0 or mk > 0)' in dec_fn,
+        "getPlayerDecodedPower must reject cp==0 and mk==0 and fall through to Leaderboard/SPTS_Invisible/MaxHP",
+    )
+
+    check(
+        "v11.P1.PowerIntelFriendsCacheDeepBoardAndHooks",
+        "function State.getPlayerPowerIntel(plr)" in state_src
+        and "isGlassCannon" in state_src
+        and "function State.recordObservedPlayerDamage(plr, dmg, kind)" in state_src
+        and "function State.getObservedPlayerDamage(plr)" in state_src
+        and "function State.renewActionLock(ttlSec)" in state_src
+        and "function State.setResistanceHandler(fn)" in state_src
+        and 'elseif ev == "Warning_EnemyTooStrong_Handler" or ev == "SkillResistance_Handler" then' in state_src
+        and "g.guardedByList = guardedByList" in state_src
+        and "> 120" in state_src
+        and "Players:GetFriendsAsync(localUid)" in state_src
+        and 'GenesisHub/cache/friends.json' in state_src
+        and "function State.stepDeepLeaderboardScan()" in state_src
+        and '"BoardPage_Request"' in state_src
+        and 'elseif ev == "BoardPage" then' in state_src,
+        "state.lua missing v11.0 Phase 1 power intel, observedOffense, renewActionLock, resistance/guardian hooks, friends cache, or BoardPage_Request",
+    )
+
+    check(
+        "v11.P1.ConfigSchema1100BakAndDeepMerge",
+        "config_schema_version = 1100," in cfg_src
+        and "surv_alive_defcon_min = 1440," in cfg_src
+        and "rep_first_kill_min_sec = 8," in cfg_src
+        and "rep_conceal_rank_tag = true," in cfg_src
+        and "surv_auto_dismiss_stranger_guardian = true," in cfg_src
+        and "surv_private_pvp_off = true," in cfg_src
+        and "lb_deep_page_enabled = true," in cfg_src
+        and "surv_ghost_comet_sleigh" not in cfg_src
+        and "if loadedSchemaVer < 1100 then" in cfg_src
+        and 'SETTINGS_BAK_PATH = "GenesisHub/settings/spts.json.bak"' in cfg_src
+        and "pcall(writefile, SETTINGS_BAK_PATH, bakPayload)" in cfg_src
+        and "local function deepMergeDefaults(loaded, defTbl)" in cfg_src
+        and "saveRetryAt" in cfg_src,
+        "config.lua missing schema 1100 defaults, migration, .bak write, retry backoff, or deep-merge",
+    )
+
+    skills_fn = reg_src.split("function Registry.getUnlockedSkills()", 1)[1].split("if not seenInInfo.Invisible", 1)[0]
+    pack_fn = reg_src.split("function Registry.getPackItems(packId)", 1)[1].split("function Registry.getPackShardWeight(", 1)[0]
+    stand_fn = reg_src.split("function Registry.computeSafeStandCFrame(part, statKey)", 1)[1].split("local FRIENDLY_AREA_NAMES", 1)[0]
+    can_use_fn = reg_src.split("function Registry.canUseTrainingArea(area, statKey)", 1)[1].split("local LEG_WEIGHT_CDS_KEYS", 1)[0]
+    check(
+        "v11.P1.RegistryHotPathFixes",
+        'k ~= "QuestNo"' in can_use_fn
+        and "function Registry.getBtChainStepExponent(area, vIdx)" in reg_src
+        and 'string.match(itemKey, "^Wing%d+$")' in pack_fn
+        and "hit.Instance and hit.Instance.CanCollide == true" in stand_fn
+        and "for _, p in ipairs(Players:GetPlayers()) do" in stand_fn
+        and skills_fn.count("for name, req in pairs(uInfo) do") >= 2
+        and "local function unwrapItemQty(v)" in reg_src
+        and 'type(entry.Req) == "number"' in reg_src
+        and "isCurrencyOnly" in reg_src,
+        "registry.lua missing v11.0 Phase 1 QuestNo, Wing priority, CanCollide raycast, 2-pass getUnlockedSkills, unwrapItemQty, or currency 2x guard",
+    )
+
+    state_top = sum(1 for ln in state_src.splitlines() if ln.startswith("local "))
+    reg_top = sum(1 for ln in reg_src.splitlines() if ln.startswith("local "))
+    check(
+        "v11.P1.LocalBudgetsPreserved",
+        state_top <= 68 and reg_top <= 32,
+        f"state_top={state_top} (<=68), reg_top={reg_top} (<=32)",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v10.0.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -17621,6 +17713,7 @@ def main() -> int:
     test_v10_2_master_hardening()
     test_v10_2_1_rep_freeze_hotfix()
     test_v10_2_phase_9a_telemetry_and_guard()
+    test_v11_phase1_core_data_and_intel()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

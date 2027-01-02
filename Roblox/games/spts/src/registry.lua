@@ -247,6 +247,13 @@ function Registry.invalidateSkillCache()
 end
 
 -- --- Safe Stand CFrame Calculator ---
+local function unwrapItemQty(v)
+    if type(v) == "table" then
+        return tonumber(v.Amount or v.Qty or v.Count or v.amount or v.qty or v.count) or 0
+    end
+    return tonumber(v) or 0
+end
+
 function Registry.computeSafeStandCFrame(part, statKey)
     if not part or not part:IsA("BasePart") then
         return nil, false
@@ -286,10 +293,16 @@ function Registry.computeSafeStandCFrame(part, statKey)
         if char then
             table.insert(ignore, char)
         end
+        for _, p in ipairs(Players:GetPlayers()) do
+            local pChar = p.Character
+            if pChar and pChar ~= char then
+                table.insert(ignore, pChar)
+            end
+        end
         rayParams.FilterDescendantsInstances = ignore
         local origin = Vector3.new(pos.X, pos.Y + (size.Y * 0.45), pos.Z)
         local hit = Workspace:Raycast(origin, Vector3.new(0, -(size.Y + 25), 0), rayParams)
-        if hit and hit.Position.Y >= (pos.Y - size.Y * 0.5) and hit.Position.Y <= (pos.Y + size.Y * 0.5) then
+        if hit and hit.Instance and hit.Instance.CanCollide == true and hit.Position.Y >= (pos.Y - size.Y * 0.5) and hit.Position.Y <= (pos.Y + size.Y * 0.5) then
             return CFrame.new(pos.X, hit.Position.Y + 3.0, pos.Z), false
         end
         return CFrame.new(pos.X, pos.Y, pos.Z), true
@@ -559,7 +572,7 @@ function Registry.canUseTrainingArea(area, statKey)
     if type(area.reqs) == "table" then
         local clientData = State.getClientData() or (_G and _G.ClientPlrData)
         for k, v in pairs(area.reqs) do
-            if k ~= "BeInPart" and k ~= "MainQuest" and type(v) == "number" then
+            if k ~= "BeInPart" and k ~= "MainQuest" and k ~= "QuestNo" and type(v) == "number" then
                 local statCode = STAT_FIELD_TO_CODE[k]
                 local cur = nil
                 if statCode then
@@ -775,7 +788,8 @@ local function readWeightTable(cdsKey, frameName, prefix)
         for idx, entry in pairs(rawTbl) do
             local numIdx = tonumber(idx)
             if numIdx and type(entry) == "table" then
-                local req = tonumber(entry.Req or entry.ReqStat or entry.FistStrength or entry.BodyToughness or entry.AreaStartBT) or 0
+                local rawReqNum = (type(entry.Req) == "number") and entry.Req or nil
+                local req = tonumber(rawReqNum or entry.ReqStat or entry.FistStrength or entry.BodyToughness or entry.AreaStartBT) or 0
                 if type(entry.Req) == "table" then
                     req = tonumber(entry.Req.FistStrength or entry.Req.BodyToughness) or req
                 end
@@ -948,7 +962,7 @@ function Registry.getHuntIndexStatus()
         if type(reqItems) == "table" then
             for _, reqKey in pairs(reqItems) do
                 total = total + 1
-                if (tonumber(ownedItems[reqKey]) or 0) > 0 then
+                if unwrapItemQty(ownedItems[reqKey]) > 0 then
                     owned = owned + 1
                 else
                     table.insert(missingPieces, tostring(reqKey))
@@ -1048,41 +1062,68 @@ function Registry.getLiveMonstersInZoneOrRadius(zone, zoneRadius, playerPos, pla
     local zones = Registry.getMonsterZones()
     local zRadius = tonumber(zoneRadius) or (type(zone) == "table" and tonumber(zone.spawnRadius)) or 110
     local pRadius = tonumber(playerRadius) or 85
+    local zRadius2 = zRadius * zRadius
+    local pRadius2 = pRadius * pRadius
+    local preFilterR = math.max(zRadius, 250)
+    local preFilterR2 = preFilterR * preFilterR
     local targetId = type(zone) == "table" and zone.id or nil
     local targetPos = type(zone) == "table" and zone.position or nil
 
     local results = {}
     for _, mob in ipairs(monstersFolder:GetChildren()) do
-        local hum = mob:FindFirstChildOfClass("Humanoid")
         local hrp = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
-        local okState, humState = false, nil
-        if hum then
-            okState, humState = pcall(hum.GetState, hum)
-        end
-        if hum and hrp and hum.Health > 0 and (not okState or humState ~= Enum.HumanoidStateType.Dead) then
-            local matchedZone = nil
-            local bestDist = math.huge
-            for _, z in ipairs(zones) do
-                local d = (hrp.Position - z.position).Magnitude
-                if d < bestDist then
-                    bestDist = d
-                    matchedZone = z
-                end
+        if hrp then
+            local mPos = hrp.Position
+            local nearZone = false
+            local withinPreFilter = (targetPos == nil)
+            if targetPos ~= nil then
+                local dx = mPos.X - targetPos.X
+                local dy = mPos.Y - targetPos.Y
+                local dz = mPos.Z - targetPos.Z
+                local dist2 = dx * dx + dy * dy + dz * dz
+                nearZone = dist2 <= zRadius2
+                withinPreFilter = dist2 <= preFilterR2
             end
-            local inZone = (targetId ~= nil) and (matchedZone ~= nil) and (matchedZone.id == targetId)
-            local nearZone = (targetPos ~= nil) and ((hrp.Position - targetPos).Magnitude <= zRadius)
-            local nearPlayer = (playerPos ~= nil) and ((hrp.Position - playerPos).Magnitude <= pRadius)
-            if inZone or nearZone or nearPlayer then
-                table.insert(results, {
-                    model = mob,
-                    humanoid = hum,
-                    hrp = hrp,
-                    displayName = tostring(hum.DisplayName ~= "" and hum.DisplayName or mob.Name),
-                    health = hum.Health,
-                    maxHealth = hum.MaxHealth,
-                    zoneId = matchedZone and matchedZone.id or 0,
-                    distToZone = bestDist,
-                })
+            local nearPlayer = false
+            if playerPos ~= nil then
+                local pdx = mPos.X - playerPos.X
+                local pdy = mPos.Y - playerPos.Y
+                local pdz = mPos.Z - playerPos.Z
+                nearPlayer = (pdx * pdx + pdy * pdy + pdz * pdz) <= pRadius2
+            end
+            if withinPreFilter or nearZone or nearPlayer then
+                local hum = mob:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Health > 0 then
+                    local okState, humState = pcall(hum.GetState, hum)
+                    if (not okState) or humState ~= Enum.HumanoidStateType.Dead then
+                        local matchedZone = nil
+                        local bestDist2 = math.huge
+                        for _, z in ipairs(zones) do
+                            local zp = z.position
+                            local zx = mPos.X - zp.X
+                            local zy = mPos.Y - zp.Y
+                            local zz = mPos.Z - zp.Z
+                            local d2 = zx * zx + zy * zy + zz * zz
+                            if d2 < bestDist2 then
+                                bestDist2 = d2
+                                matchedZone = z
+                            end
+                        end
+                        local inZone = (targetId ~= nil) and (matchedZone ~= nil) and (matchedZone.id == targetId)
+                        if inZone or nearZone or nearPlayer then
+                            table.insert(results, {
+                                model = mob,
+                                humanoid = hum,
+                                hrp = hrp,
+                                displayName = tostring(hum.DisplayName ~= "" and hum.DisplayName or mob.Name),
+                                health = hum.Health,
+                                maxHealth = hum.MaxHealth,
+                                zoneId = matchedZone and matchedZone.id or 0,
+                                distToZone = bestDist2 < math.huge and math.sqrt(bestDist2) or math.huge,
+                            })
+                        end
+                    end
+                end
             end
         end
     end
@@ -1169,61 +1210,66 @@ function Registry.getUnlockedSkills()
     local cds = Registry.getCDS()
     local uInfo = cds and cds.Unlocked_INFO or nil
     if type(uInfo) == "table" then
+        local function evalSkillReq(req)
+            local qReq = tonumber(req.QuestNo or req.MainQuest) or 0
+            local okMq = (qReq <= 0) or (mq >= qReq)
+            local okFs = (not req.FistStrength) or (fs >= (tonumber(req.FistStrength) or 0))
+            local okBt = (not req.BodyToughness) or (bt >= (tonumber(req.BodyToughness) or 0))
+            local okPp = (not req.PsychicPower) or (pp >= (tonumber(req.PsychicPower) or 0))
+            local okMs = (not req.MovementSpeed) or (ms >= (tonumber(req.MovementSpeed) or 0))
+            local okJf = (not req.JumpForce) or (jf >= (tonumber(req.JumpForce) or 0))
+            return okMq and okFs and okBt and okPp and okMs and okJf
+        end
+        for name, req in pairs(uInfo) do
+            if type(req) == "table" then
+                local lname = string.lower(tostring(name))
+                local exactKey = EXACT_SKILL_MAP[lname]
+                if exactKey ~= nil then
+                    local isMet = evalSkillReq(req)
+                    exactMatched[exactKey] = true
+                    seenInInfo[exactKey] = true
+                    unlocked[exactKey] = (unlocked[exactKey] == true) or isMet
+                end
+            end
+        end
         for name, req in pairs(uInfo) do
             if type(req) == "table" then
                 local cat = req.catagory or req.category
                 local lname = string.lower(tostring(name))
                 local exactKey = EXACT_SKILL_MAP[lname]
-                if cat == nil or tostring(cat) == "Skill" or exactKey ~= nil then
-                    local qReq = tonumber(req.QuestNo or req.MainQuest) or 0
-                    local okMq = (qReq <= 0) or (mq >= qReq)
-                    local okFs = (not req.FistStrength) or (fs >= (tonumber(req.FistStrength) or 0))
-                    local okBt = (not req.BodyToughness) or (bt >= (tonumber(req.BodyToughness) or 0))
-                    local okPp = (not req.PsychicPower) or (pp >= (tonumber(req.PsychicPower) or 0))
-                    local okMs = (not req.MovementSpeed) or (ms >= (tonumber(req.MovementSpeed) or 0))
-                    local okJf = (not req.JumpForce) or (jf >= (tonumber(req.JumpForce) or 0))
-                    local isMet = okMq and okFs and okBt and okPp and okMs and okJf
-
-                    local targetKey = exactKey
-                    if not targetKey and lname ~= "hideaura" then
-                        if string.find(lname, "sphere", 1, true) then
-                            targetKey = "SpherePunch"
-                        elseif string.find(lname, "bullet", 1, true) then
-                            targetKey = "BulletPunch"
-                        elseif string.find(lname, "soul", 1, true) then
-                            targetKey = "SoulAttack"
-                        elseif string.find(lname, "slam", 1, true) or string.find(lname, "hammer", 1, true) then
-                            targetKey = "SlamHammer"
-                        elseif string.find(lname, "sword", 1, true) or string.find(lname, "rain", 1, true) then
-                            targetKey = "SwordRain"
-                        elseif string.find(lname, "dragon", 1, true) then
-                            targetKey = "DragonBreath"
-                        elseif string.find(lname, "quickslash", 1, true) or string.find(lname, "slash", 1, true) then
-                            targetKey = "QuickSlash"
-                        elseif string.find(lname, "poison", 1, true) or string.find(lname, "bubble", 1, true) then
-                            targetKey = "PoisonBubble"
-                        elseif string.find(lname, "invis", 1, true) then
-                            targetKey = "Invisible"
-                        elseif string.find(lname, "fly", 1, true) then
-                            targetKey = "Fly"
-                        elseif string.find(lname, "teleport", 1, true) then
-                            targetKey = "Teleport"
-                        elseif string.find(lname, "killing", 1, true) or string.find(lname, "intent", 1, true) then
-                            targetKey = "KillingIntent"
-                        elseif string.find(lname, "auratoggle", 1, true) or string.find(lname, "conceal", 1, true) then
-                            targetKey = "AuraToggle"
-                        end
+                if exactKey == nil and lname ~= "hideaura" and (cat == nil or tostring(cat) == "Skill") then
+                    local targetKey = nil
+                    if string.find(lname, "sphere", 1, true) then
+                        targetKey = "SpherePunch"
+                    elseif string.find(lname, "bullet", 1, true) then
+                        targetKey = "BulletPunch"
+                    elseif string.find(lname, "soul", 1, true) then
+                        targetKey = "SoulAttack"
+                    elseif string.find(lname, "slam", 1, true) or string.find(lname, "hammer", 1, true) then
+                        targetKey = "SlamHammer"
+                    elseif string.find(lname, "sword", 1, true) or string.find(lname, "rain", 1, true) then
+                        targetKey = "SwordRain"
+                    elseif string.find(lname, "dragon", 1, true) then
+                        targetKey = "DragonBreath"
+                    elseif string.find(lname, "quickslash", 1, true) or string.find(lname, "slash", 1, true) then
+                        targetKey = "QuickSlash"
+                    elseif string.find(lname, "poison", 1, true) or string.find(lname, "bubble", 1, true) then
+                        targetKey = "PoisonBubble"
+                    elseif string.find(lname, "invis", 1, true) then
+                        targetKey = "Invisible"
+                    elseif string.find(lname, "fly", 1, true) then
+                        targetKey = "Fly"
+                    elseif string.find(lname, "teleport", 1, true) then
+                        targetKey = "Teleport"
+                    elseif string.find(lname, "killing", 1, true) or string.find(lname, "intent", 1, true) then
+                        targetKey = "KillingIntent"
+                    elseif string.find(lname, "auratoggle", 1, true) or string.find(lname, "conceal", 1, true) then
+                        targetKey = "AuraToggle"
                     end
-
-                    if targetKey then
-                        if exactKey then
-                            exactMatched[targetKey] = true
-                            seenInInfo[targetKey] = true
-                            unlocked[targetKey] = (unlocked[targetKey] == true) or isMet
-                        elseif not exactMatched[targetKey] then
-                            seenInInfo[targetKey] = true
-                            unlocked[targetKey] = (unlocked[targetKey] == true) or isMet
-                        end
+                    if targetKey and not exactMatched[targetKey] then
+                        local isMet = evalSkillReq(req)
+                        seenInInfo[targetKey] = true
+                        unlocked[targetKey] = (unlocked[targetKey] == true) or isMet
                     end
                 end
             end
@@ -1662,10 +1708,15 @@ function Registry.getPackItems(packId)
                 isWing = isWing,
                 chance = chanceVal,
             })
-        elseif chanceVal > 0 then
+        else
             local existing = out[seen[groupKey]]
             if existing then
-                existing.chance = (tonumber(existing.chance) or 0) + chanceVal
+                if isWing and string.match(itemKey, "^Wing%d+$") and not string.match(tostring(existing.key or ""), "^Wing%d+$") then
+                    existing.key = itemKey
+                end
+                if chanceVal > 0 then
+                    existing.chance = (tonumber(existing.chance) or 0) + chanceVal
+                end
             end
         end
     end
@@ -1877,7 +1928,15 @@ function Registry.detectWeekendStatsStatus()
             local title = eht and eht:FindFirstChild("Title")
             if title and title:IsA("TextLabel") then
                 local lowTitle = string.lower(tostring(title.Text or ""))
-                if string.find(lowTitle, "2x", 1, true) or string.find(lowTitle, "x2", 1, true) then
+                local has2x = string.find(lowTitle, "2x", 1, true) ~= nil or string.find(lowTitle, "x2", 1, true) ~= nil
+                local isCurrencyOnly = (string.find(lowTitle, "shard", 1, true) ~= nil
+                    or string.find(lowTitle, "token", 1, true) ~= nil
+                    or string.find(lowTitle, "coin", 1, true) ~= nil)
+                    and string.find(lowTitle, "stat", 1, true) == nil
+                    and string.find(lowTitle, "train", 1, true) == nil
+                    and string.find(lowTitle, "xmas", 1, true) == nil
+                    and string.find(lowTitle, "weekend", 1, true) == nil
+                if has2x and not isCurrencyOnly then
                     result = "Active (x2)"
                 end
             end
@@ -2216,7 +2275,7 @@ function Registry.getLiveEventsSnapshot()
                     if iset.InventoryItem then
                         foundAny = true
                         local ik = tostring(iset.InventoryItem)
-                        if not ((tonumber(ownedItems[ik]) or 0) > 0 or inv[ik] == true) then
+                        if not (unwrapItemQty(ownedItems[ik]) > 0 or inv[ik] == true) then
                             allOwned = false
                         end
                     end
@@ -2224,7 +2283,7 @@ function Registry.getLiveEventsSnapshot()
                         for _, rawIk in pairs(iset.InventoryItems) do
                             foundAny = true
                             local ik = tostring(rawIk)
-                            if not ((tonumber(ownedItems[ik]) or 0) > 0 or inv[ik] == true) then
+                            if not (unwrapItemQty(ownedItems[ik]) > 0 or inv[ik] == true) then
                                 allOwned = false
                             end
                         end
@@ -2340,10 +2399,38 @@ local function resolveBtModeOptions(opts)
     return btMode or "Safe AFK", safetyMult or 2.5
 end
 
+function Registry.getBtChainStepExponent(area, vIdx)
+    local rawId = type(area) == "table" and tonumber(area.id) or nil
+    local areaId = (rawId and rawId >= 1) and math.floor(rawId) or (tonumber(vIdx) or 1)
+    return math.max(0, areaId - 1)
+end
+
 local function collectTrainingTiers(statCode, opts)
     local stat = tostring(statCode or "")
     local mq = tonumber(State.getStat("MainQuestNo")) or 0
     local tiers = {}
+
+    local function hasTrainingTool(toolName)
+        local char = State.getCharacter()
+        if char and char:FindFirstChild(toolName) then
+            return true, true
+        end
+        local bp = LocalPlayer and LocalPlayer:FindFirstChild("Backpack")
+        if bp and bp:FindFirstChild(toolName) then
+            return true, false
+        end
+        return false, false
+    end
+
+    local autoDumbbell = true
+    local autoChain = true
+    pcall(function()
+        local cfg = require("config")
+        if type(cfg) == "table" and type(cfg.get) == "function" then
+            autoDumbbell = cfg.get("tr_auto_dumbbell") ~= false
+            autoChain = cfg.get("tr_auto_chain") ~= false
+        end
+    end)
 
     local function pushTier(req, give, reqMq, label)
         local r = tonumber(req) or 0
@@ -2367,9 +2454,12 @@ local function collectTrainingTiers(statCode, opts)
                 pushTier(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
             end
         end
-        local dumbbells = Registry.getDumbbells()
-        for _, db in ipairs(dumbbells) do
-            pushTier(db.reqStat, db.give, db.reqMainQuest, db.label)
+        local hasDbTool, holdingDb = hasTrainingTool("Fist Training2")
+        if holdingDb or (autoDumbbell and hasDbTool) then
+            local dumbbells = Registry.getDumbbells()
+            for _, db in ipairs(dumbbells) do
+                pushTier(db.reqStat, db.give, db.reqMainQuest, db.label)
+            end
         end
     elseif stat == "BT" then
         local btMode, safetyMult = resolveBtModeOptions(opts)
@@ -2388,27 +2478,30 @@ local function collectTrainingTiers(statCode, opts)
                 end
             end
         end
-        local chains = Registry.getBodyChains()
-        for _, ch in ipairs(chains) do
-            local reqMulti = tonumber(ch.reqMulti) or 0
-            local areaStart = tonumber(ch.areaStartBT) or 0
-            local baseReq = isDeathMode
-                and ((areaStart > 0) and areaStart or ((reqMulti > 0) and reqMulti or (tonumber(ch.reqStat) or 0)))
-                or ((reqMulti > 0) and reqMulti or ((areaStart > 0) and areaStart or (tonumber(ch.reqStat) or 0)))
-            local reqGrowth = tonumber(ch.reqGrowth) or 2.65
-            local chGive = math.max(1, tonumber(ch.give) or 1)
-            local giveGrowth = tonumber(ch.giveGrowth) or 2
-            local chReqMq = tonumber(ch.reqMainQuest) or 0
-            if #verifiedAreas > 0 then
-                for vIdx, area in ipairs(verifiedAreas) do
-                    local areaId = (tonumber(area.id) and tonumber(area.id) >= 1) and math.floor(tonumber(area.id)) or vIdx
-                    local stepReq = baseReq * (reqGrowth ^ math.max(0, areaId - 1))
-                    local stepGive = chGive * (giveGrowth ^ math.max(0, areaId - 1))
-                    local stepLabel = string.format("%s + %s", tostring(area.name or ("BT #" .. tostring(areaId))), tostring(ch.label or ("Chain #" .. tostring(ch.id))))
-                    pushTier(stepReq, stepGive, math.max(chReqMq, tonumber(area.reqMainQuest) or 0), stepLabel)
+        local hasChainTool, holdingChain = hasTrainingTool("BTWeight")
+        if holdingChain or (autoChain and hasChainTool) then
+            local chains = Registry.getBodyChains()
+            for _, ch in ipairs(chains) do
+                local reqMulti = tonumber(ch.reqMulti) or 0
+                local areaStart = tonumber(ch.areaStartBT) or 0
+                local baseReq = isDeathMode
+                    and ((areaStart > 0) and areaStart or ((reqMulti > 0) and reqMulti or (tonumber(ch.reqStat) or 0)))
+                    or ((reqMulti > 0) and reqMulti or ((areaStart > 0) and areaStart or (tonumber(ch.reqStat) or 0)))
+                local reqGrowth = tonumber(ch.reqGrowth) or 2.65
+                local chGive = math.max(1, tonumber(ch.give) or 1)
+                local giveGrowth = tonumber(ch.giveGrowth) or 2
+                local chReqMq = tonumber(ch.reqMainQuest) or 0
+                if #verifiedAreas > 0 then
+                    for vIdx, area in ipairs(verifiedAreas) do
+                        local stepExp = Registry.getBtChainStepExponent(area, vIdx)
+                        local stepReq = baseReq * (reqGrowth ^ stepExp)
+                        local stepGive = chGive * (giveGrowth ^ stepExp)
+                        local stepLabel = string.format("%s + %s", tostring(area.name or ("BT #" .. tostring(stepExp + 1))), tostring(ch.label or ("Chain #" .. tostring(ch.id))))
+                        pushTier(stepReq, stepGive, math.max(chReqMq, tonumber(area.reqMainQuest) or 0), stepLabel)
+                    end
+                else
+                    pushTier(baseReq, chGive, chReqMq, ch.label)
                 end
-            else
-                pushTier(baseReq, chGive, chReqMq, ch.label)
             end
         end
     elseif stat == "PP" then
@@ -2565,31 +2658,9 @@ function Registry.saveEmpiricalCadence(force)
     return false
 end
 
-function Registry.computeTheoreticalBaseRate(statCode)
-    local stat = tostring(statCode or "")
-    local now = os.clock()
-    local mult = math.max(1, tonumber(State.getMultiplier(stat)) or 1)
-    local x2Mult = (Registry.detectWeekendStatsStatus() == "Active (x2)") and 2 or 1
-    local useAfkPad = false
-    pcall(function()
-        local cfg = require("config")
-        if type(cfg) == "table" and type(cfg.get) == "function" then
-            useAfkPad = cfg.get("tr_ms_jf_use_afk_pad") == true
-        end
-    end)
-    local btMode, btSafetyMult = "Safe AFK", 2.5
-    if stat == "BT" then
-        btMode, btSafetyMult = resolveBtModeOptions(nil)
-    end
-    local curVal = tonumber(State.getStat(stat)) or 0
-    local curGive = 1
-    local tiers = collectTrainingTiers(stat)
-    if type(tiers) == "table" then
-        for _, t in ipairs(tiers) do
-            if curVal >= (tonumber(t.req) or 0) and (tonumber(t.give) or 0) > curGive then
-                curGive = tonumber(t.give) or curGive
-            end
-        end
+local function refreshBestAuraPctCache(now, data)
+    if (cache.bestAuraPctCache.at or 0) > 0 and (now - cache.bestAuraPctCache.at) < 15.0 then
+        return
     end
     local fullFieldMap = {
         FS = "FistStrength",
@@ -2598,52 +2669,97 @@ function Registry.computeTheoreticalBaseRate(statCode)
         MS = "MovementSpeed",
         JF = "JumpForce",
     }
-    local fullField = fullFieldMap[stat] or stat
-    local passPct = 0
-    local bestAuraPct = 0
-    local data = State.getClientData()
-    if type(data) == "table" then
-        if type(data.PassiveBonus) == "table" then
-            passPct = tonumber(data.PassiveBonus[fullField] or data.PassiveBonus[stat]) or 0
-        end
-        if (cache.bestAuraPctCache.at or 0) <= 0 or (now - cache.bestAuraPctCache.at) >= 15.0 then
-            local byStat = { FS = 0, BT = 0, PP = 0, MS = 0, JF = 0 }
-            local itemCfg = Registry.getItemConfig()
-            local itemsMeta = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
-            if type(data.Items) == "table" and itemsMeta then
-                for itemId, qty in pairs(data.Items) do
-                    local qtyNum = type(qty) == "table"
-                        and (tonumber(qty.Amount or qty.Qty or qty.Count) or 0)
-                        or (tonumber(qty) or 0)
-                    if qtyNum > 0 then
-                        local meta = itemsMeta[itemId] or itemsMeta[tostring(itemId)]
-                        if type(meta) == "table" and meta.Type == "Aura" then
-                            local bonusTbl = (type(meta.Stat) == "table" and meta.Stat)
-                                or (type(meta.Stats) == "table" and meta.Stats)
-                                or (type(meta.PassiveBonus) == "table" and meta.PassiveBonus)
-                                or (type(meta.Bonus) == "table" and meta.Bonus)
-                                or nil
-                            if bonusTbl then
-                                for sCode, sFull in pairs(fullFieldMap) do
-                                    local auraPct = tonumber(bonusTbl[sFull] or bonusTbl[sCode]) or 0
-                                    if auraPct > (byStat[sCode] or 0) then
-                                        byStat[sCode] = auraPct
-                                    end
-                                end
+    local byStat = { FS = 0, BT = 0, PP = 0, MS = 0, JF = 0 }
+    local itemCfg = Registry.getItemConfig()
+    local itemsMeta = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+    if type(data) == "table" and type(data.Items) == "table" and itemsMeta then
+        for itemId, qty in pairs(data.Items) do
+            local qtyNum = unwrapItemQty(qty)
+            if qtyNum > 0 then
+                local meta = itemsMeta[itemId] or itemsMeta[tostring(itemId)]
+                if type(meta) == "table" and meta.Type == "Aura" then
+                    local bonusTbl = (type(meta.Stat) == "table" and meta.Stat)
+                        or (type(meta.Stats) == "table" and meta.Stats)
+                        or (type(meta.PassiveBonus) == "table" and meta.PassiveBonus)
+                        or (type(meta.Bonus) == "table" and meta.Bonus)
+                        or nil
+                    if bonusTbl then
+                        for sCode, sFull in pairs(fullFieldMap) do
+                            local auraPct = tonumber(bonusTbl[sFull] or bonusTbl[sCode]) or 0
+                            if auraPct > (byStat[sCode] or 0) then
+                                byStat[sCode] = auraPct
                             end
                         end
                     end
                 end
             end
-            cache.bestAuraPctCache = { at = now, byStat = byStat }
-        end
-        if (tonumber(State.getStat("PP")) or 0) >= 1e9 then
-            bestAuraPct = tonumber(cache.bestAuraPctCache.byStat[stat]) or 0
-        else
-            bestAuraPct = 0
         end
     end
-    local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 50.0)
+    cache.bestAuraPctCache = { at = now, byStat = byStat }
+end
+
+function Registry.computeTheoreticalBaseRate(statCode, precomputed)
+    local stat = tostring(statCode or "")
+    local now = os.clock()
+    local pre = type(precomputed) == "table" and precomputed or nil
+    local mult = (pre and tonumber(pre.mult)) or math.max(1, tonumber(State.getMultiplier(stat)) or 1)
+    local x2Mult = (pre and tonumber(pre.x2Mult)) or ((Registry.detectWeekendStatsStatus() == "Active (x2)") and 2 or 1)
+    local useAfkPad = false
+    if pre and pre.useAfkPad ~= nil then
+        useAfkPad = pre.useAfkPad == true
+    else
+        pcall(function()
+            local cfg = require("config")
+            if type(cfg) == "table" and type(cfg.get) == "function" then
+                useAfkPad = cfg.get("tr_ms_jf_use_afk_pad") == true
+            end
+        end)
+    end
+    local btMode, btSafetyMult = "Safe AFK", 2.5
+    if stat == "BT" then
+        if pre and pre.btMode ~= nil then
+            btMode = pre.btMode
+            btSafetyMult = tonumber(pre.btSafetyMult) or 2.5
+        else
+            btMode, btSafetyMult = resolveBtModeOptions(nil)
+        end
+    end
+    local curGive = (pre and tonumber(pre.curGive)) or 1
+    if not (pre and pre.curGive ~= nil) then
+        local curVal = tonumber(State.getStat(stat)) or 0
+        local tiers = (pre and type(pre.tiers) == "table") and pre.tiers or collectTrainingTiers(stat)
+        if type(tiers) == "table" then
+            for _, t in ipairs(tiers) do
+                if curVal >= (tonumber(t.req) or 0) and (tonumber(t.give) or 0) > curGive then
+                    curGive = tonumber(t.give) or curGive
+                end
+            end
+        end
+    end
+    local gearMult = pre and tonumber(pre.gearMult) or nil
+    if gearMult == nil then
+        local fullFieldMap = {
+            FS = "FistStrength",
+            BT = "BodyToughness",
+            PP = "PsychicPower",
+            MS = "MovementSpeed",
+            JF = "JumpForce",
+        }
+        local fullField = fullFieldMap[stat] or stat
+        local passPct = 0
+        local bestAuraPct = 0
+        local data = State.getClientData()
+        if type(data) == "table" then
+            if type(data.PassiveBonus) == "table" then
+                passPct = tonumber(data.PassiveBonus[fullField] or data.PassiveBonus[stat]) or 0
+            end
+            refreshBestAuraPctCache(now, data)
+            if (tonumber(State.getStat("PP")) or 0) >= 1e9 then
+                bestAuraPct = tonumber(cache.bestAuraPctCache.byStat[stat]) or 0
+            end
+        end
+        gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 50.0)
+    end
     local baseRate = math.max(1, curGive * mult * x2Mult * gearMult)
     return baseRate, curGive, {
         mult = mult,
@@ -2809,6 +2925,7 @@ function Registry.estimateStatRatePerSec(statCode, opts)
         if type(data.PassiveBonus) == "table" then
             passPct = tonumber(data.PassiveBonus[fullField] or data.PassiveBonus[stat]) or 0
         end
+        refreshBestAuraPctCache(now, data)
         if (tonumber(State.getStat("PP")) or 0) >= 1e9 and type(cache.bestAuraPctCache.byStat) == "table" then
             bestAuraPct = tonumber(cache.bestAuraPctCache.byStat[stat]) or 0
         end
@@ -2831,7 +2948,16 @@ function Registry.estimateStatRatePerSec(statCode, opts)
         estRate = cachedEntry.rate
     end
     if estRate == nil then
-        local baseRate, resolvedGive, meta = Registry.computeTheoreticalBaseRate(stat)
+        local baseRate, resolvedGive, meta = Registry.computeTheoreticalBaseRate(stat, {
+            mult = mult,
+            x2Mult = x2Mult,
+            useAfkPad = useAfkPad,
+            btMode = btMode,
+            btSafetyMult = btSafetyMult,
+            curGive = curGive,
+            tiers = tiers,
+            gearMult = gearMult,
+        })
         estRate = math.max(1, baseRate * cadence)
         local finalGearKey = math.floor(((type(meta) == "table" and tonumber(meta.gearMult)) or gearMult) * 100 + 0.5)
         local finalKey = tostring(mult)

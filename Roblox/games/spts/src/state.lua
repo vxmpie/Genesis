@@ -55,6 +55,11 @@ local State = {
     isQuestTalking = false,
     questTalkTarget = nil,
     isRollingPack = false,
+    isRepAmbushing = false,
+    lastLocalSkillCastAt = 0,
+    lastTrainStat = nil,
+    lastTrainDualStat = nil,
+    lastTrainStatAt = 0,
     uiDodgeHopRequested = false,
     uiDodgeHopReason = nil,
     rejoinHookActive = false,
@@ -93,6 +98,7 @@ local remoteCooldowns = {}
 local remoteRateState = {
     windowSec = 1.0,
     maxPerSec = 24,
+    maxPriorityPerSec = 36,
     timestamps = {},
     priority = {
         Skill_Invisible = true,
@@ -162,7 +168,11 @@ local function createV138State()
             repBonusPerTier = 0,
             effectivePerMin = 0,
             loaded = false,
+            inRankTokenLookup = false,
         },
+        lastResistanceAt = 0,
+        lastResistanceEvent = nil,
+        resistanceHandler = nil,
         tokenGift = {
             pendingAmount = 0,
             kind = nil,
@@ -175,6 +185,7 @@ local function createV138State()
             unlocked = false,
             guardingName = nil,
             guardedByName = nil,
+            guardedByList = {},
             mission1Pts = 0,
             mission1Goal = 500,
             mission2Min = 0,
@@ -204,6 +215,15 @@ local powerIntelCache = {
     lbRefreshedAt = 0,
     lbCount = 0,
     lbIntervalSec = 45,
+    observedOffense = {},
+    deepScan = {
+        boardIdx = 1,
+        page = 2,
+        lastReqAt = 0,
+        cooldownUntil = 0,
+    },
+    friendsAsyncLoaded = false,
+    rankInfoFailedAt = 0,
 }
 local DELTA_KEY_STATE_PATH = "GenesisHub/diagnostics/delta_key_state.json"
 local DELTA_KEY_DEFAULT_DURATION_SEC = 86400
@@ -664,6 +684,7 @@ local function refreshTotalPowerLeaderboard(now)
     local fsMap, fsCount = {}, 0
     local btMap, btCount = {}, 0
     local ppMap, ppCount = {}, 0
+    local mainTpCount, mainFsCount, mainBtCount, mainPpCount = 0, 0, 0, 0
     local foundLbFolder = false
     pcall(function()
         local ws = game:GetService("Workspace")
@@ -672,7 +693,6 @@ local function refreshTotalPowerLeaderboard(now)
             return
         end
         foundLbFolder = true
-        powerIntelCache.lbRefreshedAt = curNow
 
         local function parseScoreLabel(lbl, numRawOnly)
             local okRaw, numRaw = pcall(function()
@@ -837,6 +857,7 @@ local function refreshTotalPowerLeaderboard(now)
         fsMap, fsCount, fsPaged = parseBoardPart({ "FistStrengthLeaderBoardPart", "FistStrengthLeaderboardPart", "FistStrength" }, "fiststrength", "fist_strength")
         btMap, btCount, btPaged = parseBoardPart({ "BodyToughnessLeaderBoardPart", "BodyToughnessLeaderboardPart", "BodyToughness" }, "bodytoughness", "body_toughness")
         ppMap, ppCount, ppPaged = parseBoardPart({ "PsychicPowerLeaderBoardPart", "PsychicPowerLeaderboardPart", "PsychicPower" }, "psychicpower", "psychic_power")
+        mainTpCount, mainFsCount, mainBtCount, mainPpCount = tpCount, fsCount, btCount, ppCount
 
         local f2pPart = lbFolder:FindFirstChild("FreeToPlayLeaderBoardPart") or lbFolder:FindFirstChild("FreeToPlayLeaderboardPart")
         if not f2pPart then
@@ -877,35 +898,88 @@ local function refreshTotalPowerLeaderboard(now)
     if not foundLbFolder then
         return
     end
+    local totalParsed = tpCount + fsCount + btCount + ppCount
+    if totalParsed == 0 then
+        powerIntelCache.lbRefreshedAt = curNow - powerIntelCache.lbIntervalSec + 5
+        return
+    end
+    powerIntelCache.lbRefreshedAt = curNow
     local prevCounts = type(powerIntelCache.boardCounts) == "table" and powerIntelCache.boardCounts or { tp = 0, fs = 0, bt = 0, pp = 0 }
     local paged = type(powerIntelCache.lastPaged) == "table" and powerIntelCache.lastPaged or {}
     local finalTpCount = powerIntelCache.lbCount or 0
     local finalFsCount = prevCounts.fs or 0
     local finalBtCount = prevCounts.bt or 0
     local finalPpCount = prevCounts.pp or 0
-    if (tpCount > 0 and (not paged.tp or tpCount >= (powerIntelCache.lbCount or 0))) or (powerIntelCache.lbCount or 0) == 0 then
+    local prevMain = type(powerIntelCache.mainCounts) == "table" and powerIntelCache.mainCounts or { tp = 0, fs = 0, bt = 0, pp = 0 }
+    if (tpCount > 0 and (not paged.tp or mainTpCount >= (prevMain.tp or 0))) or (powerIntelCache.lbCount or 0) == 0 then
         powerIntelCache.lbMap = tpMap
         powerIntelCache.lbCount = tpCount
         finalTpCount = tpCount
+        prevMain.tp = mainTpCount
     end
-    if (fsCount > 0 and (not paged.fs or fsCount >= (prevCounts.fs or 0))) or (prevCounts.fs or 0) == 0 then
+    if (fsCount > 0 and (not paged.fs or mainFsCount >= (prevMain.fs or 0))) or (prevCounts.fs or 0) == 0 then
         powerIntelCache.fsMap = fsMap
         finalFsCount = fsCount
+        prevMain.fs = mainFsCount
     end
-    if (btCount > 0 and (not paged.bt or btCount >= (prevCounts.bt or 0))) or (prevCounts.bt or 0) == 0 then
+    if (btCount > 0 and (not paged.bt or mainBtCount >= (prevMain.bt or 0))) or (prevCounts.bt or 0) == 0 then
         powerIntelCache.btMap = btMap
         finalBtCount = btCount
+        prevMain.bt = mainBtCount
     end
-    if (ppCount > 0 and (not paged.pp or ppCount >= (prevCounts.pp or 0))) or (prevCounts.pp or 0) == 0 then
+    if (ppCount > 0 and (not paged.pp or mainPpCount >= (prevMain.pp or 0))) or (prevCounts.pp or 0) == 0 then
         powerIntelCache.ppMap = ppMap
         finalPpCount = ppCount
+        prevMain.pp = mainPpCount
     end
+    powerIntelCache.mainCounts = prevMain
     powerIntelCache.boardCounts = {
         tp = finalTpCount,
         fs = finalFsCount,
         bt = finalBtCount,
         pp = finalPpCount,
     }
+end
+
+function State.stepDeepLeaderboardScan()
+    local okCfg, cfgMod = pcall(require, "config")
+    if okCfg and type(cfgMod) == "table" and type(cfgMod.get) == "function" then
+        if cfgMod.get("lb_deep_page_enabled") == false then
+            return false
+        end
+    end
+    local ds = powerIntelCache.deepScan
+    if type(ds) ~= "table" then
+        return false
+    end
+    local now = os.clock()
+    if now < (ds.cooldownUntil or 0) then
+        return false
+    end
+    if (now - (ds.lastReqAt or 0)) < 3.5 then
+        return false
+    end
+    local boards = { "TP", "FS", "BT", "PP" }
+    local boardIdx = math.clamp(tonumber(ds.boardIdx) or 1, 1, #boards)
+    local page = math.clamp(tonumber(ds.page) or 2, 2, 5)
+    local board = boards[boardIdx]
+    local ok = State.fireRemote({ "BoardPage_Request", board, page })
+    if not ok then
+        return false
+    end
+    ds.lastReqAt = now
+    page = page + 1
+    if page > 5 then
+        page = 2
+        boardIdx = boardIdx + 1
+        if boardIdx > #boards then
+            boardIdx = 1
+            ds.cooldownUntil = now + 300
+        end
+    end
+    ds.boardIdx = boardIdx
+    ds.page = page
+    return true
 end
 
 function State.getLeaderboardBoardCounts()
@@ -1129,7 +1203,7 @@ end
 
 function State.getPlayerDecodedPower(plrOrChar)
     local cp, mk = State.getPlayerRawPowerValues(plrOrChar)
-    if cp and mk and cp == cp and mk == mk and cp ~= math.huge and cp ~= -math.huge and mk ~= math.huge and mk ~= -math.huge then
+    if type(cp) == "number" and type(mk) == "number" and (cp > 0 or mk > 0) and cp == cp and mk == mk and cp ~= math.huge and cp ~= -math.huge and mk ~= math.huge and mk ~= -math.huge then
         local rawLog = cp - (math.sqrt(math.max(mk, 0)) / 24)
         if rawLog == rawLog and rawLog ~= math.huge and rawLog ~= -math.huge then
             local clampedLog = math.clamp(rawLog, -308, 308)
@@ -1200,7 +1274,123 @@ function State.getPlayerDecodedPower(plrOrChar)
             end
         end
     end
+    local realMaxHp = State.getPlayerRealMaxHp(char or plr or plrOrChar)
+    local estBT = State.estimatePlayerBTFromMaxHp(char or plr or plrOrChar, realMaxHp)
+    if estBT and estBT > 0 and estBT == estBT and estBT ~= math.huge then
+        return estBT, math.log10(math.max(estBT, 1)), "MaxHP"
+    end
     return nil, nil, nil
+end
+
+function State.recordObservedPlayerDamage(plr, dmg, kind)
+    local uid = nil
+    if type(plr) == "number" then
+        uid = plr
+    elseif typeof(plr) == "Instance" and plr:IsA("Player") then
+        uid = plr.UserId
+    end
+    local d = tonumber(dmg)
+    if uid == nil or d == nil or d <= 0 or d ~= d or d == math.huge then
+        return false
+    end
+    local obs = powerIntelCache.observedOffense
+    if type(obs) ~= "table" then
+        obs = {}
+        powerIntelCache.observedOffense = obs
+    end
+    local now = os.clock()
+    local prev = obs[uid]
+    local maxDmg = d
+    if type(prev) == "table" and (now - (tonumber(prev.at) or 0)) <= 600 then
+        maxDmg = math.max(tonumber(prev.maxDmg) or 0, d)
+    end
+    obs[uid] = {
+        maxDmg = maxDmg,
+        kind = tostring(kind or "hit"),
+        at = now,
+    }
+    return true
+end
+
+function State.getObservedPlayerDamage(plr)
+    local uid = nil
+    if type(plr) == "number" then
+        uid = plr
+    elseif typeof(plr) == "Instance" and plr:IsA("Player") then
+        uid = plr.UserId
+    end
+    local obs = powerIntelCache.observedOffense
+    if type(obs) ~= "table" then
+        return 0, nil, 0
+    end
+    local now = os.clock()
+    for k, entry in pairs(obs) do
+        if type(entry) ~= "table" or (now - (tonumber(entry.at) or 0)) > 600 then
+            obs[k] = nil
+        end
+    end
+    if uid == nil then
+        return 0, nil, 0
+    end
+    local found = obs[uid]
+    if type(found) == "table" then
+        return tonumber(found.maxDmg) or 0, found.kind, tonumber(found.at) or 0
+    end
+    return 0, nil, 0
+end
+
+function State.getPlayerPowerIntel(plr)
+    if not plr then
+        return nil
+    end
+    local decTp, _, decSource = State.getPlayerDecodedPower(plr)
+    local lbStats = State.getLeaderboardStats(plr)
+    local lbTag = State.getPlayerLeaderboardTag(plr)
+    local psTarget = State.getPowerSenseTarget(plr)
+    local psActive = v138State.powerSense.active == true
+    local maxHp = tonumber(State.getPlayerRealMaxHp(plr)) or 0
+    local estBT = tonumber(State.estimatePlayerBTFromMaxHp(plr, maxHp > 0 and maxHp or nil)) or 0
+    local observedDmg = State.getObservedPlayerDamage(plr)
+    local invisPP = nil
+    if typeof(plr) == "Instance" then
+        local okInv, invVal = pcall(function()
+            return plr:GetAttribute("SPTS_Invisible")
+        end)
+        if okInv and type(invVal) == "number" and invVal > 0 and invVal == invVal and invVal ~= math.huge then
+            invisPP = invVal
+        end
+    end
+    local tp = decTp or (lbStats and lbStats.tp) or nil
+    local fs = (lbStats and lbStats.fs) or nil
+    local bt = (lbStats and lbStats.bt) or (estBT > 0 and estBT or nil)
+    local pp = (lbStats and lbStats.pp) or invisPP or nil
+    local myTp = tonumber(State.getStat("TP")) or 0
+    local powerRatio = (tp and tp > 0 and myTp > 0) and (tp / myTp) or nil
+    local myMaxHp = tonumber(State.getPlayerRealMaxHp(LocalPlayer)) or ((tonumber(State.getStat("BT")) or 0) * 10)
+    local isGlassCannon = (estBT > 0 and (
+        (fs ~= nil and fs >= estBT * 5)
+        or (tp ~= nil and tp >= estBT * 5)
+        or (observedDmg > 0 and myMaxHp > 0 and observedDmg >= myMaxHp * 0.25)
+    )) == true
+    local source = decSource or (lbStats and "Leaderboard" or (estBT > 0 and "MaxHP" or "Unknown"))
+    return {
+        tp = tp,
+        fs = fs,
+        bt = bt,
+        pp = pp,
+        estBT = estBT,
+        maxHp = maxHp,
+        observedDmg = observedDmg,
+        lbPlace = lbTag and lbTag.place or nil,
+        lbBoard = lbTag and lbTag.board or nil,
+        isPowerBoard = lbTag and lbTag.isPowerBoard == true or false,
+        powerSenseWeak = (psTarget ~= nil and psTarget.isWeaker ~= false),
+        powerSenseActive = psActive,
+        invisPP = invisPP,
+        powerRatio = powerRatio,
+        isGlassCannon = isGlassCannon,
+        source = source,
+    }
 end
 
 function State.getPlayerPowerRatio(plr)
@@ -1540,6 +1730,10 @@ local function resolveRankInfoTable()
     if type(cachedRankInfo) == "table" then
         return cachedRankInfo
     end
+    local now = os.clock()
+    if (powerIntelCache.rankInfoFailedAt or 0) > 0 and (now - powerIntelCache.rankInfoFailedAt) < 15.0 then
+        return nil
+    end
     local ok, tbl = pcall(function()
         local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
         local ls = ps and ps:FindFirstChild("LocalScript")
@@ -1558,15 +1752,8 @@ local function resolveRankInfoTable()
             end
         end
         local okReq, rc = pcall(require, rcMod)
-        if type(setter) == "function" then
-            local target = math.max(prevId or 8, 8)
-            if not pcall(setter, target) then
-                if prevId and prevId ~= target then
-                    pcall(setter, prevId)
-                else
-                    pcall(setter, 8)
-                end
-            end
+        if type(setter) == "function" and prevId ~= nil then
+            pcall(setter, prevId)
         end
         if not okReq then
             return nil
@@ -1583,8 +1770,10 @@ local function resolveRankInfoTable()
     end)
     if ok and type(tbl) == "table" then
         cachedRankInfo = tbl
+        powerIntelCache.rankInfoFailedAt = 0
         return tbl
     end
+    powerIntelCache.rankInfoFailedAt = now
     return nil
 end
 
@@ -1685,7 +1874,7 @@ function State.getNextRankProgress()
     }
 end
 
-function State.getRankTokenPerMin()
+local function readRankTokenPerMinDirect()
     local rt = v138State.rankTokens
     if rt.loaded == true and (tonumber(rt.effectivePerMin) or 0) > 0 then
         return math.floor(rt.effectivePerMin + 0.5)
@@ -1722,8 +1911,22 @@ function State.getRankTokenPerMin()
             end
         end
     end
-    local steadyPerSec = State.getSteadyTokenRatePerSec()
-    if steadyPerSec and steadyPerSec > 0 then
+    return 0
+end
+
+function State.getRankTokenPerMin()
+    local direct = readRankTokenPerMinDirect()
+    if direct > 0 then
+        return direct
+    end
+    local rt = v138State.rankTokens
+    if rt.inRankTokenLookup == true then
+        return 0
+    end
+    rt.inRankTokenLookup = true
+    local okSteady, steadyPerSec = pcall(State.getSteadyTokenRatePerSec)
+    rt.inRankTokenLookup = false
+    if okSteady and type(steadyPerSec) == "number" and steadyPerSec > 0 then
         return math.floor(steadyPerSec * 60 + 0.5)
     end
     return 0
@@ -1949,12 +2152,16 @@ function State.setGuardianShatterHandler(fn)
     v138State.guardian.onShatter = (type(fn) == "function") and fn or nil
 end
 
+function State.setResistanceHandler(fn)
+    v138State.resistanceHandler = type(fn) == "function" and fn or nil
+end
+
 function State.getGuardianInfo()
     local g = v138State.guardian
     local now = os.clock()
     local activeCount = 0
     for uid, entry in pairs(g.activeLinks) do
-        if (not entry) or (now - (tonumber(entry.seenAt) or 0)) > 25 or (not entry.guardian) or (not entry.guardian.Parent) then
+        if (not entry) or (now - (tonumber(entry.seenAt) or 0)) > 120 or (not entry.guardian) or (not entry.guardian.Parent) then
             g.activeLinks[uid] = nil
         else
             activeCount = activeCount + 1
@@ -1964,6 +2171,7 @@ function State.getGuardianInfo()
         unlocked = g.unlocked == true,
         guardingName = g.guardingName,
         guardedByName = g.guardedByName,
+        guardedByList = g.guardedByList,
         mission1Pts = tonumber(g.mission1Pts) or 0,
         mission1Goal = math.max(1, tonumber(g.mission1Goal) or 500),
         mission2Min = tonumber(g.mission2Min) or 0,
@@ -1986,7 +2194,7 @@ function State.getPlayerGuardian(plr)
     local links = v138State.guardian.activeLinks
     local now = os.clock()
     for keyUid, entry in pairs(links) do
-        if (not entry) or (now - (tonumber(entry.seenAt) or 0)) > 25 or (not entry.guardian) or (not entry.guardian.Parent) then
+        if (not entry) or (now - (tonumber(entry.seenAt) or 0)) > 120 or (not entry.guardian) or (not entry.guardian.Parent) then
             links[keyUid] = nil
         end
     end
@@ -2092,13 +2300,18 @@ function State.getMultiplierBreakdown(statCode)
     local priceKey = "Next_" .. stat .. "Multiplier_Price"
     local nextKey = "Next_" .. stat .. "Multiplier_Multi"
     local rawBase, rawPaid, rawPrice, rawNext = nil, nil, nil, nil
-    for _, cand in ipairs({ State.getClientData(), mirroredData }) do
+    local liveData = State.getClientData()
+    local liveInv = (type(liveData) == "table" and type(liveData.Inventory) == "table") and liveData.Inventory or nil
+    if liveInv ~= nil then
+        rawPaid = liveInv[paidKey] or 0
+    end
+    for _, cand in ipairs({ liveData, mirroredData }) do
         if type(cand) == "table" then
             local inv = type(cand.Inventory) == "table" and cand.Inventory or nil
             if rawBase == nil then
                 rawBase = (inv and inv[multKey] ~= nil) and inv[multKey] or cand[multKey]
             end
-            if rawPaid == nil then
+            if rawPaid == nil and liveInv == nil then
                 rawPaid = (inv and inv[paidKey] ~= nil) and inv[paidKey] or cand[paidKey]
             end
             if rawPrice == nil then
@@ -2144,7 +2357,7 @@ function State.getMultiplierBreakdown(statCode)
         effectiveMulti = effectiveMulti,
         paidRatio = paidRatio,
         isPartial = (paid > 0 and remainingPrice > 0 and nextMulti > base),
-        isMaxed = (fullPrice <= 0 or fullPrice >= math.huge or nextMulti <= base),
+        isMaxed = (fullPrice >= 1e30 or (nextMulti > 0 and nextMulti <= base)),
     }
 end
 
@@ -2384,6 +2597,15 @@ function State.releaseActionLock(owner)
     return false
 end
 
+function State.renewActionLock(ttlSec)
+    local now = os.clock()
+    if actionLockState.owner ~= nil and actionLockState.expiresAt > now then
+        actionLockState.expiresAt = math.max(actionLockState.expiresAt, now + math.max(0.1, tonumber(ttlSec) or 5.0))
+        return true
+    end
+    return false
+end
+
 function State.isActionLockedByOther(owner)
     local key = tostring(owner or "")
     local now = os.clock()
@@ -2423,14 +2645,15 @@ function State.fireRemote(payload, opts)
     if (not isPriority) and #timestamps >= remoteRateState.maxPerSec then
         return false, "rate_limited"
     end
+    if isPriority and #timestamps >= (remoteRateState.maxPriorityPerSec or 36) then
+        return false, "priority_rate_limited"
+    end
     local ok, err = pcall(function()
         remote:FireServer(payload)
     end)
     if ok then
         State.remoteCount = State.remoteCount + 1
-        if not isPriority then
-            table.insert(timestamps, now)
-        end
+        table.insert(timestamps, now)
     end
     return ok, err
 end
@@ -2493,7 +2716,7 @@ function State.setActiveTrainStats(primaryStat, dualStat, ...)
     State.activeTrainDualStat = (type(dualStat) == "string" and #dualStat > 0) and dualStat or nil
     if extraCount >= 1 then
         State.activeTrainReason = (type(reason) == "string" and #reason > 0) and reason or nil
-    elseif not State.activeTrainStat then
+    else
         State.activeTrainReason = nil
     end
     if extraCount >= 2 then
@@ -2505,7 +2728,9 @@ function State.setActiveTrainStats(primaryStat, dualStat, ...)
         State.lastTrainStat = State.activeTrainStat
         State.lastTrainDualStat = State.activeTrainDualStat
         State.lastTrainReason = State.activeTrainReason
-        State.lastLongTermTrainStat = State.longTermTrainStat
+        if State.longTermTrainStat ~= nil then
+            State.lastLongTermTrainStat = State.longTermTrainStat
+        end
         State.lastTrainStatAt = os.clock()
     end
 end
@@ -2721,12 +2946,12 @@ function State.getRollingRatePerSec(statCode, strictRolling)
 end
 
 function State.getSteadyTokenBurstCap()
-    local rankTokMin = tonumber(State.getRankTokenPerMin()) or 0
+    local rankTokMin = tonumber(readRankTokenPerMinDirect()) or 0
     return math.max(STEADY_TOKEN_BURST_CAP, math.floor(rankTokMin * 2.5))
 end
 
 function State.getSteadyTokenRatePerSec()
-    local rankTokMin = tonumber(State.getRankTokenPerMin()) or 0
+    local rankTokMin = tonumber(readRankTokenPerMinDirect()) or 0
     local rankBaseline = math.max(0, rankTokMin / 60)
     if #steadyTokenEvents == 0 or steadyTokenWindowStartAt <= 0 then
         return rankBaseline
@@ -3007,6 +3232,12 @@ function State.isFriendCached(plr, defaultWhilePending)
         return true
     end
     local uid = plr.UserId
+    if friendCache[uid] == true then
+        return true
+    end
+    if powerIntelCache.friendsAsyncLoaded == true then
+        return false
+    end
     if friendCache[uid] ~= nil then
         return friendCache[uid]
     end
@@ -3193,6 +3424,20 @@ local function onMirroredClientEvent(...)
             g.mission2Goal = math.max(1, tonumber(m2.Goal) or 300)
             g.powerSenseUnlocked = m2.Has == true
         end
+        local guardedByRaw = args[10]
+        local guardedByList = {}
+        if type(guardedByRaw) == "table" then
+            for _, item in ipairs(guardedByRaw) do
+                if type(item) == "string" and #item > 0 then
+                    table.insert(guardedByList, item)
+                elseif typeof(item) == "Instance" and item:IsA("Player") then
+                    table.insert(guardedByList, item.Name)
+                elseif type(item) == "table" and type(item.Name) == "string" and #item.Name > 0 then
+                    table.insert(guardedByList, item.Name)
+                end
+            end
+        end
+        g.guardedByList = guardedByList
     elseif ev == "GuardianLink" then
         local function resolvePlayerRef(ref)
             if typeof(ref) == "Instance" and ref:IsA("Player") then
@@ -3287,6 +3532,45 @@ local function onMirroredClientEvent(...)
             end
         end
         ps.targets = rebuilt
+    elseif ev == "BoardPage" then
+        local boardKey = string.upper(tostring(args[2] or ""))
+        local rows = args[4]
+        local targetMap = nil
+        if boardKey == "TP" or boardKey == "TOTALPOWER" then
+            targetMap = powerIntelCache.lbMap
+        elseif boardKey == "FS" or boardKey == "FISTSTRENGTH" then
+            targetMap = powerIntelCache.fsMap
+        elseif boardKey == "BT" or boardKey == "BODYTOUGHNESS" then
+            targetMap = powerIntelCache.btMap
+        elseif boardKey == "PP" or boardKey == "PSYCHICPOWER" then
+            targetMap = powerIntelCache.ppMap
+        end
+        if type(targetMap) == "table" and type(rows) == "table" then
+            for _, row in ipairs(rows) do
+                if type(row) == "table" then
+                    local rawName = row.name or row.Name or row.PlayerName or row.UserName or row[1]
+                    local rawNum = tonumber(row.rawNum or row.NumRaw or row.Value or row.Score or row[2])
+                    if rawNum == nil then
+                        local strVal = row.Score or row.Value or row[2]
+                        if type(strVal) == "string" then
+                            rawNum = State.parseShorthand(strVal)
+                        end
+                    end
+                    local cleanName = normalizeLeaderboardName(rawName)
+                    if #cleanName > 0 and rawNum and rawNum > 0 and rawNum == rawNum and rawNum ~= math.huge then
+                        if targetMap[cleanName] == nil then
+                            targetMap[cleanName] = rawNum
+                        end
+                    end
+                end
+            end
+        end
+    elseif ev == "Warning_EnemyTooStrong_Handler" or ev == "SkillResistance_Handler" then
+        v138State.lastResistanceAt = os.clock()
+        v138State.lastResistanceEvent = ev
+        if type(v138State.resistanceHandler) == "function" then
+            pcall(v138State.resistanceHandler, ev, args[2])
+        end
     end
 end
 
@@ -3496,6 +3780,23 @@ function State.resetDeltaKeyTimer(durationSec, source)
     local nowSec = os.time()
     local dur = math.clamp(tonumber(durationSec) or DELTA_KEY_DEFAULT_DURATION_SEC, 3600, 86400 * 7)
     local src = tostring(source or "manual_reset")
+    local existingLicenseHash = nil
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local okEx, exists = pcall(isfile, DELTA_KEY_STATE_PATH)
+            if okEx and exists then
+                local okRd, raw = pcall(readfile, DELTA_KEY_STATE_PATH)
+                if okRd and type(raw) == "string" and #raw > 0 then
+                    local okDec, decoded = pcall(function()
+                        return HttpService:JSONDecode(raw)
+                    end)
+                    if okDec and type(decoded) == "table" and type(decoded.licenseHash) == "string" and #decoded.licenseHash > 0 then
+                        existingLicenseHash = decoded.licenseHash
+                    end
+                end
+            end
+        end)
+    end
     deltaKeyState.loaded = true
     deltaKeyState.lastReloadAt = os.clock()
     deltaKeyState.renewedAt = nowSec
@@ -3511,6 +3812,9 @@ function State.resetDeltaKeyTimer(durationSec, source)
         source = src,
         updatedAt = nowSec,
     }
+    if existingLicenseHash ~= nil then
+        payload.licenseHash = existingLicenseHash
+    end
     local wroteOk = false
     if type(writefile) == "function" then
         ensureDiagnosticsDir()
@@ -3582,12 +3886,17 @@ end
 function State.init()
     State.running = true
     State.paused = false
+    State.updateGuardPaused = false
+    State.updateGuardInfo = nil
     State.activeTrainStat = nil
     State.activeTrainDualStat = nil
     State.activeTrainReason = nil
     State.longTermTrainStat = nil
+    State.lastTrainStat = nil
+    State.lastTrainDualStat = nil
     State.lastTrainReason = nil
     State.lastLongTermTrainStat = nil
+    State.lastTrainStatAt = 0
     State.hopCount = 0
     State.isDead = false
     State.isKillingIntentActive = false
@@ -3602,6 +3911,11 @@ function State.init()
     State.isSoulAttacking = false
     State.isQuestTalking = false
     State.questTalkTarget = nil
+    State.isRollingPack = false
+    State.isRepAmbushing = false
+    State.lastLocalSkillCastAt = 0
+    State.lastFarmAnchor = nil
+    State.remoteCount = 0
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil
     State.rejoinHookActive = false
@@ -3639,9 +3953,16 @@ function State.init()
     remoteRateState.timestamps = {}
     actionLockState.owner = nil
     actionLockState.expiresAt = 0
-    friendCache = {}
     friendPending = {}
     friendRetryAt = {}
+    powerIntelCache.observedOffense = {}
+    powerIntelCache.deepScan = {
+        boardIdx = 1,
+        page = 2,
+        lastReqAt = 0,
+        cooldownUntil = 0,
+    }
+    powerIntelCache.rankInfoFailedAt = 0
     mirroredData = {}
     mirroredSkins = {}
     State.resetRollingSamples()
@@ -3660,38 +3981,154 @@ function State.init()
     v138State = createV138State()
     State.captureBaseline()
 
-    local remote = State.getRemote()
-    if remote and remote:IsA("RemoteEvent") then
-        local okConn, rConn = pcall(function()
-            return remote.OnClientEvent:Connect(onMirroredClientEvent)
-        end)
-        if okConn and rConn then
-            table.insert(connections, rConn)
-        end
-    end
-
-    local tcRemote = ReplicatedStorage:FindFirstChild("TimeCoinRemote")
-    if tcRemote and tcRemote:IsA("RemoteEvent") then
-        local okTcConn, tcConn = pcall(function()
-            return tcRemote.OnClientEvent:Connect(onTimeCoinClientEvent)
-        end)
-        if okTcConn and tcConn then
-            table.insert(connections, tcConn)
-        end
-        task.defer(function()
-            pcall(function()
-                tcRemote:FireServer("State")
+    local function bindMainRemote(rem)
+        if rem and rem:IsA("RemoteEvent") then
+            local okConn, rConn = pcall(function()
+                return rem.OnClientEvent:Connect(onMirroredClientEvent)
             end)
+            if okConn and rConn then
+                table.insert(connections, rConn)
+                return true
+            end
+        end
+        return false
+    end
+
+    local function bindTimeCoinRemote(tcRem)
+        if tcRem and tcRem:IsA("RemoteEvent") then
+            local okTcConn, tcConn = pcall(function()
+                return tcRem.OnClientEvent:Connect(onTimeCoinClientEvent)
+            end)
+            if okTcConn and tcConn then
+                table.insert(connections, tcConn)
+                task.defer(function()
+                    pcall(function()
+                        tcRem:FireServer("State")
+                    end)
+                end)
+                return true
+            end
+        end
+        return false
+    end
+
+    local mainBound = bindMainRemote(State.getRemote())
+    local tcBound = bindTimeCoinRemote(ReplicatedStorage:FindFirstChild("TimeCoinRemote"))
+    if (not mainBound) or (not tcBound) then
+        task.spawn(function()
+            for _ = 1, 20 do
+                if not State.running then
+                    return
+                end
+                task.wait(0.5)
+                if not mainBound then
+                    mainBound = bindMainRemote(State.getRemote())
+                end
+                if not tcBound then
+                    tcBound = bindTimeCoinRemote(ReplicatedStorage:FindFirstChild("TimeCoinRemote"))
+                end
+                if mainBound and tcBound then
+                    return
+                end
+            end
         end)
     end
 
-    for _, plr in ipairs(Players:GetPlayers()) do
-        State.isFriendCached(plr, false)
+    local FRIENDS_CACHE_PATH = "GenesisHub/cache/friends.json"
+    local localUid = LocalPlayer and LocalPlayer.UserId or 0
+    if localUid > 0 and type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local okEx, exists = pcall(isfile, FRIENDS_CACHE_PATH)
+            if okEx and exists then
+                local okRd, raw = pcall(readfile, FRIENDS_CACHE_PATH)
+                if okRd and type(raw) == "string" and #raw > 0 then
+                    local okDec, decoded = pcall(function()
+                        return HttpService:JSONDecode(raw)
+                    end)
+                    if okDec and type(decoded) == "table"
+                        and tonumber(decoded.userId) == localUid
+                        and (os.time() - (tonumber(decoded.savedAt) or 0)) < 86400
+                        and type(decoded.friends) == "table"
+                    then
+                        for _, fUid in ipairs(decoded.friends) do
+                            local nUid = tonumber(fUid)
+                            if nUid and nUid > 0 then
+                                friendCache[nUid] = true
+                            end
+                        end
+                    end
+                end
+            end
+        end)
     end
-    local plrAddedConn = Players.PlayerAdded:Connect(function(plr)
-        State.isFriendCached(plr, false)
+    if localUid > 0 then
+        task.spawn(function()
+            local okPages, pages = pcall(function()
+                return Players:GetFriendsAsync(localUid)
+            end)
+            if not okPages or not pages then
+                return
+            end
+            local loadedIds = {}
+            local freshMap = {}
+            local pageCount = 0
+            while pageCount < 30 do
+                if not State.running then
+                    return
+                end
+                pageCount = pageCount + 1
+                local okCur, items = pcall(function()
+                    return pages:GetCurrentPage()
+                end)
+                if okCur and type(items) == "table" then
+                    for _, info in ipairs(items) do
+                        local fUid = type(info) == "table" and tonumber(info.Id) or nil
+                        if fUid and fUid > 0 and not freshMap[fUid] then
+                            freshMap[fUid] = true
+                            friendCache[fUid] = true
+                            table.insert(loadedIds, fUid)
+                        end
+                    end
+                end
+                if pages.IsFinished then
+                    break
+                end
+                task.wait(0.15)
+                local okNext = pcall(function()
+                    pages:AdvanceToNextPageAsync()
+                end)
+                if not okNext then
+                    break
+                end
+            end
+            powerIntelCache.friendsAsyncLoaded = true
+            if type(writefile) == "function" then
+                ensureCacheDir()
+                local okEnc, json = pcall(function()
+                    return HttpService:JSONEncode({
+                        userId = localUid,
+                        savedAt = os.time(),
+                        friends = loadedIds,
+                    })
+                end)
+                if okEnc and type(json) == "string" then
+                    pcall(writefile, FRIENDS_CACHE_PATH, json)
+                end
+            end
+        end)
+    end
+
+    local plrRemConn = Players.PlayerRemoving:Connect(function(plr)
+        if plr and plr.UserId ~= nil then
+            local uid = plr.UserId
+            if friendCache[uid] == false then
+                friendCache[uid] = nil
+            end
+            friendPending[uid] = nil
+            friendRetryAt[uid] = nil
+        end
     end)
-    table.insert(connections, plrAddedConn)
+    table.insert(connections, plrRemConn)
 
     if LocalPlayer then
         if LocalPlayer.Character then
@@ -3711,12 +4148,17 @@ end
 
 function State.destroy()
     State.running = false
+    State.updateGuardPaused = false
+    State.updateGuardInfo = nil
     State.activeTrainStat = nil
     State.activeTrainDualStat = nil
     State.activeTrainReason = nil
     State.longTermTrainStat = nil
+    State.lastTrainStat = nil
+    State.lastTrainDualStat = nil
     State.lastTrainReason = nil
     State.lastLongTermTrainStat = nil
+    State.lastTrainStatAt = 0
     State.hopCount = 0
     State.isCombatEngaged = false
     State.isDumbbellMobSync = false
@@ -3726,6 +4168,11 @@ function State.destroy()
     State.isKillingIntentActive = false
     State.isQuestTalking = false
     State.questTalkTarget = nil
+    State.isRollingPack = false
+    State.isRepAmbushing = false
+    State.lastLocalSkillCastAt = 0
+    State.lastFarmAnchor = nil
+    State.remoteCount = 0
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil
     State.rejoinHookActive = false
@@ -3757,7 +4204,6 @@ function State.destroy()
     remoteRateState.timestamps = {}
     actionLockState.owner = nil
     actionLockState.expiresAt = 0
-    friendCache = {}
     friendPending = {}
     friendRetryAt = {}
     powerIntelCache.lbMap = {}
@@ -3767,6 +4213,14 @@ function State.destroy()
     powerIntelCache.boardCounts = { tp = 0, fs = 0, bt = 0, pp = 0 }
     powerIntelCache.lbRefreshedAt = 0
     powerIntelCache.lbCount = 0
+    powerIntelCache.observedOffense = {}
+    powerIntelCache.deepScan = {
+        boardIdx = 1,
+        page = 2,
+        lastReqAt = 0,
+        cooldownUntil = 0,
+    }
+    powerIntelCache.rankInfoFailedAt = 0
     antiBanStats = {
         nativeTpCount = 0,
         flyGlideCount = 0,
