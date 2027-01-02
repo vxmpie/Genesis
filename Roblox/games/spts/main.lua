@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v10.0.0",
-    commit = "3d91d81",
-    builtAt = "2027-01-02 16:45",
+    commit = "713b91f",
+    builtAt = "2027-01-02 16:58",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "713b91f", date = "2027-01-02", message = "feat(spts): v10.2 Phase 9A export Hero/Partial-Pay telemetry and add safe public M2 Guardian unlocker" },
+        { hash = "fe72f00", date = "2027-01-02", message = "chore(spts): rebuild main.lua bundle for v10.2 Phase 8C (3d91d81)" },
         { hash = "3d91d81", date = "2027-01-02", message = "feat(spts): v10.2 Phase 8C quick pause pill, 0ms hop-hold, Hero Rep command card & release" },
         { hash = "5e6750e", date = "2027-01-02", message = "feat(spts): v10.2 Phase 8B predator shield, natural sniper PvP, anti-277 hop & periodic quest yield" },
         { hash = "60b70db", date = "2027-01-02", message = "fix(dashboard): use license content-hash for Delta key timer and fast-path Error 277 recovery" },
         { hash = "f36cdb9", date = "2027-01-02", message = "build(spts): rebuild main.lua at aa81ab6" },
         { hash = "aa81ab6", date = "2027-01-02", message = "fix(spts): align lazy boot logo button to Obsidian native top-left (6, 6) placement" },
         { hash = "c5b1740", date = "2027-01-02", message = "fix(dashboard): update Discord SPTS Hero reputation titles to all 22 tiers" },
-        { hash = "371ceca", date = "2027-01-02", message = "build(spts): rebuild main.lua bundle at 2152626" },
-        { hash = "2152626", date = "2027-01-02", message = "feat(spts): v10.1 Phase 7B Apex Hero UI, audit guards, Obsidian lazy-logo parity & release" },
     },
 }
 end
@@ -13586,6 +13586,7 @@ local DEFAULTS = {
     surv_threat_alert_action = "Alert Only",
     surv_f2p_guard = true,
     surv_auto_guard_squad = false,
+    surv_auto_guard_public_m2 = false,
     surv_auto_power_sense = true,
     squad_prevent_ally_dmg = true,
     squad_hide_online = false,
@@ -42422,7 +42423,9 @@ function SurvivalService.bind(newCtx)
         gap.powerSenseUnlocked = psUnlocked
         gap.targetName = gInfo and gInfo.guardingName or nil
 
-        if Config.get("surv_auto_guard_squad") ~= true then
+        local allowSquad = Config.get("surv_auto_guard_squad") == true
+        local allowPublicM2 = Config.get("surv_auto_guard_public_m2") == true
+        if (not allowSquad) and (not allowPublicM2) then
             gap.active = false
             gap.status = psUnlocked and "M2 Done" or "Disabled"
             return false
@@ -42464,39 +42467,62 @@ function SurvivalService.bind(newCtx)
             return false
         end
         local safePart = Registry.getSafeZonePart()
+        local myPP = tonumber(State.getStat("PP")) or 0
         local bestCandidate = nil
+        local bestPriority = 99
         local bestDist = 56
+        local bestIsSquad = false
         for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer and KillLogService.isSameSquadMember(plr) then
-                local char = plr.Character
-                local hum = char and char:FindFirstChildOfClass("Humanoid")
-                local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                if hum and hum.Health > 0 and hrp then
-                    local inSafe = (char:FindFirstChild("SafeZoneShield") ~= nil)
-                        or (safePart ~= nil and Movement.isInsideBox(hrp.Position, safePart, 1.5))
-                    local isVillainSquad = (State.getPlayerReputation(plr) < 0)
-                    local alreadyGuarded = (type(State.getPlayerGuardian) == "function" and State.getPlayerGuardian(plr) ~= nil)
-                        or (plr:GetAttribute("GuardedBy") ~= nil and tostring(plr:GetAttribute("GuardedBy")) ~= "")
-                        or (char:FindFirstChild("GuardianShield") ~= nil)
-                    local dist = (hrp.Position - myHrp.Position).Magnitude
-                    if (not inSafe) and (not isVillainSquad) and (not alreadyGuarded) and dist <= bestDist then
-                        bestDist = dist
-                        bestCandidate = plr
+            if plr ~= LocalPlayer then
+                local isSquad = KillLogService.isSameSquadMember(plr)
+                local isFriend = (not isSquad) and State.isFriendCached(plr, false)
+                local rep = tonumber(State.getPlayerReputation(plr)) or 0
+                local candidatePriority = nil
+                if isSquad then
+                    candidatePriority = 1
+                elseif isFriend then
+                    candidatePriority = 2
+                elseif allowPublicM2 and rep >= 0 then
+                    candidatePriority = 3
+                end
+                if candidatePriority ~= nil then
+                    local char = plr.Character
+                    local hum = char and char:FindFirstChildOfClass("Humanoid")
+                    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                    if hum and hum.Health > 0 and hrp then
+                        local inSafe = (char:FindFirstChild("SafeZoneShield") ~= nil)
+                            or (safePart ~= nil and Movement.isInsideBox(hrp.Position, safePart, 1.5))
+                        local isVillain = (rep < 0)
+                        local isNemesis = (type(KillLogService.isNemesis) == "function") and KillLogService.isNemesis(plr)
+                        local isApexThreat = (type(evadeState.isDeadlyApexChaser) == "function") and select(1, evadeState.isDeadlyApexChaser(plr, myPP, safePart)) == true
+                        local alreadyGuarded = (type(State.getPlayerGuardian) == "function" and State.getPlayerGuardian(plr) ~= nil)
+                            or (plr:GetAttribute("GuardedBy") ~= nil and tostring(plr:GetAttribute("GuardedBy")) ~= "")
+                            or (char:FindFirstChild("GuardianShield") ~= nil)
+                        local dist = (hrp.Position - myHrp.Position).Magnitude
+                        if (not inSafe) and (not isVillain) and (not isNemesis) and (not isApexThreat) and (not alreadyGuarded) and dist <= 56 then
+                            if candidatePriority < bestPriority or (candidatePriority == bestPriority and dist < bestDist) then
+                                bestPriority = candidatePriority
+                                bestDist = dist
+                                bestCandidate = plr
+                                bestIsSquad = isSquad
+                            end
+                        end
                     end
                 end
             end
         end
         if bestCandidate then
             tsState.lastGuardSquadFireAt = now
+            local statusLabel = "Auto-guarding " .. bestCandidate.Name .. (bestIsSquad and " (Squad)" or " (Public M2)")
             gap.active = true
             gap.targetName = bestCandidate.Name
-            gap.status = "Linking " .. bestCandidate.Name
+            gap.status = statusLabel
             State.fireRemote({ "Guardian_Request", bestCandidate })
-            Watcher.recordAction("GUARDIAN", "Auto-guarding squadmate " .. bestCandidate.Name)
+            Watcher.recordAction("GUARDIAN", statusLabel)
             return true
         end
         gap.active = false
-        gap.status = "No Squadmate in 56m"
+        gap.status = allowPublicM2 and "No Safe Target in 56m" or "No Squadmate in 56m"
         return false
     end
 
@@ -56720,6 +56746,7 @@ local function buildStealthBootSubTab(ctx, box)
         Theme.bindDependency(hub, ghostDep, { { travelModeDd or "surv_travel_mode", "Ghost-Step (Safe)" } })
     end
     Theme.addToggle(box, "surv_auto_guard_squad", "Auto-Guard Squadmate (Mission 2)", "Automatically guard a nearby squadmate to advance Guardian Mission 2")
+    Theme.addToggle(box, "surv_auto_guard_public_m2", "Auto-Guard Public Innocent/Hero (M2 Power Sense)", "Only targets safe non-Villain, non-Nemesis players within 56m outside SafeZone and auto-stops once Power Sense (300m) unlocks")
     Theme.addToggle(box, "surv_auto_power_sense", "Auto PowerSense Intel", "Automatically activate PowerSense once unlocked and feed intel into RadarService")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
 
@@ -67768,6 +67795,43 @@ function Watcher.dumpNow()
                 local okPs, ps = pcall(rs.getPvpHunterStats)
                 if okPs then
                     return ps
+                end
+            end
+            return nil
+        end)(),
+        heroGrind = (function()
+            local okRs, rs = pcall(require, "services/rep_service")
+            if okRs and type(rs) == "table" and type(rs.getHeroGrindStats) == "function" then
+                local okHg, hg = pcall(rs.getHeroGrindStats)
+                if okHg then
+                    return hg
+                end
+            end
+            return nil
+        end)(),
+        heroRepBreakdown = (function()
+            if type(State.getHeroRepBreakdown) == "function" then
+                local okHb, hb = pcall(State.getHeroRepBreakdown)
+                if okHb then
+                    return hb
+                end
+            end
+            return nil
+        end)(),
+        partialMulti = (function()
+            if type(State.getMultiplierBreakdown) == "function" then
+                local activeStat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+                local okPm, bd = pcall(State.getMultiplierBreakdown, activeStat)
+                if okPm and type(bd) == "table" then
+                    return {
+                        stat = activeStat,
+                        base = tonumber(bd.base) or 1,
+                        nextMulti = tonumber(bd.nextMulti) or 0,
+                        paid = tonumber(bd.paid) or 0,
+                        cost = tonumber(bd.fullPrice) or 0,
+                        paidPct = math.floor(((tonumber(bd.paidRatio) or 0) * 1000) + 0.5) / 10,
+                        effectiveMulti = tonumber(bd.effectiveMulti) or (tonumber(bd.base) or 1),
+                    }
                 end
             end
             return nil
