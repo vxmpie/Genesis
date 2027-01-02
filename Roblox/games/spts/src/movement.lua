@@ -150,7 +150,7 @@ local function pollArrival(targetPos, maxWaitSec, tol, myGen)
     end
 end
 
-local function runFlyGlide(targetPos, restoreAirborne, myGen, arrivalTol)
+local function runFlyGlide(targetPos, restoreAirborne, myGen, arrivalTol, lockOwnerAtStart)
     local hrp = State.getHRP()
     local hum = State.getHumanoid()
     if not hrp or not hum or hum.Health <= 0 then
@@ -158,6 +158,10 @@ local function runFlyGlide(targetPos, restoreAirborne, myGen, arrivalTol)
     end
     if myGen ~= nil and myGen ~= tpGeneration then
         return false
+    end
+    local expectedLockOwner = lockOwnerAtStart
+    if expectedLockOwner == nil and type(State.getActionLockOwner) == "function" then
+        expectedLockOwner = State.getActionLockOwner()
     end
     local clientData = State.getClientData()
     local serverFlySpeed = (type(clientData) == "table" and tonumber(clientData.FlySpeed)) or 300
@@ -222,8 +226,8 @@ local function runFlyGlide(targetPos, restoreAirborne, myGen, arrivalTol)
             local now = os.clock()
             if (now - lastLockRenewAt) >= 0.40 then
                 lastLockRenewAt = now
-                if State.renewActionLock then
-                    State.renewActionLock(2.5)
+                if expectedLockOwner ~= nil and State.renewActionLock then
+                    State.renewActionLock(2.5, expectedLockOwner)
                 end
             end
             local curHrp = State.getHRP()
@@ -406,16 +410,6 @@ local function ensureSkyPad()
         end)
         skyPad = nil
     end
-    local existing = targetParent and targetParent:FindFirstChild(SKY_PAD_NAME) or nil
-    if existing and existing:IsA("BasePart") then
-        local okExist = pcall(function()
-            existing.CanCollide = true
-        end)
-        if okExist then
-            skyPad = existing
-            return skyPad
-        end
-    end
     local part = Instance.new("Part")
     part.Name = SKY_PAD_NAME
     part.Size = SKY_PAD_SIZE
@@ -565,6 +559,7 @@ function Movement.tpTo(targetCFrame, opts)
     end
     tpGeneration = tpGeneration + 1
     local myGen = tpGeneration
+    local lockOwnerAtStart = (type(State.getActionLockOwner) == "function") and State.getActionLockOwner() or nil
 
     local allowLowY = type(opts) == "table" and opts.allowLowY == true
     local safeCf = Movement.clampToWorldBounds(targetCFrame, allowLowY)
@@ -710,8 +705,8 @@ function Movement.tpTo(targetCFrame, opts)
                                     aborted = true
                                     break
                                 end
-                                if State.renewActionLock then
-                                    State.renewActionLock(2.5)
+                                if lockOwnerAtStart ~= nil and State.renewActionLock then
+                                    State.renewActionLock(2.5, lockOwnerAtStart)
                                 end
                                 local slice = math.min(0.05, waitLeft)
                                 task.wait(slice)
@@ -757,8 +752,8 @@ function Movement.tpTo(targetCFrame, opts)
                             nativeTpAsyncFired = true
                             break
                         end
-                        if State.renewActionLock then
-                            State.renewActionLock(2.5)
+                        if lockOwnerAtStart ~= nil and State.renewActionLock then
+                            State.renewActionLock(2.5, lockOwnerAtStart)
                         end
                         local legTol = isFinalLeg and arrivalTol or 22
                         local arrived, arrivalErr = pollArrival(hopPos, 0.32, legTol, myGen)
@@ -793,7 +788,7 @@ function Movement.tpTo(targetCFrame, opts)
                 or State.isDead
                 or State.isEvading
                 or State.isUltraInstinctDodging
-            if unequippedTemp and (not isEmergencyAbort) and type(tempWeightHandler) == "function" then
+            if unequippedTemp and (not isEmergencyAbort) and myGen == tpGeneration and type(tempWeightHandler) == "function" then
                 if State.paused ~= true then
                     pcall(tempWeightHandler, prevW)
                 end
@@ -844,7 +839,7 @@ function Movement.tpTo(targetCFrame, opts)
             and (type(opts) ~= "table" or opts.allowFlyGlide ~= false)
         then
             ghostAttempted = true
-            local glideOk = runFlyGlide(safeCf.Position, useSky, myGen, arrivalTol)
+            local glideOk = runFlyGlide(safeCf.Position, useSky, myGen, arrivalTol, lockOwnerAtStart)
             if myGen ~= tpGeneration or State.isDead or State.isEvading or State.isUltraInstinctDodging then
                 return false
             end

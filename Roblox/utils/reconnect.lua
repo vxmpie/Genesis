@@ -334,12 +334,16 @@ local function executeRejoin(reason)
     _G.GenesisRejoining = true
     runtimeState.rejoinAttemptId = (runtimeState.rejoinAttemptId or 0) + 1
     local myAttemptId = runtimeState.rejoinAttemptId
+    local myToken = runtimeState.sessionToken
     local cleanReason = tostring(reason or "Connection lost")
     warn("[GENESIS AUTO-RECONNECT] Triggered: " .. cleanReason)
 
-    task.delay(15, function()
-        if runtimeState.rejoinAttemptId == myAttemptId and (isReconnecting or _G.GenesisRejoining == true) then
-            warn("[GENESIS AUTO-RECONNECT] 15s watchdog resetting stuck isReconnecting state.")
+    task.delay(45, function()
+        if (not runtimeState.active) or runtimeState.sessionToken ~= myToken or runtimeState.rejoinAttemptId ~= myAttemptId then
+            return
+        end
+        if isReconnecting or _G.GenesisRejoining == true then
+            warn("[GENESIS AUTO-RECONNECT] 45s watchdog resetting stuck isReconnecting state.")
             isReconnecting = false
             _G.GenesisRejoining = false
         end
@@ -364,6 +368,9 @@ local function executeRejoin(reason)
 
     task.spawn(function()
         for _ = 1, 5 do
+            if (not runtimeState.active) or runtimeState.sessionToken ~= myToken or runtimeState.rejoinAttemptId ~= myAttemptId then
+                return
+            end
             local clicked = clickNativeReconnectButton()
             if clicked then
                 warn("[GENESIS AUTO-RECONNECT] Successfully clicked native modal Reconnect button.")
@@ -376,11 +383,17 @@ local function executeRejoin(reason)
     task.spawn(function()
         local isHardDisc = isHardDisconnectMessage(cleanReason)
         task.wait(isHardDisc and 0.6 or 2)
+        if (not runtimeState.active) or runtimeState.sessionToken ~= myToken or runtimeState.rejoinAttemptId ~= myAttemptId then
+            return
+        end
         local placeId = game.PlaceId
         local jobId = game.JobId
 
         local anySuccess = false
         for attempt = 1, 6 do
+            if (not runtimeState.active) or runtimeState.sessionToken ~= myToken or runtimeState.rejoinAttemptId ~= myAttemptId then
+                return
+            end
             warn("[GENESIS AUTO-RECONNECT] Teleport attempt " .. attempt .. "/6...")
             _G.GenesisIntentionalTeleportAt = os.clock()
             local success = pcall(function()
@@ -396,6 +409,9 @@ local function executeRejoin(reason)
                 break
             end
             task.wait(attempt * 2)
+        end
+        if (not runtimeState.active) or runtimeState.sessionToken ~= myToken or runtimeState.rejoinAttemptId ~= myAttemptId then
+            return
         end
         if not anySuccess then
             isReconnecting = false
@@ -449,6 +465,7 @@ function Reconnect.Start(sessionToken)
         local conn = TeleportService.TeleportInitFailed:Connect(function(_, result, errMsg)
             if isReconnecting or _G.GenesisRejoining == true then
                 warn("[GENESIS AUTO-RECONNECT] TeleportInitFailed (" .. tostring(result) .. "): " .. tostring(errMsg or ""))
+                runtimeState.rejoinAttemptId = (runtimeState.rejoinAttemptId or 0) + 1
                 isReconnecting = false
                 _G.GenesisRejoining = false
             end

@@ -16004,11 +16004,11 @@ def test_v10_0_phase_2a_contracts() -> None:
         "v10.0.P2A.MovementSkyPadLockAndAbortGuard",
         "local isFinalLeg = (remDist <= maxNativeRange)" in tp_block
         and "pad.CFrame = CFrame.new((isFinalLeg and safeCf.Position or hopPos) - Vector3.new(0, 3.4, 0))" in tp_block
-        and tp_block.count("State.renewActionLock(2.5)") >= 2
+        and tp_block.count("State.renewActionLock(2.5,") >= 2
         and 'State.acquireActionLock("action_loop"' not in tp_block
-        and "if unequippedTemp and (not isEmergencyAbort) and type(tempWeightHandler) == \"function\" then" in tp_block
+        and "if unequippedTemp and (not isEmergencyAbort) and myGen == tpGeneration and type(tempWeightHandler) == \"function\" then" in tp_block
         and "or State.isUltraInstinctDodging" in tp_block,
-        "intermediate SkyPad placement, 2.5s renewActionLock, and emergency abort weight guard verified",
+        "intermediate SkyPad placement, 2.5s owner-scoped renewActionLock, and emergency/gen abort weight guard verified",
     )
 
     # --- Test 4: opts.forceGhostStep & default non-emergency tpToSkyPerch/tpToSafeZone ---
@@ -17498,7 +17498,7 @@ def test_v11_phase1_core_data_and_intel() -> None:
         and "isGlassCannon" in state_src
         and "function State.recordObservedPlayerDamage(plr, dmg, kind)" in state_src
         and "function State.getObservedPlayerDamage(plr)" in state_src
-        and "function State.renewActionLock(ttlSec)" in state_src
+        and "function State.renewActionLock(ttlSec, expectedOwner)" in state_src
         and "function State.setResistanceHandler(fn)" in state_src
         and 'elseif ev == "Warning_EnemyTooStrong_Handler" or ev == "SkillResistance_Handler" then' in state_src
         and "g.guardedByList = guardedByList" in state_src
@@ -17570,8 +17570,8 @@ def test_v11_phase2_movement_and_init() -> None:
 
     check(
         "v11.P2.MovementLockAndAntiFingerprint",
-        "State.renewActionLock(2.5)" in tp_block
-        and "State.renewActionLock(2.5)" in glide_block
+        "State.renewActionLock(2.5," in tp_block
+        and "State.renewActionLock(2.5," in glide_block
         and 'State.acquireActionLock("action_loop"' not in mov_src
         and "GenesisGhostGlide" not in mov_src
         and "GenesisSkyPad" not in mov_src
@@ -17579,7 +17579,7 @@ def test_v11_phase2_movement_and_init() -> None:
         and 'bv.Name = "FlyVel"' in glide_block
         and "Workspace.CurrentCamera or Workspace" in pad_block
         and "SKY_PERCH_JITTER" in mov_src,
-        "movement.lua must use renewActionLock, benign pad/vel names, CurrentCamera parent, and SkyPerch jitter",
+        "movement.lua must use owner-scoped renewActionLock, benign pad/vel names, CurrentCamera parent, and SkyPerch jitter",
     )
 
     check(
@@ -17797,7 +17797,7 @@ def test_v11_phase3_immortal_survival_and_reconnect() -> None:
     check(
         "v11.P3.ReconnectAndLoaderReloadRaceFix",
         "TeleportService.TeleportInitFailed:Connect" in rec_src
-        and "15s watchdog resetting stuck isReconnecting" in rec_src
+        and "45s watchdog resetting stuck isReconnecting" in rec_src
         and all(f'"{code}"' in rec_src for code in ("266", "272", "274", "275", "285", "291", "292", "769", "770", "771", "772", "774"))
         and "GuiService:GetGuiInset()" in rec_src
         and "child.Visible == true" in rec_src
@@ -17844,8 +17844,8 @@ def test_v11_phase4_body_chain_and_training() -> None:
         and "data.EquippedBTWeight" in live_bt_fn
         and 'State.fireRemote({ "BTWeight_Request", 0 }, { priority = true })' in unequip_branch
         and unequip_branch.index('State.fireRemote({ "BTWeight_Request", 0 }, { priority = true })') < unequip_branch.index("pcall(hum.UnequipTools, hum)")
-        and "local confirmedZero = firedOk and postLiveTier == 0" in unequip_branch
-        and "if confirmedZero then" in unequip_branch
+        and "gearState.pendingChainTier = 0" in unequip_branch
+        and "gearState.pendingChainCheckAt = os.clock() + 0.35" in unequip_branch
         and "local trusted = hasTool and (liveTier == target or pendingSame)" in apply_chain_fn
         and "liveTier == target or appliedChainIdx == target" not in apply_chain_fn
         and "weightVerifyPending.checkAt = os.clock() + 1.2" in verify_lw_fn

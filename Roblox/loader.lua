@@ -295,7 +295,7 @@ task.spawn(function()
             local recMod = recFn()
             if recMod and recMod.Start then
                 if type(_G.GenesisReconnectStop) == "function" then
-                    pcall(_G.GenesisReconnectStop)
+                    pcall(_G.GenesisReconnectStop, _G.GenesisReconnectSessionToken)
                 end
                 recMod.Start(sessionToken)
             end

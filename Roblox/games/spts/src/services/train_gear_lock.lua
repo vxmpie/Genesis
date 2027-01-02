@@ -504,28 +504,7 @@ local function verifyPendingDumbbell(now)
     end
 end
 
-local function verifyPendingChain(now)
-    local pending = gearState.pendingChainTier
-    if pending <= 0 or now < gearState.pendingChainCheckAt then
-        return
-    end
-    gearState.pendingChainTier = 0
-    gearState.pendingChainCheckAt = 0
-    local liveTier = getLiveBTChainTier()
-    if liveTier == pending then
-        gearState.chainFailCount = 0
-        gearState.chainBackoffTier = 0
-        gearState.chainBackoffUntil = 0
-        hideWeightFrame("BTWeightFrame")
-    else
-        gearState.chainFailCount = (gearState.chainFailCount or 0) + 1
-        local backoffSec = math.max(10.0, 10.0 * math.min(3, gearState.chainFailCount))
-        gearState.chainBackoffTier = pending
-        gearState.chainBackoffUntil = now + backoffSec
-        appliedChainIdx = liveTier
-        Watcher.recordAction("CHAIN", string.format("Silent reject tier %d after 0.75s (live=%d), backing off %.0fs", pending, liveTier, backoffSec))
-    end
-end
+local verifyPendingChain
 
 function TrainGearLock.applyDumbbellNow(idx, force)
     local target = tonumber(idx) or 0
@@ -744,22 +723,26 @@ function TrainGearLock.applyBodyChainNow(idx, force)
     if char and hum and (isEmergencyUnequip or (char:FindFirstChild("BTWeight") ~= nil and ((not isWarpUnequip) or (not firedRemote)))) then
         pcall(hum.UnequipTools, hum)
     end
-    local postLiveTier = getLiveBTChainTier()
-    local confirmedZero = firedOk and postLiveTier == 0
     if isEmergencyUnequip then
-        if confirmedZero then
+        if firedOk or liveTier == 0 then
             appliedChainIdx = 0
             gearState.chainEquipAt = 0
             gearState.pendingChainTier = 0
-            gearState.pendingChainCheckAt = 0
+            gearState.pendingChainCheckAt = os.clock() + 0.35
             gearState.chainBackoffTier = 0
             gearState.chainBackoffUntil = 0
             gearState.chainFailCount = 0
-        elseif (not firedOk) and appliedChainIdx <= 0 and liveTier > 0 then
-            appliedChainIdx = liveTier
+            task.delay(0.36, function()
+                if State.running then
+                    verifyPendingChain(os.clock())
+                end
+            end)
+            hideWeightFrame("BTWeightFrame")
+            return true
         end
+        appliedChainIdx = liveTier
         hideWeightFrame("BTWeightFrame")
-        return confirmedZero
+        return false
     end
     if firedOk or liveTier == 0 then
         appliedChainIdx = 0
@@ -772,6 +755,44 @@ function TrainGearLock.applyBodyChainNow(idx, force)
     end
     hideWeightFrame("BTWeightFrame")
     return firedOk or liveTier == 0
+end
+
+verifyPendingChain = function(now)
+    local checkAt = tonumber(gearState.pendingChainCheckAt) or 0
+    if checkAt <= 0 or now < checkAt then
+        return
+    end
+    local pending = tonumber(gearState.pendingChainTier) or 0
+    gearState.pendingChainTier = 0
+    gearState.pendingChainCheckAt = 0
+    local liveTier = getLiveBTChainTier()
+    if pending <= 0 then
+        if liveTier > 0 then
+            local okRefire = State.fireRemote({ "BTWeight_Request", 0 }, { priority = true }) == true
+            if okRefire then
+                State.lastSwapAt = now
+                gearState.chainUnequippedAt = now
+                appliedChainIdx = 0
+                Watcher.recordAction("CHAIN", string.format("Re-fired emergency Body Chain unequip (live=%d)", liveTier))
+            else
+                appliedChainIdx = liveTier
+            end
+        end
+        return
+    end
+    if liveTier == pending then
+        gearState.chainFailCount = 0
+        gearState.chainBackoffTier = 0
+        gearState.chainBackoffUntil = 0
+        hideWeightFrame("BTWeightFrame")
+    else
+        gearState.chainFailCount = (gearState.chainFailCount or 0) + 1
+        local backoffSec = math.max(10.0, 10.0 * math.min(3, gearState.chainFailCount))
+        gearState.chainBackoffTier = pending
+        gearState.chainBackoffUntil = now + backoffSec
+        appliedChainIdx = liveTier
+        Watcher.recordAction("CHAIN", string.format("Silent reject tier %d after 0.75s (live=%d), backing off %.0fs", pending, liveTier, backoffSec))
+    end
 end
 
 function TrainGearLock.unequipChainIfNeeded()
@@ -1061,7 +1082,7 @@ function TrainGearLock.stepAutoMaxSkillLevel()
         if type(Registry.getSpecialSkillMeta) == "function" then
             local meta = Registry.getSpecialSkillMeta(name)
             if type(meta) == "table" then
-                local sc = tostring(meta.stat or meta.statCode or meta.scaleStat or "")
+                local sc = tostring(meta.powerStat or meta.stat or meta.statCode or meta.scaleStat or "")
                 if sc == "PP" or sc == "PsychicPower" then
                     return "PP"
                 elseif sc == "FS" or sc == "FistStrength" then
@@ -1203,6 +1224,7 @@ end
 
 function TrainGearLock.stepPrecisionDumbbellHeartbeat()
     local now = os.clock()
+    verifyPendingChain(now)
     if (now - lastDumbbellLiftAt) < 0.95 then
         return false
     end
@@ -1247,6 +1269,7 @@ TrainGearLock.findTool = findTool
 TrainGearLock.isBloxyToolName = isBloxyToolName
 TrainGearLock.isBodyChainActive = isBodyChainActive
 TrainGearLock.verifyPendingLegWeight = verifyPendingLegWeight
+TrainGearLock.verifyPendingChain = verifyPendingChain
 TrainGearLock.isCharAlive = isCharAlive
 TrainGearLock.getLiveBTChainTier = getLiveBTChainTier
 TrainGearLock.getLiveDumbbellTier = getLiveDumbbellTier

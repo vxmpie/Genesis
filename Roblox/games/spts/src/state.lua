@@ -91,6 +91,7 @@ local State = {
 }
 
 local connections = {}
+local initGen = 0
 local activeDiedConn = nil
 local deathTimestamps = {}
 local cachedRemote = nil
@@ -211,6 +212,7 @@ local powerIntelCache = {
     fsMap = {},
     btMap = {},
     ppMap = {},
+    deepMaps = { tp = {}, fs = {}, bt = {}, pp = {} },
     boardCounts = { tp = 0, fs = 0, bt = 0, pp = 0 },
     lbRefreshedAt = 0,
     lbCount = 0,
@@ -903,6 +905,23 @@ local function refreshTotalPowerLeaderboard(now)
         powerIntelCache.lbRefreshedAt = curNow - powerIntelCache.lbIntervalSec + 5
         return
     end
+    local deepMaps = type(powerIntelCache.deepMaps) == "table" and powerIntelCache.deepMaps or nil
+    local function mergeDeepInto(pageMap, pageCount, key)
+        local dm = deepMaps and deepMaps[key]
+        if type(dm) == "table" then
+            for k, v in pairs(dm) do
+                if pageMap[k] == nil then
+                    pageMap[k] = v
+                    pageCount = pageCount + 1
+                end
+            end
+        end
+        return pageCount
+    end
+    tpCount = mergeDeepInto(tpMap, tpCount, "tp")
+    fsCount = mergeDeepInto(fsMap, fsCount, "fs")
+    btCount = mergeDeepInto(btMap, btCount, "bt")
+    ppCount = mergeDeepInto(ppMap, ppCount, "pp")
     powerIntelCache.lbRefreshedAt = curNow
     local prevCounts = type(powerIntelCache.boardCounts) == "table" and powerIntelCache.boardCounts or { tp = 0, fs = 0, bt = 0, pp = 0 }
     local paged = type(powerIntelCache.lastPaged) == "table" and powerIntelCache.lastPaged or {}
@@ -1366,12 +1385,15 @@ function State.getPlayerPowerIntel(plr)
     local pp = (lbStats and lbStats.pp) or invisPP or nil
     local myTp = tonumber(State.getStat("TP")) or 0
     local powerRatio = (tp and tp > 0 and myTp > 0) and (tp / myTp) or nil
-    local myMaxHp = tonumber(State.getPlayerRealMaxHp(LocalPlayer)) or ((tonumber(State.getStat("BT")) or 0) * 10)
-    local isGlassCannon = (estBT > 0 and (
-        (fs ~= nil and fs >= estBT * 5)
-        or (tp ~= nil and tp >= estBT * 5)
-        or (observedDmg > 0 and myMaxHp > 0 and observedDmg >= myMaxHp * 0.25)
-    )) == true
+    local rawMyMaxHp = tonumber(State.getPlayerRealMaxHp(LocalPlayer)) or 0
+    local myMaxHp = (rawMyMaxHp > 0) and rawMyMaxHp or ((tonumber(State.getStat("BT")) or 0) * 10)
+    local isGlassCannon = (
+        (estBT > 0 and (
+            (fs ~= nil and fs >= estBT * 5)
+            or (tp ~= nil and tp >= estBT * 5)
+        ))
+        or (observedDmg > 0 and myMaxHp > 0 and observedDmg >= myMaxHp * 0.20)
+    ) == true
     local source = decSource or (lbStats and "Leaderboard" or (estBT > 0 and "MaxHP" or "Unknown"))
     return {
         tp = tp,
@@ -2597,9 +2619,20 @@ function State.releaseActionLock(owner)
     return false
 end
 
-function State.renewActionLock(ttlSec)
+function State.getActionLockOwner()
+    local now = os.clock()
+    if actionLockState.owner ~= nil and now < actionLockState.expiresAt then
+        return actionLockState.owner
+    end
+    return nil
+end
+
+function State.renewActionLock(ttlSec, expectedOwner)
     local now = os.clock()
     if actionLockState.owner ~= nil and actionLockState.expiresAt > now then
+        if expectedOwner ~= nil and actionLockState.owner ~= expectedOwner then
+            return false
+        end
         actionLockState.expiresAt = math.max(actionLockState.expiresAt, now + math.max(0.1, tonumber(ttlSec) or 5.0))
         return true
     end
@@ -3535,17 +3568,29 @@ local function onMirroredClientEvent(...)
     elseif ev == "BoardPage" then
         local boardKey = string.upper(tostring(args[2] or ""))
         local rows = args[4]
-        local targetMap = nil
+        local cacheField, countKey = nil, nil
         if boardKey == "TP" or boardKey == "TOTALPOWER" then
-            targetMap = powerIntelCache.lbMap
+            cacheField, countKey = "lbMap", "tp"
         elseif boardKey == "FS" or boardKey == "FISTSTRENGTH" then
-            targetMap = powerIntelCache.fsMap
+            cacheField, countKey = "fsMap", "fs"
         elseif boardKey == "BT" or boardKey == "BODYTOUGHNESS" then
-            targetMap = powerIntelCache.btMap
+            cacheField, countKey = "btMap", "bt"
         elseif boardKey == "PP" or boardKey == "PSYCHICPOWER" then
-            targetMap = powerIntelCache.ppMap
+            cacheField, countKey = "ppMap", "pp"
         end
-        if type(targetMap) == "table" and type(rows) == "table" then
+        if cacheField and countKey and type(rows) == "table" then
+            if type(powerIntelCache[cacheField]) ~= "table" then
+                powerIntelCache[cacheField] = {}
+            end
+            if type(powerIntelCache.deepMaps) ~= "table" then
+                powerIntelCache.deepMaps = { tp = {}, fs = {}, bt = {}, pp = {} }
+            end
+            if type(powerIntelCache.deepMaps[countKey]) ~= "table" then
+                powerIntelCache.deepMaps[countKey] = {}
+            end
+            local targetMap = powerIntelCache[cacheField]
+            local deepMap = powerIntelCache.deepMaps[countKey]
+            local addedCount = 0
             for _, row in ipairs(rows) do
                 if type(row) == "table" then
                     local rawName = row.name or row.Name or row.PlayerName or row.UserName or row[1]
@@ -3558,10 +3603,21 @@ local function onMirroredClientEvent(...)
                     end
                     local cleanName = normalizeLeaderboardName(rawName)
                     if #cleanName > 0 and rawNum and rawNum > 0 and rawNum == rawNum and rawNum ~= math.huge then
+                        deepMap[cleanName] = rawNum
                         if targetMap[cleanName] == nil then
                             targetMap[cleanName] = rawNum
+                            addedCount = addedCount + 1
                         end
                     end
+                end
+            end
+            if addedCount > 0 then
+                if type(powerIntelCache.boardCounts) ~= "table" then
+                    powerIntelCache.boardCounts = { tp = 0, fs = 0, bt = 0, pp = 0 }
+                end
+                powerIntelCache.boardCounts[countKey] = (tonumber(powerIntelCache.boardCounts[countKey]) or 0) + addedCount
+                if countKey == "tp" then
+                    powerIntelCache.lbCount = powerIntelCache.boardCounts.tp
                 end
             end
         end
@@ -3884,6 +3940,8 @@ end
 
 -- --- Lifecycle ---
 function State.init()
+    initGen = initGen + 1
+    local myInitGen = initGen
     State.running = true
     State.paused = false
     State.updateGuardPaused = false
@@ -3955,6 +4013,8 @@ function State.init()
     actionLockState.expiresAt = 0
     friendPending = {}
     friendRetryAt = {}
+    powerIntelCache.deepMaps = { tp = {}, fs = {}, bt = {}, pp = {} }
+    powerIntelCache.friendsAsyncLoaded = false
     powerIntelCache.observedOffense = {}
     powerIntelCache.deepScan = {
         boardIdx = 1,
@@ -4017,10 +4077,13 @@ function State.init()
     if (not mainBound) or (not tcBound) then
         task.spawn(function()
             for _ = 1, 20 do
-                if not State.running then
+                if not State.running or myInitGen ~= initGen then
                     return
                 end
                 task.wait(0.5)
+                if not State.running or myInitGen ~= initGen then
+                    return
+                end
                 if not mainBound then
                     mainBound = bindMainRemote(State.getRemote())
                 end
@@ -4063,23 +4126,33 @@ function State.init()
     end
     if localUid > 0 then
         task.spawn(function()
+            if not State.running or myInitGen ~= initGen then
+                return
+            end
             local okPages, pages = pcall(function()
                 return Players:GetFriendsAsync(localUid)
             end)
+            if not State.running or myInitGen ~= initGen then
+                return
+            end
             if not okPages or not pages then
                 return
             end
             local loadedIds = {}
             local freshMap = {}
             local pageCount = 0
-            while pageCount < 30 do
-                if not State.running then
+            local complete = true
+            while pageCount < 50 do
+                if not State.running or myInitGen ~= initGen then
                     return
                 end
                 pageCount = pageCount + 1
                 local okCur, items = pcall(function()
                     return pages:GetCurrentPage()
                 end)
+                if not State.running or myInitGen ~= initGen then
+                    return
+                end
                 if okCur and type(items) == "table" then
                     for _, info in ipairs(items) do
                         local fUid = type(info) == "table" and tonumber(info.Id) or nil
@@ -4089,30 +4162,53 @@ function State.init()
                             table.insert(loadedIds, fUid)
                         end
                     end
+                else
+                    complete = false
+                    break
                 end
                 if pages.IsFinished then
                     break
                 end
                 task.wait(0.15)
+                if not State.running or myInitGen ~= initGen then
+                    return
+                end
                 local okNext = pcall(function()
                     pages:AdvanceToNextPageAsync()
                 end)
                 if not okNext then
+                    complete = false
                     break
                 end
             end
-            powerIntelCache.friendsAsyncLoaded = true
-            if type(writefile) == "function" then
-                ensureCacheDir()
-                local okEnc, json = pcall(function()
-                    return HttpService:JSONEncode({
-                        userId = localUid,
-                        savedAt = os.time(),
-                        friends = loadedIds,
-                    })
-                end)
-                if okEnc and type(json) == "string" then
-                    pcall(writefile, FRIENDS_CACHE_PATH, json)
+            if not State.running or myInitGen ~= initGen then
+                return
+            end
+            if not pages.IsFinished then
+                complete = false
+            end
+            if complete then
+                for k, v in pairs(friendCache) do
+                    if v == true and not freshMap[k] then
+                        friendCache[k] = nil
+                    end
+                end
+                for fUid in pairs(freshMap) do
+                    friendCache[fUid] = true
+                end
+                powerIntelCache.friendsAsyncLoaded = true
+                if type(writefile) == "function" then
+                    ensureCacheDir()
+                    local okEnc, json = pcall(function()
+                        return HttpService:JSONEncode({
+                            userId = localUid,
+                            savedAt = os.time(),
+                            friends = loadedIds,
+                        })
+                    end)
+                    if okEnc and type(json) == "string" then
+                        pcall(writefile, FRIENDS_CACHE_PATH, json)
+                    end
                 end
             end
         end)
@@ -4147,6 +4243,7 @@ function State.init()
 end
 
 function State.destroy()
+    initGen = initGen + 1
     State.running = false
     State.updateGuardPaused = false
     State.updateGuardInfo = nil
@@ -4210,6 +4307,8 @@ function State.destroy()
     powerIntelCache.fsMap = {}
     powerIntelCache.btMap = {}
     powerIntelCache.ppMap = {}
+    powerIntelCache.deepMaps = { tp = {}, fs = {}, bt = {}, pp = {} }
+    powerIntelCache.friendsAsyncLoaded = false
     powerIntelCache.boardCounts = { tp = 0, fs = 0, bt = 0, pp = 0 }
     powerIntelCache.lbRefreshedAt = 0
     powerIntelCache.lbCount = 0

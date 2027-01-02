@@ -38,10 +38,24 @@ function DodgeProjectiles.isMonsterBeamVfx(obj, part)
     local partLow = string.lower(partName)
     if string.find(objLow, "monsterbeam", 1, true) ~= nil
         or string.find(partLow, "monsterbeam", 1, true) ~= nil
-        or objName == "LaserBeam"
-        or partName == "LaserBeam"
     then
         return true, rbs.lastNpcBeamNpc
+    end
+    if objName == "LaserBeam" or partName == "LaserBeam" then
+        local recentNpcBeam = (os.clock() - (tonumber(rbs.lastNpcBeamAt) or 0)) <= 2.0
+        local nearMob, nearMobModel = false, nil
+        if not recentNpcBeam then
+            local beamPos = (part and part.Position) or (obj and ctx.getInstancePos(obj)) or nil
+            if typeof(beamPos) == "Vector3" and type(ctx.isNearLiveMob) == "function" then
+                local isNear, _, mobModel = ctx.isNearLiveMob(beamPos, 30)
+                nearMob = isNear == true
+                nearMobModel = mobModel
+            end
+        end
+        if recentNpcBeam or nearMob then
+            return true, nearMobModel or rbs.lastNpcBeamNpc
+        end
+        return false, nil
     end
     local isLookObj = (objName == "Look") or (partName == "Look")
     if not isLookObj and obj and obj.Parent and obj.Parent.Name == "SkillLooks" then

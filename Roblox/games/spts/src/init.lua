@@ -55,7 +55,7 @@ local function unload()
     pcall(UI.destroy)
     pcall(State.destroy)
     if type(_G.GenesisReconnectStop) == "function" then
-        pcall(_G.GenesisReconnectStop)
+        pcall(_G.GenesisReconnectStop, _G.GenesisReconnectSessionToken)
     end
     if _G.GenesisUnload == unload then
         _G.GenesisUnload = nil
@@ -617,12 +617,20 @@ task.spawn(function()
             local nowLoop = os.clock()
             local curJobId = tostring(game.JobId or "")
             local curRepKills = tonumber(State.repKills) or 0
+            local deltaKeyLocked = (type(State.isDeltaKeyLocked) == "function" and State.isDeltaKeyLocked() == true)
             if curJobId ~= heroStallState.jobId then
                 heroStallState.jobId = curJobId
                 heroStallState.lastRepKills = curRepKills
                 heroStallState.lastRepKillAt = nowLoop
             else
-                if curRepKills > heroStallState.lastRepKills then
+                if State.paused == true
+                    or Config.get("rep_enabled") ~= true
+                    or State.isRepQuestDetour == true
+                    or deltaKeyLocked
+                then
+                    heroStallState.lastRepKills = curRepKills
+                    heroStallState.lastRepKillAt = nowLoop
+                elseif curRepKills > heroStallState.lastRepKills then
                     heroStallState.lastRepKills = curRepKills
                     heroStallState.lastRepKillAt = nowLoop
                 end
@@ -634,7 +642,7 @@ task.spawn(function()
                         and State.isCombatEngaged ~= true
                         and State.isRepQuestDetour ~= true
                         and (not (type(State.isUiHopHoldActive) == "function" and State.isUiHopHoldActive() == true))
-                        and (not (type(State.isDeltaKeyLocked) == "function" and State.isDeltaKeyLocked() == true))
+                        and (not deltaKeyLocked)
                         and (nowLoop - heroStallState.lastRepKillAt) >= 180.0
                     then
                         heroStallState.lastRepKillAt = nowLoop

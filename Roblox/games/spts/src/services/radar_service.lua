@@ -179,13 +179,15 @@ function RadarService.inspectPlayer(plr)
     local effectiveOffense = hasSoul and math.max(localFS, rawLocalPP * 0.5) or localFS
     local intel = State.getPlayerPowerIntel(plr)
     local isNemesis = select(1, KillLogService.isNemesis(plr)) == true
+    local isBlackListed = KillLogService.isBlackListed(plr) == true
+    local isEnemySquadMember = KillLogService.isEnemySquadMember(plr) == true
     local myMaxHp = State.getEffectiveMaxHp()
     local observedDmg = (type(intel) == "table" and tonumber(intel.observedDmg)) or 0
     local enemyInvisPP = type(invisAttr) == "number" and invisAttr > 0 and invisAttr or nil
     local isGlassCannon = (type(intel) == "table" and intel.isGlassCannon == true)
         or (enemyInvisPP ~= nil and estBT > 0 and enemyInvisPP >= estBT * 5)
         or (estTotalPower ~= nil and estBT > 0 and estTotalPower >= estBT * 5)
-        or (myMaxHp > 0 and observedDmg >= myMaxHp * 0.20)
+        or (myMaxHp > 0 and observedDmg >= myMaxHp * 0.15)
     local enemyCanMeltUs = enemyInvisPP ~= nil and rawLocalPP > 0 and enemyInvisPP >= (rawLocalPP * PVP_SOUL_DRAIN_RATIO)
     local intelTop100 = type(intel) == "table" and intel.lbPlace ~= nil and intel.lbPlace <= 100 and intel.isPowerBoard ~= false
 
@@ -207,7 +209,7 @@ function RadarService.inspectPlayer(plr)
     elseif isNemesis then
         verdict = "DANGER (NEMESIS)"
         verdictColor = "#F87171"
-    elseif isGlassCannon or (myMaxHp > 0 and observedDmg >= myMaxHp * 0.20) then
+    elseif isGlassCannon or (myMaxHp > 0 and observedDmg >= myMaxHp * 0.15) then
         verdict = "DANGER (GLASS CANNON)"
         verdictColor = "#F87171"
     elseif intelTop100 or isPowerTop100 or (powerRatio ~= nil and powerRatio >= 1.5) then
@@ -249,7 +251,7 @@ function RadarService.inspectPlayer(plr)
             verdict = "DANGER (APEX)"
             verdictColor = "#F87171"
         elseif senseAlpha and senseAlpha > 0 then
-            if powerRatio ~= nil and powerRatio < 0.25 and (not isNemesis) then
+            if powerRatio ~= nil and powerRatio < 0.25 and (not isNemesis) and observedDmg <= 0 and (not isBlackListed) and (not isEnemySquadMember) then
                 verdict = "YOU CAN 1-SHOT (FS)"
                 verdictColor = "#4ADE80"
                 powerSource = "power_sense"

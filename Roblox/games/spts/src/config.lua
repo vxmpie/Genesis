@@ -705,7 +705,10 @@ function Config.save()
         if okEx and exists then
             local okPrev, prevRaw = pcall(readfile, SETTINGS_PATH)
             if okPrev and type(prevRaw) == "string" and #prevRaw > 0 then
-                bakPayload = prevRaw
+                local okDec, decodedPrev = pcall(HttpService.JSONDecode, HttpService, prevRaw)
+                if okDec and type(decodedPrev) == "table" then
+                    bakPayload = prevRaw
+                end
             end
         end
     end

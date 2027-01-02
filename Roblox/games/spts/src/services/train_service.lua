@@ -445,6 +445,7 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
                 local tickGap = nowClock - th.lastTrainBtTickAt
                 if tickGap > 2.0 then
                     th.pausedSec = (tonumber(th.pausedSec) or 0) + tickGap
+                    th.lastTickAt = nowClock
                 end
             end
             th.lastTrainBtTickAt = nowClock
@@ -2548,7 +2549,10 @@ function TrainService.computeConcurrentMsJfInterval(statCode, needsFast)
     local useFast = pureBoost or (not smartEnabled) or (needsFast == true)
     if useFast then
         local nearAfkPad = false
-        if statCode == "MS" and Config.get("tr_ms_jf_use_afk_pad") == true then
+        if statCode == "MS"
+            and tostring(Config.get("tr_ms_jf_method") or "Remote") ~= "Remote"
+            and Config.get("tr_ms_jf_use_afk_pad") ~= false
+        then
             local okPads, pads = pcall(Registry.getAfkPads, "MS")
             local hrp = State.getHRP()
             if okPads and type(pads) == "table" and hrp then

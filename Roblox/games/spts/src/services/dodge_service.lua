@@ -120,6 +120,19 @@ local function isCombatAutomationActive()
         ))
 end
 
+function remoteBindState.ensureEmergencyChainUnequip()
+    local okTgl, tgl = pcall(require, "services/train_gear_lock")
+    if okTgl and type(tgl) == "table" and type(tgl.applyBodyChainNow) == "function" then
+        local char = State.getCharacter()
+        local hasTool = char ~= nil and char:FindFirstChild("BTWeight") ~= nil
+        local liveTier = (type(tgl.getLiveBTChainTier) == "function") and (tonumber(tgl.getLiveBTChainTier()) or 0) or 0
+        local appliedIdx = (type(tgl.getAppliedChainIdx) == "function") and (tonumber(tgl.getAppliedChainIdx()) or 0) or 0
+        if liveTier > 0 or appliedIdx > 0 or hasTool then
+            pcall(tgl.applyBodyChainNow, 0, "emergency")
+        end
+    end
+end
+
 function remoteBindState.getEffectiveMobThreatRadius()
     local hoverH = tonumber(Config.get("cb_hover_height")) or 26
     if isCombatAutomationActive() then
@@ -729,6 +742,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason, attackerP
             })
         end
         if not Movement.isInSafeZone() then
+            remoteBindState.ensureEmergencyChainUnequip()
             Movement.tpToSafeZone({ emergency = true })
         end
     else
@@ -739,6 +753,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason, attackerP
             savedReturnCFrame = nil
         end
         if not Movement.isInSafeZone() then
+            remoteBindState.ensureEmergencyChainUnequip()
             Movement.tpToSafeZone({ emergency = true })
         end
         dodgeReturnAt = math.min(dodgeHardCapAt, math.max(dodgeReturnAt, now + returnDelay * 0.5))
@@ -1456,8 +1471,11 @@ local function bindCharacterHealth(char)
             return
         end
         local nowHp = os.clock()
+        local hasDangerPlayer = remoteBindState.hasNearbyDangerousPlayer(myHrp.Position, 650, true)
         remoteBindState.recentLoss = remoteBindState.recentLoss or {}
-        table.insert(remoteBindState.recentLoss, { at = nowHp, pct = dropPct })
+        if not (State.isBtDamaging == true and (not hasDangerPlayer)) then
+            table.insert(remoteBindState.recentLoss, { at = nowHp, pct = dropPct })
+        end
         local cumLossPct = 0
         for i = #remoteBindState.recentLoss, 1, -1 do
             local rec = remoteBindState.recentLoss[i]
@@ -1467,7 +1485,6 @@ local function bindCharacterHealth(char)
                 cumLossPct = cumLossPct + rec.pct
             end
         end
-        local hasDangerPlayer = remoteBindState.hasNearbyDangerousPlayer(myHrp.Position, 650, true)
         local nearExposedNonAlly = hasNearbyNonAllyPlayer(myHrp.Position, 650, true)
         local rollingBurst = (cumLossPct >= 22) and nearExposedNonAlly and ((not State.isBtDamaging) or hasDangerPlayer)
         local minDrop = (State.isBtDamaging and (not hasDangerPlayer)) and 25 or 15
@@ -1504,7 +1521,8 @@ local function bindCharacterHealth(char)
         end
         if nearestThreat then
             local effMaxHp = State.getEffectiveMaxHp()
-            local obsDmg = (effMaxHp > 0) and ((math.max(dropPct, cumLossPct) / 100) * effMaxHp) or (prevHp - newHp)
+            local usePct = (State.isBtDamaging == true) and dropPct or math.max(dropPct, cumLossPct)
+            local obsDmg = (effMaxHp > 0) and ((usePct / 100) * effMaxHp) or (prevHp - newHp)
             if obsDmg > 0 then
                 State.recordObservedPlayerDamage(nearestThreat, obsDmg, rollingBurst and "RollingBurst" or "HealthChanged")
             end
@@ -1624,6 +1642,7 @@ function DodgeService.init()
                     })
                 end
                 if not Movement.isInSafeZone() then
+                    remoteBindState.ensureEmergencyChainUnequip()
                     Movement.tpToSafeZone({ emergency = true })
                 end
                 if not State.isDeltaKeyLocked() then

@@ -139,6 +139,10 @@ function SurvivalService.classifyPlayerThreat(plr)
     local pRatio = State.getPlayerPowerRatio(plr)
     local lbTag = State.getPlayerLeaderboardTag(plr)
     local lbPlace = (type(lbTag) == "table" and tonumber(lbTag.place)) or 9999
+    local intel = (type(State.getPlayerPowerIntel) == "function") and State.getPlayerPowerIntel(plr) or nil
+    local isNemesis = (type(KillLogService.isNemesis) == "function") and (select(1, KillLogService.isNemesis(plr)) == true) or false
+    local observedDmg = (type(intel) == "table" and tonumber(intel.observedDmg)) or 0
+    local isGlassCannon = (type(intel) == "table" and intel.isGlassCannon == true)
 
     if (myPP > 0 and enemyInvisPP >= (myPP * 10))
         or (pRatio ~= nil and pRatio >= 0.80)
@@ -146,11 +150,17 @@ function SurvivalService.classifyPlayerThreat(plr)
         or isBlackListed
         or isEnemySquad
         or isRevenge
+        or isNemesis
+        or isGlassCannon
+        or (observedDmg > 0 and myMaxHp > 0 and observedDmg >= (myMaxHp * 0.15))
         or (lbPlace <= 100 and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.25)))
     then
         return "APEX"
     end
     if (not isHostile)
+        and (not isNemesis)
+        and (not isGlassCannon)
+        and observedDmg <= 0
         and theirMaxHp > 0
         and myMaxHp > 0
         and theirMaxHp < (myMaxHp * 0.10)
